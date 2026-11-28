@@ -30,7 +30,7 @@ const configPath = join(process.cwd(), ".wrangler-pbkdf2-runtime-" + randomBytes
 await writeFile(configPath, config, { mode: 0o600 });
 let child;
 try {
-  child = spawn("npx", ["--yes", "wrangler@4", "dev", "--remote", "--ip", "127.0.0.1",
+  child = spawn("npx", ["--yes", "wrangler@4.168.0", "dev", "--remote", "--ip", "127.0.0.1",
     "--port", String(port), "--config", configPath], {
     stdio: ["ignore", "pipe", "pipe"],
     env: process.env,

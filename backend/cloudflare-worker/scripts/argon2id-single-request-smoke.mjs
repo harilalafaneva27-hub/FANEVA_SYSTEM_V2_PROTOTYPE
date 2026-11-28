@@ -66,7 +66,7 @@ try {
   await writeFile(configPath, config, { mode: 0o600 });
   child = spawn(
     "npx",
-    ["--yes", "wrangler@4", "dev", "--remote", "--ip", "127.0.0.1",
+    ["--yes", "wrangler@4.168.0", "dev", "--remote", "--ip", "127.0.0.1",
       "--port", String(port), "--config", configPath],
     { detached: true, stdio: ["ignore", "pipe", "pipe"], env: process.env },
   );

@@ -313,7 +313,7 @@ export function makeTemporaryWranglerConfig(original, databaseName, databaseId, 
 }
 
 async function applyMigrations(databaseName, configPath) {
-  const args = ["--yes", "wrangler@4", "d1", "migrations", "apply", databaseName,
+  const args = ["--yes", "wrangler@4.168.0", "d1", "migrations", "apply", databaseName,
     "--remote", "--config", configPath];
   execFileSync("npx", args, { stdio: "inherit", env: process.env });
 }
@@ -446,7 +446,7 @@ async function main() {
       [bootstrapId, bootstrapDigest, issuedAt, issuedAt + 1800]);
     assert.equal(insertedBootstrap.meta?.changes, 1, "One-time bootstrap fixture was not inserted");
 
-    preview = spawn("npx", ["--yes", "wrangler@4", "dev", "--remote", "--ip", "127.0.0.1",
+    preview = spawn("npx", ["--yes", "wrangler@4.168.0", "dev", "--remote", "--ip", "127.0.0.1",
       "--port", String(WORKER_PORT), "--config", configPath], {
       stdio: ["ignore", "pipe", "pipe"],
       // Isolate Wrangler and its workerd descendants so timeout/error cleanup
