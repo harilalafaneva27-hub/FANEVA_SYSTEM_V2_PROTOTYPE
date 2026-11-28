@@ -44,7 +44,7 @@ for (const trigger of ["pull_request:", "push:", "schedule:", "repository_dispat
     throw new Error("Diagnostic deployment workflow contains an automatic trigger: " + trigger);
   }
 }
-if (!deploymentWorkflow.includes("github.ref == 'refs/heads/feature/argon2id-preview-deployment-gated'") ||
+if (!deploymentWorkflow.includes("github.ref == 'refs/heads/feature/product-edit-delete'") ||
     !deploymentWorkflow.includes("inputs.confirm_deployment == 'DEPLOY_ISOLATED_PREVIEW'")) {
   throw new Error("Diagnostic deployment is missing its exact branch and confirmation gate");
 }

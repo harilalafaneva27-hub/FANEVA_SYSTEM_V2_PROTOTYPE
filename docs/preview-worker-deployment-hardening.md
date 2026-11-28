@@ -13,8 +13,7 @@ Both isolated preview deployment workflows use Wrangler `4.168.0`, matching `bac
 Create this Environment in **Repository Settings → Environments** before enabling preview deployments.
 
 - Deployment branches/tags: selected branches only:
-  - `feature/argon2id-preview-deployment-gated`
-  - `diagnostic/pbkdf2-preview-dry-run`
+  - `feature/product-edit-delete` (the repository default branch used by both manually gated preview workflows)
 - Do not allow arbitrary branches or tags.
 - Do not add required reviewers; the repository has one authorized operator and the workflows require exact manual confirmation inputs.
 - Do not enable administrator bypass if the setting is available.
@@ -46,11 +45,11 @@ Add these secrets to the existing `faneva-v2-staging` Environment:
 | `CLOUDFLARE_WORKER_READ_TOKEN` | Workers Scripts/settings read only, for live D1-binding and account-subdomain checks |
 | `CLOUDFLARE_WORKER_DEPLOY_TOKEN` | Workers Scripts deployment/write and Worker secret management only; no D1 permissions |
 
-The staging deploy workflow maps each token only to its corresponding operation. D1 backup/migration workflows retain the D1 administration token and use the Worker read token only for live Worker binding preflight. The read-only preflight workflow uses D1 read and Worker read tokens separately.
+The staging deploy workflow maps each token only to its corresponding operation. D1 backup/migration workflows retain the D1 administration token for Wrangler D1 operations and use the separate D1 read token plus Worker read token for live Worker binding preflight. The read-only preflight workflow uses D1 read and Worker read tokens separately; pull-request runs are offline and never call Cloudflare.
 
 ### Isolated preview Worker deployment
 
-The `preview-worker-deploy` Environment uses its own `CLOUDFLARE_WORKER_DEPLOY_TOKEN`. Do not reuse the D1 administration token. The preview Worker deployment token must have no D1 permissions.
+The `preview-worker-deploy` Environment uses its own `CLOUDFLARE_WORKER_DEPLOY_TOKEN`. Both diagnostic deployment workflows are restricted to `feature/product-edit-delete` and require their exact dispatch confirmation phrase. Do not reuse the D1 administration token. The preview Worker deployment token must have no D1 permissions.
 
 Do not put these tokens in repository-wide or organization-wide secrets. Keep them scoped to the relevant GitHub Environment and independent V2 Cloudflare account.
 

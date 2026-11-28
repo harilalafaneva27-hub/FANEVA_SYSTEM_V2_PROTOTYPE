@@ -11,6 +11,8 @@ on:
       - ".github/workflows/**"
       - "backend/cloudflare-worker/wrangler.argon2id-preview.toml"
       - "backend/cloudflare-worker/wrangler.pbkdf2-preview.toml"
+      - "backend/cloudflare-worker/scripts/pbkdf2-preview-diagnostic-worker.ts"
+      - "backend/cloudflare-worker/wrangler.pbkdf2-preview.toml"
       - "backend/cloudflare-worker/scripts/staging-d1-readonly-preflight.sh"
       - "backend/cloudflare-worker/scripts/validate-preview-deployment-hardening.mjs"
 

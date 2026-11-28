@@ -25,7 +25,27 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  offline-validation:
+    if: github.event_name == 'pull_request'
+    name: Validate read-only preflight offline (no Cloudflare credentials)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Validate preflight shell syntax
+        run: bash -n backend/cloudflare-worker/scripts/staging-d1-readonly-preflight.sh
+      - name: Validate separate credential references
+        shell: bash
+        run: |
+          set -euo pipefail
+          grep -Fq 'CLOUDFLARE_D1_READ_TOKEN' backend/cloudflare-worker/scripts/staging-d1-readonly-preflight.sh
+          grep -Fq 'CLOUDFLARE_WORKER_READ_TOKEN' backend/cloudflare-worker/scripts/staging-d1-readonly-preflight.sh
+          echo "Offline preflight validation passed; no Cloudflare API request was made."
+
   verify-staging-identity:
+    if: github.event_name == 'workflow_dispatch'
     name: Verify exact V2 staging account and D1 identity (read-only)
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -39,7 +59,9 @@ jobs:
       CLOUDFLARE_ACCOUNT_ID: ${{ vars.FANEVA_V2_STAGING_ACCOUNT_ID }}
       FANEVA_V2_STAGING_D1_ID: ${{ vars.FANEVA_V2_STAGING_D1_ID }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
       - name: Validate read-only script syntax
         run: bash -n scripts/staging-d1-readonly-preflight.sh
       - name: Verify protected staging account and D1 identity

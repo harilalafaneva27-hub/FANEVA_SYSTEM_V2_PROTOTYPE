@@ -22,7 +22,7 @@ concurrency:
 
 jobs:
   deploy-pbkdf2-diagnostic:
-    if: github.ref == 'refs/heads/diagnostic/pbkdf2-preview-dry-run' && inputs.confirm_deployment == 'DEPLOY_PBKDF2_DIAGNOSTIC_ONLY'
+    if: github.ref == 'refs/heads/feature/product-edit-delete' && inputs.confirm_deployment == 'DEPLOY_PBKDF2_DIAGNOSTIC_ONLY'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     environment: preview-worker-deploy

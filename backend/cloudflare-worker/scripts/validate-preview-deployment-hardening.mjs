@@ -26,6 +26,9 @@ const previewCases = [
 for (const item of previewCases) {
   const workflow = read(item.path);
   const config = read("backend/cloudflare-worker/" + item.config);
+  const pbkdfWorker = item.worker.startsWith("faneva-v2-pbkdf2")
+    ? read("backend/cloudflare-worker/scripts/pbkdf2-preview-diagnostic-worker.ts")
+    : "";
   assert.ok(workflow.includes("on:\n  workflow_dispatch:"), item.path + ": manual trigger required");
   assert.ok(workflow.includes("github.ref == 'refs/heads/" + item.branch + "'"), item.path + ": exact branch gate required");
   assert.ok(workflow.includes("inputs.confirm_deployment == '" + item.confirmation + "'"), item.path + ": explicit confirmation required");
@@ -41,6 +44,10 @@ for (const item of previewCases) {
   assert.ok(workflow.includes("wrangler@4.168.0 secret put DIAGNOSTIC_TOKEN --config " + item.config), item.path + ": diagnostic secret provisioning required");
   assert.ok(!/d1_databases|database_id|database_name/i.test(config), item.path + ": preview config must not bind D1");
   assert.ok(config.includes('name = "' + item.worker + '"'), item.path + ": exact Worker name required");
+  if (pbkdfWorker) {
+    assert.ok(pbkdfWorker.includes("d1Configured: false"), "PBKDF2 diagnostic Worker must explicitly remain D1-free");
+    assert.ok(pbkdfWorker.includes("crypto.subtle.deriveBits"), "PBKDF2 diagnostic must exercise WebCrypto deriveBits");
+  }
 }
 
 const argonValidator = read("backend/cloudflare-worker/scripts/validate-argon2id-preview-profile-setup.mjs");

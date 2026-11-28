@@ -22,7 +22,7 @@ concurrency:
 
 jobs:
   deploy-isolated-preview:
-    if: github.ref == 'refs/heads/feature/argon2id-preview-deployment-gated' && inputs.confirm_deployment == 'DEPLOY_ISOLATED_PREVIEW'
+    if: github.ref == 'refs/heads/feature/product-edit-delete' && inputs.confirm_deployment == 'DEPLOY_ISOLATED_PREVIEW'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     environment: preview-worker-deploy
