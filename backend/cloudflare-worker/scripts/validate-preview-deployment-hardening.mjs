@@ -7,7 +7,7 @@ const read = (path) => readFileSync(new URL(path, root), "utf8");
 const previewCases = [
   {
     path: ".github/workflows/argon2id-preview-deployment-gated.yml",
-    branch: "feature/product-edit-delete",
+    branch: "feature/argon2id-preview-deployment-gated",
     confirmation: "DEPLOY_ISOLATED_PREVIEW",
     config: "wrangler.argon2id-preview.toml",
     worker: "faneva-v2-argon2id-preview-diagnostic",
@@ -15,7 +15,7 @@ const previewCases = [
   },
   {
     path: ".github/workflows/pbkdf2-preview-deployment-gated.yml",
-    branch: "feature/product-edit-delete",
+    branch: "diagnostic/pbkdf2-preview-dry-run",
     confirmation: "DEPLOY_PBKDF2_DIAGNOSTIC_ONLY",
     config: "wrangler.pbkdf2-preview.toml",
     worker: "faneva-v2-pbkdf2-preview-diagnostic",

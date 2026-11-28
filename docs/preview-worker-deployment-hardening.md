@@ -57,7 +57,7 @@ Do not put these tokens in repository-wide or organization-wide secrets. Keep th
 
 The PR validation workflow emits this required status check:
 
-`Preview Deployment Hardening / preview-deployment-hardening`
+`preview-deployment-hardening` (GitHub Actions check-run name)
 
 Add that exact check to the active ruleset protecting `feature/product-edit-delete` (the repository default branch). Retain PR-required, deletion, and non-fast-forward protections. Do not add reviewer requirements because there is one authorized operator.
 
