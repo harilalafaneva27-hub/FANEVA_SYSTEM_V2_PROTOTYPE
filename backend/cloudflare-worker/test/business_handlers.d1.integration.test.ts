@@ -44,6 +44,10 @@ async function fixture(options: { role?: BusinessSession["role"]; stores?: strin
   await db.prepare(`INSERT INTO business_customers
     (customer_id,display_name,phone,address,credit_limit_mga,version,created_at,updated_at)
     VALUES(?1,'Customer D1','','',100000,1,?2,?2)`).bind(customerId, now).run();
+  await db.prepare(`INSERT INTO business_customer_store_accounts
+    (customer_id,store_id,credit_limit_mga,status,version,created_at,updated_at)
+    VALUES(?1,'A1',100000,'ACTIVE',1,?2,?2),(?1,'A2',100000,'ACTIVE',1,?2,?2)`)
+    .bind(customerId, now).run();
 
   for (const [id, code, name, price] of [
     [productId, "D1-" + uuid().slice(0, 8), "D1 Product One", 1000],
