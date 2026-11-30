@@ -104,15 +104,16 @@ async function buildWrite(env: SyncEnv, m: Mutation, s: SessionContext, now: num
   }
   if (m.entityType === "CUSTOMER") {
     if (s.role === "VENDEUR") return { error: "PERMISSION_DENIED", status: 403 };
-    if (m.action !== "UPSERT" || !text(p.displayName,160) || !isMGA(p.creditLimitMga) ||
-        (p.phone !== undefined && typeof p.phone !== "string") || (p.address !== undefined && typeof p.address !== "string")) return { error: "CUSTOMER_PAYLOAD_INVALID", status: 400 };
+    if (m.action !== "UPSERT" || !text(p.displayName,160) ||
+        (p.phone !== undefined && typeof p.phone !== "string") || (p.address !== undefined && typeof p.address !== "string") ||
+        Object.keys(p).some(key => !["displayName","phone","address"].includes(key))) return { error: "CUSTOMER_PAYLOAD_INVALID", status: 400 };
     const write = m.expectedVersion === 0
       ? env.DB.prepare(`INSERT INTO business_customers(customer_id,display_name,phone,address,credit_limit_mga,version,created_at,updated_at)
-          VALUES(?1,?2,?3,?4,?5,1,?6,?6)`)
-        .bind(m.entityId,p.displayName,(p.phone as string | undefined) ?? "",(p.address as string | undefined) ?? "",p.creditLimitMga,now)
-      : env.DB.prepare(`UPDATE business_customers SET display_name=?1,phone=?2,address=?3,credit_limit_mga=?4,version=?5,updated_at=?6
-          WHERE customer_id=?7 AND version=?8`)
-        .bind(p.displayName,(p.phone as string | undefined) ?? "",(p.address as string | undefined) ?? "",p.creditLimitMga,nextVersion,now,m.entityId,m.expectedVersion);
+          VALUES(?1,?2,?3,?4,0,1,?5,?5)`)
+        .bind(m.entityId,p.displayName,(p.phone as string | undefined) ?? "",(p.address as string | undefined) ?? "",now)
+      : env.DB.prepare(`UPDATE business_customers SET display_name=?1,phone=?2,address=?3,version=?4,updated_at=?5
+          WHERE customer_id=?6 AND version=?7`)
+        .bind(p.displayName,(p.phone as string | undefined) ?? "",(p.address as string | undefined) ?? "",nextVersion,now,m.entityId,m.expectedVersion);
     return { write, storeIds: s.storeIds, version: nextVersion, entityType: "CUSTOMER", entityId: m.entityId };
   }
   const store = m.storeId!;
