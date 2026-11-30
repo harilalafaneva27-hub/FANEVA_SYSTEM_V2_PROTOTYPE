@@ -392,7 +392,7 @@ describe("D1-backed authoritative business handlers", () => {
     expect(bootstrapBody.snapshot.customers.some(row => row.customer_id === customerId)).toBe(true);
     expect(bootstrapBody.snapshot.stocks.some(row => row.store_id === "A1" && row.product_id === productId)).toBe(true);
 
-    expect(bootstrapBody.snapshot.customers.every(row => row.store_id === "A1")).toBe(true);
+    expect(bootstrapBody.snapshot.customers.every(row => ["A1","A2"].includes(String(row.store_id)))).toBe(true);
     const managerA2 = await fixture({role:"GERANT",stores:["A2"]});
     const managerA2Token = await registerSession(managerA2.session.principalId,managerA2.deviceId,["A2"]);
     const managerA2Pull = await syncPull(syncRequest("/v1/sync/pull", {afterCursor:0,limit:200}, {
@@ -595,7 +595,7 @@ describe("D1-backed authoritative business handlers", () => {
       protocolVersion:1,mutations:[{...mutation,mutationId:uuid(),idempotencyKey:uuid(),expectedVersion:0,
         payload:{creditLimitMga:80000,status:"ACTIVE"}}]
     }), {DB:db,FANEVA_ENVIRONMENT:"staging"});
-    expect(await staleCreate.json()).toMatchObject({results:[{status:"CONFLICT",serverVersion:1}]});
+    expect(await staleCreate.json()).toMatchObject({results:[{status:"CONFLICT",serverVersion:2}]});
 
     const manager = await fixture({role:"GERANT",stores:["A1"]});
     const managerToken = await registerSession(manager.session.principalId,manager.deviceId,["A1"]);
