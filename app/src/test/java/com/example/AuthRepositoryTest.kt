@@ -3,6 +3,7 @@ package com.example
 import com.example.data.repository.AuthRepository
 import com.example.data.repository.AuthResult
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.flow.first
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -39,7 +40,7 @@ class AuthRepositoryTest {
 
     @Test
     fun `local seller listing is always empty`() = runBlocking {
-        val sellers = kotlinx.coroutines.flow.first(authRepository.sellers)
+        val sellers = authRepository.sellers.first()
         assertTrue(sellers.isEmpty())
     }
 }
