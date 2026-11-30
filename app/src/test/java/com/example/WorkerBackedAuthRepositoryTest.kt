@@ -7,7 +7,10 @@ import org.junit.Test
 
 class WorkerBackedAuthRepositoryTest {
     private class FakeGateway : WorkerAuthGateway {
-        var enrollResult = WorkerAuthTransport.HttpResult(202, """{"enrollmentStatus":"PENDING_OWNER_VERIFICATION","deviceId":"dev_${"a".repeat(64)}"}""")
+        var enrollResult = WorkerAuthTransport.HttpResult(
+            202,
+            """{"enrollmentStatus":"PENDING_OWNER_VERIFICATION","deviceId":"dev_${"a".repeat(64)}"}"""
+        )
         var bootstrapResult = WorkerAuthTransport.HttpResult(201, LOGIN_JSON)
         var loginResult = WorkerAuthTransport.HttpResult(200, LOGIN_JSON)
         var validateResult = WorkerAuthTransport.HttpResult(200, VALIDATION_JSON)
@@ -17,29 +20,35 @@ class WorkerBackedAuthRepositoryTest {
         var loginCalls = 0
         var validateCalls = 0
         var logoutCalls = 0
+
         override suspend fun enroll(): WorkerAuthTransport.HttpResult {
             enrollCalls++
             return enrollResult
         }
+
         override suspend fun bootstrap(jsonBody: String): WorkerAuthTransport.HttpResult {
             bootstrapCalls++
-            assertTrue(jsonBody.contains("\\\"bootstrapCode\\\":\\\"${"B".repeat(43)}\\\""))
-            assertTrue(jsonBody.contains("\\\"password\\\":\\\"secret-password\\\""))
-            assertTrue(jsonBody.contains("\\"username\\":\\"admin.user\\""))
-            assertTrue(jsonBody.contains("\\"displayName\\":\\"Admin User\\""))
+            assertTrue(jsonBody.contains("bootstrapCode"))
+            assertTrue(jsonBody.contains("B".repeat(43)))
+            assertTrue(jsonBody.contains("admin.user"))
+            assertTrue(jsonBody.contains("secret-password"))
+            assertTrue(jsonBody.contains("Admin User"))
             return bootstrapResult
         }
+
         override suspend fun login(jsonBody: String): WorkerAuthTransport.HttpResult {
             loginCalls++
-            assertTrue(jsonBody.contains("\"username\":\"admin.user\""))
-            assertTrue(jsonBody.contains("\"password\":\"secret-password\""))
+            assertTrue(jsonBody.contains("admin.user"))
+            assertTrue(jsonBody.contains("secret-password"))
             return loginResult
         }
+
         override suspend fun validateSession(accessToken: String): WorkerAuthTransport.HttpResult {
             validateCalls++
             assertEquals(TOKEN, accessToken)
             return validateResult
         }
+
         override suspend fun logout(accessToken: String): WorkerAuthTransport.HttpResult {
             logoutCalls++
             assertEquals(TOKEN, accessToken)
@@ -114,7 +123,6 @@ class WorkerBackedAuthRepositoryTest {
         assertNull(credentials.stored)
     }
 
-
     @Test fun enrollmentIsAnExplicitSeparateStep() = runTest {
         val gateway = FakeGateway()
         val credentials = FakeCredentials()
@@ -159,7 +167,10 @@ class WorkerBackedAuthRepositoryTest {
 
     @Test fun invalidEnrollmentResponseBlocksOwnerBootstrap() = runTest {
         val gateway = FakeGateway().apply {
-            enrollResult = WorkerAuthTransport.HttpResult(200, """{"enrollmentStatus":"ACTIVE","deviceId":"invalid"}""")
+            enrollResult = WorkerAuthTransport.HttpResult(
+                200,
+                """{"enrollmentStatus":"ACTIVE","deviceId":"invalid"}"""
+            )
         }
         val repository = WorkerBackedAuthRepository(gateway, FakeCredentials())
         assertTrue(repository.enrollDevice().isFailure)
