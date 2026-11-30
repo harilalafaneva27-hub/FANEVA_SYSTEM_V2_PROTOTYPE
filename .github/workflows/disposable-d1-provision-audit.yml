@@ -77,7 +77,7 @@ jobs:
             0004_auth_credential_hardening.sql \
             0005_store_attributed_customer_ledger.sql \
             0006_security_audit_chain.sql \
-            0007_auth_password_hash_iterations.sql \\
+            0007_auth_password_hash_iterations.sql \
             0008_customer_store_accounts.sql; do
             test -s "migrations/$migration"
           done
