@@ -123,12 +123,12 @@ export async function applyBusinessSale(
   if (payload.saleType === "CREDIT") {
     if (!payload.customerId) return persistOutcome(env, session, mutation, hash,
       { idempotencyKey: mutation.idempotencyKey, status: "REJECTED", error: "SALE_CUSTOMER_REQUIRED" }, "REJECTED", now);
-    const customer = await env.DB.prepare("SELECT credit_limit_mga FROM business_customers WHERE customer_id=?1")
-      .bind(payload.customerId).first<{credit_limit_mga:number}>();
+    const customer = await env.DB.prepare("SELECT credit_limit_mga FROM business_customer_store_accounts WHERE customer_id=?1 AND store_id=?2 AND status='ACTIVE'")
+      .bind(payload.customerId, mutation.storeId).first<{credit_limit_mga:number}>();
     if (!customer) return persistOutcome(env, session, mutation, hash,
       { idempotencyKey: mutation.idempotencyKey, status: "REJECTED", error: "CUSTOMER_NOT_FOUND" }, "REJECTED", now);
-    const balance = await env.DB.prepare("SELECT COALESCE(SUM(delta_mga),0) AS debt FROM business_customer_ledger WHERE customer_id=?1")
-      .bind(payload.customerId).first<{debt:number}>();
+    const balance = await env.DB.prepare("SELECT COALESCE(SUM(delta_mga),0) AS debt FROM business_customer_ledger WHERE customer_id=?1 AND store_id=?2")
+      .bind(payload.customerId, mutation.storeId).first<{debt:number}>();
     const currentDebt = Number(balance?.debt ?? 0);
     if (!Number.isSafeInteger(currentDebt) || !Number.isSafeInteger(currentDebt + remaining) ||
         currentDebt + remaining > customer.credit_limit_mga) {
@@ -167,8 +167,8 @@ export async function applyBusinessSale(
     statements.push(env.DB.prepare(`INSERT INTO business_customer_ledger
       (ledger_entry_id,customer_id,sale_id,payment_id,entry_type,delta_mga,actor_principal_id,created_at,store_id)
       SELECT ?1,?2,?3,NULL,'CREDIT_SALE',-1,?4,?5,?6
-      WHERE (SELECT COALESCE(SUM(delta_mga),0) FROM business_customer_ledger WHERE customer_id=?2) + ?7 >
-            (SELECT credit_limit_mga FROM business_customers WHERE customer_id=?2)`)
+      WHERE (SELECT COALESCE(SUM(delta_mga),0) FROM business_customer_ledger WHERE customer_id=?2 AND store_id=?6) + ?7 >
+            (SELECT credit_limit_mga FROM business_customer_store_accounts WHERE customer_id=?2 AND store_id=?6 AND status='ACTIVE')`)
       .bind(opaqueId("credit_guard_"), payload.customerId, saleId, session.principalId, now, mutation.storeId, remaining));
     statements.push(env.DB.prepare(`INSERT INTO business_customer_ledger(ledger_entry_id,customer_id,sale_id,entry_type,delta_mga,actor_principal_id,created_at,store_id)
       VALUES(?1,?2,?3,'CREDIT_SALE',?4,?5,?6,?7)`)
