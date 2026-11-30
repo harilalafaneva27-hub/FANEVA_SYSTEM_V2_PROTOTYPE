@@ -15,9 +15,10 @@ EXPECTED_MIGRATIONS = [
     "0005_store_attributed_customer_ledger.sql",
     "0006_security_audit_chain.sql",
     "0007_auth_password_hash_iterations.sql",
+    "0008_customer_store_accounts.sql",
 ]
 assert [migration.name for migration in MIGRATIONS] == EXPECTED_MIGRATIONS, (
-    "Expected the exact reviewed D1 migration set 0001-0007"
+    "Expected the exact reviewed D1 migration set 0001-0008"
 )
 
 db = sqlite3.connect(":memory:")
@@ -37,7 +38,7 @@ required = {
     "business_products", "business_customers", "business_stock",
     "business_sales", "business_sale_lines", "business_customer_ledger",
     "business_debt_payments", "business_transfers",
-    "business_stock_movements", "business_customer_balances",
+    "business_stock_movements", "business_customer_balances", "business_customer_store_accounts", "business_customer_store_balances",
     "security_audit_head", "security_audit_events",
 }
 assert required <= tables, f"Missing tables/views: {required - tables}"
@@ -56,6 +57,7 @@ assert "password_hash_iterations" in columns
 assert columns["password_hash_iterations"][4] == "310000"
 assert "idx_customer_ledger_sale_once" in indexes
 assert "idx_customer_ledger_payment_once" in indexes
+assert "idx_customer_store_accounts_store_status" in indexes
 assert "idx_security_audit_actor_time" in indexes
 assert "idx_security_audit_target_time" in indexes
 
@@ -308,6 +310,7 @@ print("SINGLE_ACTIVE_ADMIN_CONSTRAINT_OK")
 print("BUSINESS_MGA_INTEGER_CONSTRAINTS_OK")
 print("BUSINESS_STORE_AND_STOCK_CONSTRAINTS_OK")
 print("SERVER_LEDGER_BALANCE_VIEW_OK")
+print("CUSTOMER_STORE_ACCOUNT_SCHEMA_OK")
 print("IDEMPOTENCY_UNIQUENESS_OK")
 print("OPTIMISTIC_VERSION_CONFLICT_OK")
 print("SERVER_CURSOR_MONOTONIC_OK")
