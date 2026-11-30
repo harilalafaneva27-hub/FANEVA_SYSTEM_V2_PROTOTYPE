@@ -13,6 +13,13 @@ android {
   compileSdk { version = release(36) { minorApiLevel = 1 } }
 
   defaultConfig {
+    // Empty by default: Worker networking stays disabled until an HTTPS origin is
+    // explicitly supplied through -PFANEVA_WORKER_BASE_URL or the build environment.
+    val workerBaseUrl = providers.gradleProperty("FANEVA_WORKER_BASE_URL")
+      .orElse(providers.environmentVariable("FANEVA_WORKER_BASE_URL"))
+      .getOrElse("")
+      .trim()
+    buildConfigField("String", "WORKER_BASE_URL", "\"\$workerBaseUrl\"")
     applicationId = "com.aistudio.fanevasystem.qxkp7z"
     minSdk = 24
     targetSdk = 36
