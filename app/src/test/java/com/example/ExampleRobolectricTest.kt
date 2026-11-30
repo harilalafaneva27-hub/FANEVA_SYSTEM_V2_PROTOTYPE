@@ -5,6 +5,8 @@ import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import com.example.data.local.FanevaDatabase
 import com.example.data.local.entity.CustomerEntity
+import com.example.data.local.entity.CustomerStoreAccountEntity
+import com.example.data.local.entity.SaleEntity
 import com.example.data.local.entity.ProductEntity
 import com.example.data.local.entity.RemoteEntityIdentityEntity
 import com.example.data.local.entity.TransferRequestEntity
@@ -69,6 +71,9 @@ class ExampleRobolectricTest {
                 serverId = UUID.randomUUID().toString(),
                 origin = RemoteEntityIdentityEntity.LOCAL_CREATED
             )
+        )
+        database.customerDao().upsertCustomerStoreAccount(
+            CustomerStoreAccountEntity(localId, "A1", customer.creditLimit.toLong())
         )
         return localId
     }
@@ -267,7 +272,7 @@ class ExampleRobolectricTest {
                 phone = "+261 34 00 111 22",
                 address = "Tanjombato",
                 creditLimit = 1000000.0,
-                currentDebt = 100000.0
+                currentDebt = 0.0
             )
         )
 
@@ -315,9 +320,10 @@ class ExampleRobolectricTest {
         assertTrue(result.isSuccess)
 
         // Initial debt 100 000 + new remaining 100 000 = 200 000 Ar
-        val updatedCustomer = database.customerDao().getCustomerById(customerId)
-        assertNotNull(updatedCustomer)
-        assertEquals(200000.0, updatedCustomer!!.currentDebt, 0.01)
+        val updatedAccount = database.customerDao().getCustomerStoreAccount(customerId, "A1")
+        assertNotNull(updatedAccount)
+        assertEquals(100000.0, updatedAccount!!.currentDebt, 0.01)
+        assertEquals(0.0, database.customerDao().getCustomerById(customerId)!!.currentDebt, 0.0)
     }
 
     @Test
