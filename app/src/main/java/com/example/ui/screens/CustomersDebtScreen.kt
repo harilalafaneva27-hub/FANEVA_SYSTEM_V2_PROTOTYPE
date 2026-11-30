@@ -198,15 +198,15 @@ fun CustomersDebtScreen(
                                     fontSize = 11.sp,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
-                                if (customer.storeId == null && customer.unassignedLegacyDebt > 0.0) {
-                                    Text(
-                                        "Dette historique non attribuée : ${String.format("%,.0f", customer.unassignedLegacyDebt)} Ar",
-                                        color = FanevaRed,
-                                        fontSize = 11.sp,
-                                        fontWeight = FontWeight.SemiBold
-                                    )
-                                }
                                 Text("${(ratio * 100).toInt()}% utilisé", fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = if (isHighRisk) FanevaRed else MaterialTheme.colorScheme.onSurface)
+                            }
+                            if (customer.storeId == null && customer.unassignedLegacyDebt > 0.0) {
+                                Text(
+                                    "Dette historique non attribuée : ${String.format("%,.0f", customer.unassignedLegacyDebt)} Ar",
+                                    color = FanevaRed,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.SemiBold
+                                )
                             }
 
                             Spacer(modifier = Modifier.height(4.dp))
