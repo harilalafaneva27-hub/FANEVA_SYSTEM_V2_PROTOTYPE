@@ -40,6 +40,17 @@ class RemoteIdentityMappingStore(
     }
 
     /**
+     * Resolves an existing mapping only. It never invents an identity for legacy rows.
+     */
+    suspend fun requireServerId(entityType: String, localId: Long): String {
+        validateKey(entityType, localId)
+        return dao.getByLocalId(entityType, localId)?.serverId
+            ?: throw IllegalStateException(
+                "Missing Worker UUID mapping for $entityType localId=$localId; sync must remain blocked."
+            )
+    }
+
+    /**
      * Records the exact UUID received from the Worker. Existing mappings are immutable:
      * a different UUID for the same local row is a contract conflict, not an update.
      */
