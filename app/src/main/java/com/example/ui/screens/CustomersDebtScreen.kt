@@ -188,7 +188,20 @@ fun CustomersDebtScreen(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.SpaceBetween
                             ) {
-                                Text("Plafond autorisé : ${String.format("%,.0f", customer.creditLimit)} Ar", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                Text(
+                                    if (customer.storeId == null) "Compte magasin non attribué"
+                                    else "Plafond autorisé : ${String.format("%,.0f", customer.creditLimit)} Ar",
+                                    fontSize = 11.sp,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                if (customer.storeId == null && customer.unassignedLegacyDebt > 0.0) {
+                                    Text(
+                                        "Dette historique non attribuée : ${String.format("%,.0f", customer.unassignedLegacyDebt)} Ar",
+                                        color = FanevaRed,
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                }
                                 Text("${(ratio * 100).toInt()}% utilisé", fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = if (isHighRisk) FanevaRed else MaterialTheme.colorScheme.onSurface)
                             }
 
@@ -297,6 +310,7 @@ fun CustomersDebtScreen(
                         isProcessing = true
                         viewModel.recordDebtPayment(
                             customerId = customer.id,
+                            storeId = customer.storeId!!,
                             amount = amount,
                             method = paymentMethod,
                             note = note,
