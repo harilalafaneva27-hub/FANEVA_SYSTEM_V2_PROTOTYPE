@@ -39,13 +39,13 @@ class FanevaViewModel(
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     // User preferences & role
-    private val _currentRole = MutableStateFlow(UserRole.ADMIN)
+    private val _currentRole = MutableStateFlow(UserRole.VENDEUR)
     val currentRole: StateFlow<UserRole> = _currentRole.asStateFlow()
 
     private val _activeStoreId = MutableStateFlow("A1")
     val activeStoreId: StateFlow<String> = _activeStoreId.asStateFlow()
 
-    private val _operatorName = MutableStateFlow("Harilala R. (Admin)")
+    private val _operatorName = MutableStateFlow("")
     val operatorName: StateFlow<String> = _operatorName.asStateFlow()
 
     // Data streams from Room
@@ -117,10 +117,9 @@ class FanevaViewModel(
         _transferRecoveryMessage.asStateFlow()
 
     init {
-        viewModelScope.launch {
-            authRepository.ensureInitialAdmin()
-            _authState.value = AuthUiState.SignedOut
-        }
+        // No local account or default ADMIN session is created. Authentication
+        // remains signed out until the Worker-backed lifecycle is integrated.
+        _authState.value = AuthUiState.SignedOut
         // Recover durable transfers left in PREPARED after interruption.
         viewModelScope.launch {
             try {
