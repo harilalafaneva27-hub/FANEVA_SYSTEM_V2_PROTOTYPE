@@ -84,3 +84,15 @@ Commit series on the PR branch removes the unsafe local authentication path befo
 - Replaced the old tests that expected the hardcoded local ADMIN and Room seller accounts with tests asserting local authentication and seller creation are rejected.
 
 This is an intentional security gate, **not yet a working login implementation**. The next authentication slice must add Android Keystore-backed enrollment proof, exact signed HTTP requests to `/v1/devices/enroll`, owner bootstrap, login, encrypted session-token persistence, session validation and server logout. Only after those server responses are verified may the ViewModel construct a `SignedIn` state. No staging Worker or D1 operation is required for offline implementation and tests.
+
+
+## Android Worker authentication transport foundation
+
+Implemented on the Android branch:
+- `WorkerAuthTransport` signs the exact UTF-8 body bytes sent by OkHttp and attaches the four required `X-Faneva-*` proof headers.
+- Transport methods now model the Worker routes for device enrollment, owner bootstrap, login, session validation, and logout. Session routes attach the Bearer token.
+- Base URL validation requires an HTTPS origin and rejects embedded paths, query strings, and fragments. The base URL is injected; no staging hostname is hardcoded.
+- `WorkerSessionStore` encrypts the opaque access token with AES-GCM using a non-exportable Android Keystore key; expiry is checked before returning a token.
+- Offline unit tests cover base URL validation.
+
+This is transport/storage infrastructure only. It is not yet wired into `AuthRepository`, the login/bootstrap UI, startup session validation, or logout state transitions. No Worker request was made and no D1 data was read or written. The next slice must add response DTO parsing, session principal validation, repository/ViewModel integration, and mock HTTP tests before any live environment can be considered.
