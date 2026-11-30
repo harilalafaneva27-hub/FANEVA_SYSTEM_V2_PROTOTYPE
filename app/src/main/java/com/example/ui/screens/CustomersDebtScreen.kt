@@ -22,7 +22,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import com.example.data.local.entity.CustomerEntity
+import com.example.data.local.entity.CustomerStoreAccountView
 import com.example.domain.model.PaymentMethod
 import com.example.ui.FanevaViewModel
 import com.example.ui.components.RoleBadge
@@ -38,7 +38,7 @@ fun CustomersDebtScreen(
     val allCustomers by viewModel.allCustomers.collectAsStateWithLifecycle()
 
     var searchQuery by remember { mutableStateOf("") }
-    var selectedCustomerForPayment by remember { mutableStateOf<CustomerEntity?>(null) }
+    var selectedCustomerForPayment by remember { mutableStateOf<CustomerStoreAccountView?>(null) }
     var showAddCustomerDialog by remember { mutableStateOf(false) }
 
     val filteredCustomers = remember(allCustomers, searchQuery) {
@@ -67,13 +67,15 @@ fun CustomersDebtScreen(
             )
         },
         floatingActionButton = {
-            FloatingActionButton(
-                onClick = { showAddCustomerDialog = true },
-                containerColor = MaterialTheme.colorScheme.primary,
-                contentColor = MaterialTheme.colorScheme.onPrimary,
-                modifier = Modifier.testTag("add_customer_fab")
-            ) {
-                Icon(Icons.Default.PersonAdd, contentDescription = "Nouveau Client")
+            if (currentRole.name == "ADMIN") {
+                FloatingActionButton(
+                    onClick = { showAddCustomerDialog = true },
+                    containerColor = MaterialTheme.colorScheme.primary,
+                    contentColor = MaterialTheme.colorScheme.onPrimary,
+                    modifier = Modifier.testTag("add_customer_fab")
+                ) {
+                    Icon(Icons.Default.PersonAdd, contentDescription = "Nouveau Client")
+                }
             }
         },
         modifier = modifier
@@ -210,7 +212,7 @@ fun CustomersDebtScreen(
                             ) {
                                 OutlinedButton(
                                     onClick = { selectedCustomerForPayment = customer },
-                                    enabled = customer.currentDebt > 0,
+                                    enabled = customer.storeId != null && customer.currentDebt > 0 && currentRole.name == "ADMIN",
                                     shape = RoundedCornerShape(8.dp),
                                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
                                 ) {
