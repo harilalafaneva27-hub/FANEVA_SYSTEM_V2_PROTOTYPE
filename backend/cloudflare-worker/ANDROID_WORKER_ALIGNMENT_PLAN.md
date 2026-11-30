@@ -70,3 +70,17 @@ The current business producers were traced in `FanevaRepository.kt`:
 - **MGA conversion:** converting Double to Long must reject fractional, non-finite, negative (where prohibited), or out-of-range values; do not silently round/truncate.
 
 No producer or outbox change is made by this audit-only commit. These exact mismatches are now explicit implementation requirements for the protocol adapter and its golden tests.
+
+### Authentication hardening — first implementation slice
+
+Commit series on the PR branch removes the unsafe local authentication path before wiring the network lifecycle:
+
+- Removed the embedded initial ADMIN credential and local PBKDF2 authentication from `AuthRepository`.
+- Removed local Room seller login and local seller creation as authentication/authorization sources.
+- Removed `ensureInitialAdmin()` invocation from ViewModel startup.
+- Removed privileged-looking default ADMIN role/name; the initial UI role is non-privileged and the operator name is blank.
+- Replaced the login form with a fail-closed server-auth-required gate. It does not accept local credentials or create a local session.
+- Deferred recovery of prepared business transfers until a future authenticated session is established; a signed-out launch must not initiate business recovery writes.
+- Replaced the old tests that expected the hardcoded local ADMIN and Room seller accounts with tests asserting local authentication and seller creation are rejected.
+
+This is an intentional security gate, **not yet a working login implementation**. The next authentication slice must add Android Keystore-backed enrollment proof, exact signed HTTP requests to `/v1/devices/enroll`, owner bootstrap, login, encrypted session-token persistence, session validation and server logout. Only after those server responses are verified may the ViewModel construct a `SignedIn` state. No staging Worker or D1 operation is required for offline implementation and tests.
