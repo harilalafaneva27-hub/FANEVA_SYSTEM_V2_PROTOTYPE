@@ -202,8 +202,10 @@ export async function syncPush(request: Request, env: SyncEnv): Promise<Response
       const eventPayload = m.entityType === "PRODUCT"
         ? {productCode:m.payload.productCode,name:m.payload.name,category:m.payload.category ?? "",purchasePriceMga:m.payload.purchasePriceMga,sellingPriceMga:m.payload.sellingPriceMga,isActive:m.payload.isActive ?? true}
         : m.entityType === "CUSTOMER"
-          ? {displayName:m.payload.displayName,phone:m.payload.phone ?? "",address:m.payload.address ?? "",creditLimitMga:m.payload.creditLimitMga}
-          : m.payload;
+          ? {displayName:m.payload.displayName,phone:m.payload.phone ?? "",address:m.payload.address ?? ""}
+          : m.entityType === "CUSTOMER_ACCOUNT"
+            ? {customerId:m.entityId,storeId:m.storeId,creditLimitMga:m.payload.creditLimitMga,status:m.payload.status ?? "ACTIVE"}
+            : m.payload;
       const payload = {
         entityId:built.entityId,version:built.version,actorPrincipalId:session.principalId,
         mutationId:m.mutationId ?? m.idempotencyKey,idempotencyKey:m.idempotencyKey,payload:eventPayload
