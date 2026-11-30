@@ -95,6 +95,28 @@ class FanevaRepository(
                 )
             }
 
+            // Resolve stable Worker UUIDs before any stock/debt mutation.
+            val productServerIds = mutableMapOf<Long, String>()
+            for (item in cartItems.distinctBy { it.productId }) {
+                val mapping = database.remoteEntityIdentityDao().getByLocalId(
+                    RemoteEntityIdentityEntity.PRODUCT,
+                    item.productId
+                ) ?: return@withTransaction SaleValidationResult(
+                    isSuccess = false,
+                    errorMessage = "UUID Worker absent pour le produit ${item.productId}; vente non enregistrée."
+                )
+                productServerIds[item.productId] = mapping.serverId
+            }
+            val customerServerId = if (customerId == null) null else {
+                database.remoteEntityIdentityDao().getByLocalId(
+                    RemoteEntityIdentityEntity.CUSTOMER,
+                    customerId
+                )?.serverId ?: return@withTransaction SaleValidationResult(
+                    isSuccess = false,
+                    errorMessage = "UUID Worker absent pour le client $customerId; vente non enregistrée."
+                )
+            }
+
             // 2. Vérification stricte des stocks disponibles dans le magasin actif
             for (item in cartItems) {
                 val currentStock = stockDao.getStock(item.productId, storeId)?.quantity ?: 0
@@ -234,6 +256,7 @@ class FanevaRepository(
             cartItems.forEach { item ->
                 itemsJson.put(
                     JSONObject()
+                        .put("productId", productServerIds.getValue(item.productId))
                         .put("code", item.productCode)
                         .put("qty", item.quantity)
                         .put("price", item.unitPrice)
@@ -249,7 +272,7 @@ class FanevaRepository(
                 .put("paidAmount", actualPaid)
                 .put("remainingAmount", remaining)
                 .put("paymentMethod", paymentMethod.name)
-                .put("customerId", customerId ?: JSONObject.NULL)
+                .put("customerId", customerServerId ?: JSONObject.NULL)
                 .put("idempotencyKey", idempotencyKey)
                 .put("items", itemsJson)
                 .put("timestamp", System.currentTimeMillis())
@@ -483,6 +506,13 @@ class FanevaRepository(
             if (productDao.getProductById(stored.productId) == null) {
                 return@withTransaction rejectPreparedTransfer(stored, "Produit introuvable.")
             }
+            val productServerId = database.remoteEntityIdentityDao().getByLocalId(
+                RemoteEntityIdentityEntity.PRODUCT,
+                stored.productId
+            )?.serverId ?: return@withTransaction TransferValidationResult(
+                isSuccess = false,
+                errorMessage = "UUID Worker absent pour le produit ${stored.productId}; transfert conservé en attente."
+            )
 
             val fromStockEntity = stockDao.getStock(
                 stored.productId,
@@ -557,7 +587,7 @@ class FanevaRepository(
             val payload = JSONObject()
                 .put("transferId", stored.idempotencyKey)
                 .put("movementNumber", movementNumber)
-                .put("productId", stored.productId)
+                .put("productId", productServerId)
                 .put("productName", stored.productName)
                 .put("fromStoreId", stored.fromStoreId)
                 .put("toStoreId", stored.toStoreId)
@@ -638,6 +668,12 @@ class FanevaRepository(
         return database.withTransaction {
             val customer = customerDao.getCustomerById(customerId)
                 ?: return@withTransaction Result.failure(IllegalArgumentException("Client introuvable"))
+            val customerServerId = database.remoteEntityIdentityDao().getByLocalId(
+                RemoteEntityIdentityEntity.CUSTOMER,
+                customerId
+            )?.serverId ?: return@withTransaction Result.failure(
+                IllegalStateException("UUID Worker absent pour le client ${customerId}; règlement non enregistré.")
+            )
             val existingPayment = debtPaymentDao.getPaymentByIdempotencyKey(idempotencyKey)
             if (existingPayment != null) return@withTransaction Result.success(existingPayment.receiptNumber)
             if (amount > customer.currentDebt) {
@@ -668,8 +704,9 @@ class FanevaRepository(
             val payload = JSONObject()
                 .put("paymentId", paymentId)
                 .put("receiptNumber", receiptNumber)
-                .put("customerId", customerId)
+                .put("customerId", customerServerId)
                 .put("amountPaid", amount)
+                .put("amountMga", amount.toLong())
                 .put("newDebt", newDebt)
                 .put("paymentMethod", paymentMethod.name)
                 .put("operator", operatorName)
