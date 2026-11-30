@@ -268,7 +268,7 @@ describe("D1-backed authoritative business handlers", () => {
     const pushResponse = await worker.fetch(pushRequest, { DB: db, FANEVA_ENVIRONMENT: "staging" });
     expect(pushResponse.status).toBe(200);
     const pushed = await pushResponse.json() as { results: Array<Record<string, unknown>> };
-    expect(pushed.results.map(result => result.status)).toEqual(["APPLIED", "APPLIED", "APPLIED", "APPLIED"]);
+    expect(pushed.results.map(result => result.status)).toEqual(["APPLIED", "APPLIED", "APPLIED"]);
     expect(pushed.results[0]).toMatchObject({ entityId: sale.entityId, totalMga: 2000, remainingMga: 1800 });
     expect(await db.prepare("SELECT quantity FROM business_stock WHERE store_id='A1' AND product_id=?1")
       .bind(f.productId).first()).toEqual({ quantity: 7 });
@@ -363,7 +363,7 @@ describe("D1-backed authoritative business handlers", () => {
     });
     expect(pushed.status).toBe(200);
     const pushBody = await pushed.json() as { results: Array<Record<string, unknown>> };
-    expect(pushBody.results.map(row => row.status)).toEqual(["APPLIED", "APPLIED", "APPLIED"]);
+    expect(pushBody.results.map(row => row.status)).toEqual(["APPLIED", "APPLIED", "APPLIED", "APPLIED"]);
     expect(await db.prepare("SELECT quantity,version FROM business_stock WHERE store_id='A1' AND product_id=?1")
       .bind(productId).first()).toEqual({ quantity: 7, version: 1 });
     expect(await db.prepare("SELECT COUNT(*) AS n FROM sync_events WHERE entity_id=?1")
