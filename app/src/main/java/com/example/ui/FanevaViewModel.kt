@@ -53,17 +53,35 @@ class FanevaViewModel(
     val allProducts: StateFlow<List<ProductEntity>> = fanevaRepository.allProducts
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
-    val allStocks: StateFlow<List<StoreStockEntity>> = fanevaRepository.allStocks
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+    val allStocks: StateFlow<List<StoreStockEntity>> = combine(
+        fanevaRepository.allStocks,
+        authState
+    ) { rows, state ->
+        val grants = (state as? AuthUiState.SignedIn)?.session?.allowedStoreIds.orEmpty()
+        rows.filter { it.storeId in grants }
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     val allCustomers: StateFlow<List<CustomerEntity>> = fanevaRepository.allCustomers
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
-    val allSales: StateFlow<List<SaleEntity>> = fanevaRepository.allSales
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+    val allSales: StateFlow<List<SaleEntity>> = combine(
+        fanevaRepository.allSales,
+        authState
+    ) { rows, state ->
+        val grants = (state as? AuthUiState.SignedIn)?.session?.allowedStoreIds.orEmpty()
+        rows.filter { it.storeId in grants }
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
-    val allMovements: StateFlow<List<StockMovementEntity>> = fanevaRepository.allMovements
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+    val allMovements: StateFlow<List<StockMovementEntity>> = combine(
+        fanevaRepository.allMovements,
+        authState
+    ) { rows, state ->
+        val grants = (state as? AuthUiState.SignedIn)?.session?.allowedStoreIds.orEmpty()
+        rows.filter { movement ->
+            listOfNotNull(movement.fromStoreId, movement.toStoreId).all { it in grants } &&
+                (movement.fromStoreId != null || movement.toStoreId != null)
+        }
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     val pendingOperations: StateFlow<List<PendingSyncOperationEntity>> = syncRepository.pendingOperations
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
