@@ -37,10 +37,18 @@ enum class FanevaScreen(
 @Composable
 fun FanevaApp(viewModel: FanevaViewModel, modifier: Modifier = Modifier) {
     val authState by viewModel.authState.collectAsStateWithLifecycle()
+    val authMessage by viewModel.authMessage.collectAsStateWithLifecycle()
+    val enrolledDeviceId by viewModel.enrolledDeviceId.collectAsStateWithLifecycle()
     when (val state = authState) {
         AuthUiState.Loading -> CircularProgressIndicator(modifier = modifier.testTag("auth_loading"))
         AuthUiState.SignedOut -> LoginScreen(
-            modifier = modifier.testTag("login_screen")
+            modifier = modifier.testTag("login_screen"),
+            workerConfigured = viewModel.workerConfigured,
+            authMessage = authMessage,
+            enrolledDeviceId = enrolledDeviceId,
+            onLogin = viewModel::authenticateWorker,
+            onEnrollDevice = viewModel::enrollCurrentDevice,
+            onBootstrapFirstOwner = viewModel::bootstrapFirstOwner,
         )
         is AuthUiState.SignedIn -> AuthenticatedFanevaApp(viewModel, modifier)
     }
