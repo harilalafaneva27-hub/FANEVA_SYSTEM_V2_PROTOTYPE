@@ -2,7 +2,6 @@ package com.example.data.repository
 
 import com.example.data.security.WorkerAuthResponseParser
 import com.example.data.security.WorkerAuthTransport
-import com.example.domain.model.UserSession
 import com.squareup.moshi.JsonClass
 import com.squareup.moshi.Moshi
 
