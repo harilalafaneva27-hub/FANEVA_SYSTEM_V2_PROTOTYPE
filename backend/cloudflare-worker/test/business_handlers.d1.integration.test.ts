@@ -268,7 +268,7 @@ describe("D1-backed authoritative business handlers", () => {
     const pushResponse = await worker.fetch(pushRequest, { DB: db, FANEVA_ENVIRONMENT: "staging" });
     expect(pushResponse.status).toBe(200);
     const pushed = await pushResponse.json() as { results: Array<Record<string, unknown>> };
-    expect(pushed.results.map(result => result.status)).toEqual(["APPLIED", "APPLIED", "APPLIED"]);
+    expect(pushed.results.map(result => result.status)).toEqual(["APPLIED", "APPLIED", "APPLIED", "APPLIED"]);
     expect(pushed.results[0]).toMatchObject({ entityId: sale.entityId, totalMga: 2000, remainingMga: 1800 });
     expect(await db.prepare("SELECT quantity FROM business_stock WHERE store_id='A1' AND product_id=?1")
       .bind(f.productId).first()).toEqual({ quantity: 7 });
@@ -345,7 +345,12 @@ describe("D1-backed authoritative business handlers", () => {
       {
         mutationId: uuid(), idempotencyKey: uuid(), entityType: "CUSTOMER", action: "UPSERT",
         entityId: customerId, expectedVersion: 0,
-        payload: { displayName: "Sync Customer", phone: "0340000000", address: "A1", creditLimitMga: 25000 }
+        payload: { displayName: "Sync Customer", phone: "0340000000", address: "A1" }
+      },
+      {
+        mutationId: uuid(), idempotencyKey: uuid(), entityType: "CUSTOMER_ACCOUNT", action: "UPSERT",
+        entityId: customerId, expectedVersion: 0, storeId: "A1",
+        payload: { creditLimitMga: 25000, status: "ACTIVE" }
       },
       {
         mutationId: uuid(), idempotencyKey: uuid(), entityType: "STOCK", action: "SET",
@@ -396,7 +401,7 @@ describe("D1-backed authoritative business handlers", () => {
     });
     expect(vendorPull.status).toBe(200);
     const vendorEvents = (await vendorPull.json() as { events: Array<{ entityType: string; payload: Record<string, unknown> }> }).events;
-    expect(vendorEvents.some(event => event.entityType === "CUSTOMER" || event.entityType === "DEBT_PAYMENT")).toBe(false);
+    expect(vendorEvents.some(event => event.entityType === "CUSTOMER" || event.entityType === "CUSTOMER_ACCOUNT" || event.entityType === "DEBT_PAYMENT")).toBe(false);
     const vendorProduct = vendorEvents.find(event => event.entityType === "PRODUCT" && event.payload.entityId === productId);
     expect(vendorProduct).toBeDefined();
     const nestedProduct = vendorProduct?.payload.payload as Record<string, unknown>;
