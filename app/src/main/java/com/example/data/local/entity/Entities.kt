@@ -160,8 +160,8 @@ data class DebtPaymentEntity(
 )
 data class PendingSyncOperationEntity(
     @PrimaryKey val mutationId: String,
-    val entityType: String, // "SALE", "TRANSFER", "CUSTOMER", "DEBT_PAYMENT", "STOCK_ADJUSTMENT"
-    val action: String, // "CREATE", "UPDATE"
+    val entityType: String, // "SALE", "TRANSFER", "CUSTOMER", "CUSTOMER_ACCOUNT", "DEBT_PAYMENT", "STOCK_ADJUSTMENT"
+    val action: String, // "CREATE", "UPDATE", "UPSERT", "SET"
     val payloadJson: String,
     val idempotencyKey: String,
     val status: String = "PENDING", // "PENDING", "SYNCING", "SYNCED", "FAILED"
