@@ -59,6 +59,7 @@ data class CustomerStoreAccountView(
     val address: String,
     val creditLimit: Double,
     val currentDebt: Double,
+    val unassignedLegacyDebt: Double,
     val createdAt: Long,
     val storeId: String?
 )
