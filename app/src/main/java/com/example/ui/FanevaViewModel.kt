@@ -120,21 +120,6 @@ class FanevaViewModel(
         // No local account or default ADMIN session is created. Authentication
         // remains signed out until the Worker-backed lifecycle is integrated.
         _authState.value = AuthUiState.SignedOut
-        // Recover durable transfers left in PREPARED after interruption.
-        viewModelScope.launch {
-            try {
-                val recoveryResults = fanevaRepository.recoverPreparedTransfers()
-                val failedResult = recoveryResults.firstOrNull { !it.isSuccess }
-                _transferRecoveryMessage.value = failedResult?.errorMessage
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                // The failed DB transaction leaves the request PREPARED for retry.
-                _transferRecoveryMessage.value =
-                    e.message ?: "La reprise des transferts en attente a échoué."
-            }
-        }
-
         // Preferences are convenience settings only, never authentication evidence.
         viewModelScope.launch {
             fanevaRepository.userPreferences.collect { pref ->
@@ -193,6 +178,16 @@ class FanevaViewModel(
         _operatorName.value = session.name
         viewModelScope.launch {
             fanevaRepository.updateUserPreference(session.role.code, session.defaultStoreId, session.name)
+            try {
+                val recoveryResults = fanevaRepository.recoverPreparedTransfers()
+                _transferRecoveryMessage.value =
+                    recoveryResults.firstOrNull { !it.isSuccess }?.errorMessage
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _transferRecoveryMessage.value =
+                    e.message ?: "La reprise des transferts en attente a échoué."
+            }
         }
     }
 
