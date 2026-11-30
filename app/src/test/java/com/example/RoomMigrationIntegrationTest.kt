@@ -9,6 +9,7 @@ import androidx.test.core.app.ApplicationProvider
 import com.example.data.local.FanevaDatabase
 import com.example.data.local.MIGRATION_3_4
 import com.example.data.local.MIGRATION_4_5
+import com.example.data.local.MIGRATION_5_6
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
@@ -143,6 +144,25 @@ class RoomMigrationIntegrationTest {
                     "Admin Legacy"
                 )
             )
+
+            db.execSQL(
+                """
+                INSERT INTO customers
+                (id, name, phone, address, creditLimit, currentDebt, createdAt)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+                """.trimIndent(),
+                arrayOf<Any>(7L, "Legacy Customer", "0340000000", "A1", 500000.0, 120000.0, 3000L)
+            )
+            db.execSQL(
+                """
+                INSERT INTO debt_payments
+                (id, customerId, customerName, amountPaid, paymentMethod, note,
+                 receiptNumber, idempotencyKey, createdAt)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """.trimIndent(),
+                arrayOf<Any>("legacy-payment", 7L, "Legacy Customer", 20000.0,
+                    "CASH", "legacy", "REC-OLD", "legacy-payment-key", 4000L)
+            )
         } finally {
             helper.close()
         }
@@ -165,14 +185,15 @@ class RoomMigrationIntegrationTest {
                 FanevaDatabase.MIGRATION_1_2,
                 FanevaDatabase.MIGRATION_2_3,
                 MIGRATION_3_4,
-                MIGRATION_4_5
+                MIGRATION_4_5,
+                MIGRATION_5_6
             )
             .build()
 
         try {
             // Opening the database triggers Room migrations and schema validation.
             val db = roomDb.openHelper.writableDatabase
-            assertEquals("Database version", 5, db.version)
+            assertEquals("Database version", 6, db.version)
 
             val accountColumns = mutableSetOf<String>()
             db.query("PRAGMA table_info(auth_accounts)").use { cursor ->
@@ -276,6 +297,25 @@ class RoomMigrationIntegrationTest {
                 """.trimIndent()
             ).use { cursor ->
                 assertTrue("remote_entity_identities table missing", cursor.moveToFirst())
+            }
+
+            val debtPaymentColumns = mutableSetOf<String>()
+            db.query("PRAGMA table_info(debt_payments)").use { cursor ->
+                while (cursor.moveToNext()) debtPaymentColumns.add(cursor.getString(1))
+            }
+            assertTrue(debtPaymentColumns.contains("storeId"))
+            db.query("SELECT storeId FROM debt_payments WHERE id='legacy-payment'").use { cursor ->
+                assertTrue(cursor.moveToFirst())
+                assertTrue("Legacy payment must remain unassigned", cursor.isNull(0))
+            }
+            db.query("SELECT creditLimit,currentDebt FROM customers WHERE id=7").use { cursor ->
+                assertTrue(cursor.moveToFirst())
+                assertEquals(500000.0, cursor.getDouble(0), 0.0)
+                assertEquals(120000.0, cursor.getDouble(1), 0.0)
+            }
+            db.query("SELECT COUNT(*) FROM customer_store_accounts").use { cursor ->
+                assertTrue(cursor.moveToFirst())
+                assertEquals("No automatic store attribution is allowed", 0, cursor.getInt(0))
             }
         } finally {
             roomDb.close()
