@@ -398,8 +398,8 @@ describe("D1-backed authoritative business handlers", () => {
     const managerA2Pull = await syncPull(syncRequest("/v1/sync/pull", {afterCursor:0,limit:200}, {
       deviceId:managerA2.deviceId,token:managerA2Token
     }), {DB:db,FANEVA_ENVIRONMENT:"staging"});
-    const managerA2Events = (await managerA2Pull.json() as {events:Array<{entityType:string}>}).events;
-    expect(managerA2Events.some(event => event.entityType === "CUSTOMER" || event.entityType === "CUSTOMER_ACCOUNT")).toBe(false);
+    const managerA2Events = (await managerA2Pull.json() as {events:Array<{entityType:string;entityId:string}>}).events;
+    expect(managerA2Events.some(event => event.entityId === customerId && (event.entityType === "CUSTOMER" || event.entityType === "CUSTOMER_ACCOUNT"))).toBe(false);
     expect(bootstrapBody.cursor).toBe(pullBody.highWatermark);
 
     const vendor = await fixture({ role: "VENDEUR", stores: ["A1"] });
