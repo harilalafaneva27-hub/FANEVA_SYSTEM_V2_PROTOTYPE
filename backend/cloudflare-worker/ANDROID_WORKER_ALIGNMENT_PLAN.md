@@ -137,3 +137,19 @@ Added a mockable `WorkerAuthGateway`, an encrypted-credential adapter over `Work
 - Added the Android `INTERNET` permission to the app manifest.
 
 This remains an isolated repository foundation: it is **not yet connected** to `AuthRepository`, `FanevaViewModel`, or the Compose login screen. No Worker origin has been configured and no HTTP request was made. The production Worker HTTPS origin must be supplied through reviewed configuration; do not substitute the staging hostname. Owner bootstrap remains a separate explicit first-owner flow and is not callable from this login repository.
+
+
+### Android Worker authentication lifecycle wiring — current implementation slice
+
+Implemented offline on the PR branch:
+
+- UserSession now retains the complete validated allowedStoreIds grant set in addition to the default store. The response parser maps only Worker-issued A1–A5 grants, rejects empty/duplicate/unknown grants, and chooses the default store from that set.
+- FanevaViewModel now restores a stored session through Worker validation during startup. A failed, expired, revoked, or unavailable validation leaves the UI signed out; a transient network failure does not manufacture a local session.
+- Login UI delegates to the Worker-backed repository. The app never falls back to Room credentials.
+- Device enrollment and first-owner bootstrap are separate user-triggered actions. Bootstrap is gated on a confirmed HTTP 202 pending-enrollment response in the current process. Neither operation runs automatically at startup or ordinary login.
+- Logout retains the signed-in state and encrypted token unless the Worker confirms loggedOut: true.
+- Active-store changes and saved store preferences are accepted only when the selected store is in the validated session grant set.
+- WORKER_BASE_URL is empty by default and can be supplied only through explicit Gradle property/environment configuration. MainActivity constructs the signed Worker gateway only when that origin is non-empty and passes HTTPS-origin validation; otherwise the UI disables all Worker network actions. No staging hostname is embedded as a fallback.
+- Added offline tests for separate enrollment/bootstrap gating and store-grant propagation.
+
+This is still an offline implementation slice, not proof of production connectivity. No Worker request, deployment, bootstrap-code use, or D1 read/write was performed. A valid production Worker HTTPS origin must be separately verified and configured before real network authentication is enabled. PR #138 remains Draft pending CI and subsequent protocol-v1 sync implementation.
