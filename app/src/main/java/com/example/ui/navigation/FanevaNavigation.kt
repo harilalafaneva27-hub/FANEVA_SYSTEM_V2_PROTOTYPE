@@ -57,12 +57,18 @@ fun FanevaApp(viewModel: FanevaViewModel, modifier: Modifier = Modifier) {
 @Composable
 private fun AuthenticatedFanevaApp(viewModel: FanevaViewModel, modifier: Modifier) {
     var currentScreen by remember { mutableStateOf(FanevaScreen.DASHBOARD) }
+    val authMessage by viewModel.authMessage.collectAsStateWithLifecycle()
+    val snackbarHostState = remember { SnackbarHostState() }
+    LaunchedEffect(authMessage) {
+        authMessage?.takeIf { it.isNotBlank() }?.let { snackbarHostState.showSnackbar(it) }
+    }
 
     if (currentScreen != FanevaScreen.DASHBOARD) {
         BackHandler { currentScreen = FanevaScreen.DASHBOARD }
     }
 
     Scaffold(
+        snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
         bottomBar = {
             NavigationBar(modifier = Modifier.testTag("faneva_bottom_nav")) {
                 FanevaScreen.entries.filter { it.isBottomNav }.forEach { screen ->
