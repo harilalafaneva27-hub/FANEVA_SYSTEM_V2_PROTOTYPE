@@ -288,11 +288,13 @@ export async function syncPull(request: Request, env: SyncEnv): Promise<Response
   const vendorClause=session.role==="VENDEUR"
     ? " AND entity_type NOT IN ('CUSTOMER','CUSTOMER_ACCOUNT','DEBT_PAYMENT','TRANSFER') AND (entity_type <> 'SALE' OR json_extract(payload_json,'$.actorPrincipalId')=? )"
     : "";
+  const customerScopeClause=session.role==="ADMIN" ? "" : " AND (entity_type <> ? OR EXISTS (SELECT 1 FROM business_customer_store_accounts a WHERE a.customer_id=sync_events.entity_id AND a.store_id=sync_events.store_id))";
   const bindings: unknown[]=[Number(after),Number(through),...stores];
   if(session.role==="VENDEUR") bindings.push(session.principalId);
+  if(session.role!=="ADMIN") bindings.push("CUSTOMER");
   bindings.push(Number(limit));
   const page=await env.DB.prepare(`SELECT cursor,event_id,store_id,entity_type,entity_id,event_type,payload_json,created_at
-    FROM sync_events WHERE cursor>? AND cursor<=? AND store_id IN (${stores.map(()=>"?").join(",")})${vendorClause}
+    FROM sync_events WHERE cursor>? AND cursor<=? AND store_id IN (${stores.map(()=>"?").join(",")})${vendorClause}${customerScopeClause}
     ORDER BY cursor ASC LIMIT ?`).bind(...bindings).all<{
       cursor:number;event_id:string;store_id:string;entity_type:string;entity_id:string;event_type:string;payload_json:string;created_at:number;
     }>();
