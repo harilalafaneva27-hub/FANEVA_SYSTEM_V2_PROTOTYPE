@@ -8,6 +8,7 @@ import androidx.sqlite.db.framework.FrameworkSQLiteOpenHelperFactory
 import androidx.test.core.app.ApplicationProvider
 import com.example.data.local.FanevaDatabase
 import com.example.data.local.MIGRATION_3_4
+import com.example.data.local.MIGRATION_4_5
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
@@ -148,7 +149,7 @@ class RoomMigrationIntegrationTest {
     }
 
     @Test
-    fun roomAutomaticallyMigratesVersion2ToVersion4AndPreservesData() {
+    fun roomAutomaticallyMigratesVersion2ToVersion5AndPreservesData() {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val dbName = "room_migration_integration_test.db"
 
@@ -163,14 +164,15 @@ class RoomMigrationIntegrationTest {
             .addMigrations(
                 FanevaDatabase.MIGRATION_1_2,
                 FanevaDatabase.MIGRATION_2_3,
-                MIGRATION_3_4
+                MIGRATION_3_4,
+                MIGRATION_4_5
             )
             .build()
 
         try {
             // Opening the database triggers Room migrations and schema validation.
             val db = roomDb.openHelper.writableDatabase
-            assertEquals("Database version", 4, db.version)
+            assertEquals("Database version", 5, db.version)
 
             val accountColumns = mutableSetOf<String>()
             db.query("PRAGMA table_info(auth_accounts)").use { cursor ->
@@ -263,6 +265,17 @@ class RoomMigrationIntegrationTest {
                     "transfer_requests index missing",
                     cursor.moveToFirst()
                 )
+            }
+
+            db.query(
+                """
+                SELECT name
+                FROM sqlite_master
+                WHERE type = 'table'
+                  AND name = 'remote_entity_identities'
+                """.trimIndent()
+            ).use { cursor ->
+                assertTrue("remote_entity_identities table missing", cursor.moveToFirst())
             }
         } finally {
             roomDb.close()
