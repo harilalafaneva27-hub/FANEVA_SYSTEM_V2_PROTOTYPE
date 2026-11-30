@@ -16,7 +16,7 @@ class WorkerBackedAuthRepositoryTest {
         override suspend fun login(jsonBody: String): WorkerAuthTransport.HttpResult {
             loginCalls++
             assertTrue(jsonBody.contains("\"username\":\"admin.user\""))
-            assertFalse(jsonBody.contains("secret-password"))
+            assertTrue(jsonBody.contains("\"password\":\"secret-password\""))
             return loginResult
         }
         override suspend fun validateSession(accessToken: String): WorkerAuthTransport.HttpResult {
