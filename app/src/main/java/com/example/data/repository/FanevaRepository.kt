@@ -661,8 +661,10 @@ class FanevaRepository(
         operatorName: String,
         idempotencyKey: String = UUID.randomUUID().toString()
     ): Result<String> {
-        if (!amount.isFinite() || amount <= 0) {
-            return Result.failure(IllegalArgumentException("Le montant du règlement doit être fini et supérieur à zéro"))
+        if (!amount.isFinite() || amount <= 0 || amount % 1.0 != 0.0) {
+            return Result.failure(
+                IllegalArgumentException("Le montant du règlement doit être un entier MGA strictement positif")
+            )
         }
 
         return database.withTransaction {
