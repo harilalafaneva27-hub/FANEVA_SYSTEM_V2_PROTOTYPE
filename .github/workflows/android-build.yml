@@ -9,6 +9,7 @@ on:
   pull_request:
     branches:
       - main
+      - feature/product-edit-delete
 
 permissions:
   contents: read
