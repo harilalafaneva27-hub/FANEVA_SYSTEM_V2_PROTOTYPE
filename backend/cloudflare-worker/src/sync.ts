@@ -253,7 +253,9 @@ export async function syncPush(request: Request, env: SyncEnv): Promise<Response
       } else {
         const versionRow = m.entityType==="STOCK"
           ? await env.DB.prepare("SELECT version FROM business_stock WHERE store_id=?1 AND product_id=?2").bind(m.storeId,m.entityId).first<{version:number}>()
-          : await env.DB.prepare(m.entityType==="PRODUCT"?"SELECT version FROM business_products WHERE product_id=?1":"SELECT version FROM business_customers WHERE customer_id=?1").bind(m.entityId).first<{version:number}>();
+          : m.entityType==="CUSTOMER_ACCOUNT"
+            ? await env.DB.prepare("SELECT version FROM business_customer_store_accounts WHERE customer_id=?1 AND store_id=?2").bind(m.entityId,m.storeId).first<{version:number}>()
+            : await env.DB.prepare(m.entityType==="PRODUCT"?"SELECT version FROM business_products WHERE product_id=?1":"SELECT version FROM business_customers WHERE customer_id=?1").bind(m.entityId).first<{version:number}>();
         const serverVersion = versionRow?.version ?? 0;
         if (serverVersion === m.expectedVersion) {
           // Infrastructure/constraint failures with unchanged optimistic version
