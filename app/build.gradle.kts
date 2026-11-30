@@ -1,11 +1,5 @@
 import com.google.gms.googleservices.GoogleServicesPlugin.MissingGoogleServicesStrategy
 
-// No Worker origin is supplied by default; callers must opt in through Gradle property or environment.
-val workerBaseUrl = providers.gradleProperty("FANEVA_WORKER_BASE_URL")
-  .orElse(providers.environmentVariable("FANEVA_WORKER_BASE_URL"))
-  .getOrElse("")
-  .trim()
-
 plugins {
   alias(libs.plugins.android.application)
   alias(libs.plugins.kotlin.compose)
@@ -13,6 +7,13 @@ plugins {
   alias(libs.plugins.secrets)
   alias(libs.plugins.google.services)
 }
+
+// No Worker origin is supplied by default; callers must opt in through Gradle property or environment.
+val workerBaseUrl = providers.gradleProperty("FANEVA_WORKER_BASE_URL")
+  .orElse(providers.environmentVariable("FANEVA_WORKER_BASE_URL"))
+  .getOrElse("")
+  .trim()
+
 
 android {
   namespace = "com.example"
