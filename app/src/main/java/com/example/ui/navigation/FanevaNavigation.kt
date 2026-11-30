@@ -40,8 +40,6 @@ fun FanevaApp(viewModel: FanevaViewModel, modifier: Modifier = Modifier) {
     when (val state = authState) {
         AuthUiState.Loading -> CircularProgressIndicator(modifier = modifier.testTag("auth_loading"))
         AuthUiState.SignedOut -> LoginScreen(
-            onAdminLogin = { code, callback -> viewModel.authenticateAdmin(code, callback) },
-            onSellerLogin = { username, password, callback -> viewModel.authenticateSeller(username, password, callback) },
             modifier = modifier.testTag("login_screen")
         )
         is AuthUiState.SignedIn -> AuthenticatedFanevaApp(viewModel, modifier)
