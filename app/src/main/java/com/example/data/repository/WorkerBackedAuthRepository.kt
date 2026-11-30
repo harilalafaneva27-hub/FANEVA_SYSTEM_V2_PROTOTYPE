@@ -81,17 +81,24 @@ class WorkerBackedAuthRepository(
             credentials.clear()
             return AuthResult.Failure("Session expirée.")
         }
-        return try {
-            val response = gateway.validateSession(stored.accessToken)
-            if (response.statusCode == 401 || response.statusCode == 403) {
-                credentials.clear()
-                return AuthResult.Failure("Session serveur révoquée ou invalide.")
-            }
-            if (!response.isSuccessful) return AuthResult.Failure("Validation de session indisponible (HTTP ${response.statusCode}).")
-            val session = parser.parseSessionValidation(response.body, stored.expiresAt)
-            AuthResult.Success(session)
+        val response = try {
+            gateway.validateSession(stored.accessToken)
         } catch (_: Exception) {
-            AuthResult.Failure("Validation de session impossible : authentification refusée par défaut.")
+            // Preserve the encrypted credential on transient network failure, but remain signed out.
+            return AuthResult.Failure("Validation de session impossible : authentification refusée par défaut.")
+        }
+        if (response.statusCode == 401 || response.statusCode == 403) {
+            credentials.clear()
+            return AuthResult.Failure("Session serveur révoquée ou invalide.")
+        }
+        if (!response.isSuccessful) {
+            return AuthResult.Failure("Validation de session indisponible (HTTP ${response.statusCode}).")
+        }
+        return try {
+            AuthResult.Success(parser.parseSessionValidation(response.body, stored.expiresAt))
+        } catch (_: Exception) {
+            credentials.clear()
+            AuthResult.Failure("Réponse de session invalide ; identifiants locaux effacés.")
         }
     }
 
