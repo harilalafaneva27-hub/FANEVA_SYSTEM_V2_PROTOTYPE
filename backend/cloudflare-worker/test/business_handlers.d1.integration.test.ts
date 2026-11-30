@@ -563,6 +563,31 @@ describe("D1-backed authoritative business handlers", () => {
       .bind(mutation.entityId).first()).toEqual({ n: 0 });
   });
 
+  it("isolates the same customer's credit limit and debt between A1 and A2", async () => {
+    const f = await fixture();
+    await db.prepare("UPDATE business_customer_store_accounts SET credit_limit_mga=3000 WHERE customer_id=?1 AND store_id='A1'")
+      .bind(f.customerId).run();
+    await db.prepare(`INSERT INTO business_customer_ledger
+      (ledger_entry_id,customer_id,entry_type,delta_mga,actor_principal_id,created_at,store_id)
+      VALUES(?1,?2,'CREDIT_SALE',2000,?3,?4,'A1')`)
+      .bind(uuid(),f.customerId,f.session.principalId,now).run();
+
+    const a1 = saleMutation(f);
+    const a1Result = await applyBusinessSale({DB:db},f.session,a1,now) as Record<string,unknown>;
+    expect(a1Result).toMatchObject({status:"REJECTED",error:"CREDIT_LIMIT_EXCEEDED"});
+
+    const a2 = saleMutation(f,{
+      entityId:uuid(),idempotencyKey:uuid(),storeId:"A2",
+      payload:{...saleMutation(f).payload,saleNumber:"D1-A2-"+uuid(),paidMga:0}
+    });
+    const a2Result = await applyBusinessSale({DB:db},f.session,a2,now) as Record<string,unknown>;
+    expect(a2Result.status).toBe("APPLIED");
+    expect(await db.prepare("SELECT COALESCE(SUM(delta_mga),0) AS debt FROM business_customer_ledger WHERE customer_id=?1 AND store_id='A1'")
+      .bind(f.customerId).first()).toEqual({debt:2000});
+    expect(await db.prepare("SELECT COALESCE(SUM(delta_mga),0) AS debt FROM business_customer_ledger WHERE customer_id=?1 AND store_id='A2'")
+      .bind(f.customerId).first()).toEqual({debt:2000});
+  });
+
   it("allows ADMIN debt payment and rejects GERANT/VENDEUR under admin_only policy", async () => {
     const admin = await fixture();
     await db.prepare(`INSERT INTO business_customer_ledger
