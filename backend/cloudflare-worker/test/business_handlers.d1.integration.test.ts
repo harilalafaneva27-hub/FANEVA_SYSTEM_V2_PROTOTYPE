@@ -563,6 +563,32 @@ describe("D1-backed authoritative business handlers", () => {
       .bind(mutation.entityId).first()).toEqual({ n: 0 });
   });
 
+  it("allows only ADMIN to create or update a customer-store credit account", async () => {
+    const admin = await fixture();
+    const mutation = {
+      mutationId: uuid(), idempotencyKey: uuid(), entityType: "CUSTOMER_ACCOUNT", action: "UPSERT",
+      entityId: admin.customerId, expectedVersion: 1, storeId: "A1",
+      payload: { creditLimitMga: 90000, status: "ACTIVE" }
+    };
+    const applied = await syncPush(syncRequest("/v1/sync/push", {protocolVersion:1,mutations:[mutation]}), {
+      DB: db, FANEVA_ENVIRONMENT: "staging"
+    });
+    expect(applied.status).toBe(200);
+    expect(await applied.json()).toMatchObject({results:[{status:"APPLIED"}]});
+    expect(await db.prepare("SELECT credit_limit_mga FROM business_customer_store_accounts WHERE customer_id=?1 AND store_id='A1'")
+      .bind(admin.customerId).first()).toEqual({credit_limit_mga:90000});
+
+    const manager = await fixture({role:"GERANT",stores:["A1"]});
+    const managerToken = await registerSession(manager.session.principalId,manager.deviceId,["A1"]);
+    const denied = await syncPush(syncRequest("/v1/sync/push", {
+      protocolVersion:1,mutations:[{...mutation,mutationId:uuid(),idempotencyKey:uuid(),expectedVersion:1,
+        payload:{creditLimitMga:1}}]
+    },{deviceId:manager.deviceId,token:managerToken}), {DB:db,FANEVA_ENVIRONMENT:"staging"});
+    expect(await denied.json()).toMatchObject({results:[{status:"REJECTED",error:"PERMISSION_DENIED"}]});
+    expect(await db.prepare("SELECT credit_limit_mga FROM business_customer_store_accounts WHERE customer_id=?1 AND store_id='A1'")
+      .bind(admin.customerId).first()).toEqual({credit_limit_mga:90000});
+  });
+
   it("isolates the same customer's credit limit and debt between A1 and A2", async () => {
     const f = await fixture();
     await db.prepare("UPDATE business_customer_store_accounts SET credit_limit_mga=3000 WHERE customer_id=?1 AND store_id='A1'")
