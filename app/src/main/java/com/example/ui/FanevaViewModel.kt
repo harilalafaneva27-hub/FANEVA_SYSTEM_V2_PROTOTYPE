@@ -63,7 +63,20 @@ class FanevaViewModel(
         rows.filter { it.storeId in grants }
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
-    val allCustomers: StateFlow<List<CustomerEntity>> = fanevaRepository.allCustomers
+    val allCustomers: StateFlow<List<CustomerStoreAccountView>> = combine(
+        activeStoreId,
+        authState
+    ) { storeId, state -> storeId to (state as? AuthUiState.SignedIn)?.session }
+        .flatMapLatest { (storeId, session) ->
+            if (session == null || session.role == UserRole.VENDEUR || storeId !in session.allowedStoreIds) {
+                flowOf(emptyList())
+            } else {
+                fanevaRepository.getCustomersForStore(
+                    storeId = storeId,
+                    includeUnassigned = session.role == UserRole.ADMIN
+                )
+            }
+        }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     val allSales: StateFlow<List<SaleEntity>> = combine(
@@ -469,6 +482,7 @@ class FanevaViewModel(
     // Customer Debt Settlement
     fun recordDebtPayment(
         customerId: Long,
+        storeId: String,
         amount: Double,
         method: PaymentMethod,
         note: String,
@@ -478,6 +492,7 @@ class FanevaViewModel(
             val idempotencyKey = _debtPaymentIdempotencyKey.value ?: UUID.randomUUID().toString().also { _debtPaymentIdempotencyKey.value = it }
             val result = fanevaRepository.recordDebtPayment(
                 customerId = customerId,
+                storeId = storeId,
                 amount = amount,
                 paymentMethod = method,
                 note = note,
@@ -498,7 +513,7 @@ class FanevaViewModel(
         onComplete: (Long) -> Unit
     ) {
         viewModelScope.launch {
-            val id = fanevaRepository.addNewCustomer(name, phone, address, creditLimit)
+            val id = fanevaRepository.addNewCustomer(name, phone, address, creditLimit, _activeStoreId.value)
             onComplete(id)
         }
     }
