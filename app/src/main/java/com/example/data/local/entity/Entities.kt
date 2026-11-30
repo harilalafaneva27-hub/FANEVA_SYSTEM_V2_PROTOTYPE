@@ -1,5 +1,6 @@
 package com.example.data.local.entity
 
+import androidx.room.ColumnInfo
 import androidx.room.Entity
 import androidx.room.Index
 import androidx.room.PrimaryKey
@@ -44,8 +45,8 @@ data class CustomerStoreAccountEntity(
     val customerId: Long,
     val storeId: String,
     val creditLimitMga: Long,
-    val status: String = "ACTIVE",
-    val version: Int = 1,
+    @ColumnInfo(defaultValue = "'ACTIVE'") val status: String = "ACTIVE",
+    @ColumnInfo(defaultValue = "1") val version: Int = 1,
     val createdAt: Long = System.currentTimeMillis(),
     val updatedAt: Long = System.currentTimeMillis()
 )
