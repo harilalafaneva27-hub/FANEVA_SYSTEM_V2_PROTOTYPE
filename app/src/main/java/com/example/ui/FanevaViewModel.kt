@@ -489,6 +489,10 @@ class FanevaViewModel(
         onResult: (Result<String>) -> Unit
     ) {
         viewModelScope.launch {
+            if (_currentRole.value != UserRole.ADMIN) {
+                onResult(Result.failure(IllegalStateException("Seul ADMIN peut enregistrer un règlement de dette.")))
+                return@launch
+            }
             val idempotencyKey = _debtPaymentIdempotencyKey.value ?: UUID.randomUUID().toString().also { _debtPaymentIdempotencyKey.value = it }
             val result = fanevaRepository.recordDebtPayment(
                 customerId = customerId,
