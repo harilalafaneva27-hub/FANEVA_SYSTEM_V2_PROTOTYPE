@@ -736,17 +736,26 @@ class FanevaRepository(
         name: String,
         phone: String,
         address: String,
-        creditLimit: Double
+        creditLimit: Double,
+        storeId: String
     ): Long {
-        require(creditLimit.isFinite() && creditLimit >= 0.0) { "Plafond de crédit invalide" }
+        require(creditLimit.isFinite() && creditLimit >= 0.0 && creditLimit % 1.0 == 0.0) { "Plafond de crédit MGA invalide" }
+        require(storeId in setOf("A1", "A2", "A3", "A4", "A5")) { "Magasin invalide" }
         return database.withTransaction {
             val id = customerDao.insertCustomer(
                 CustomerEntity(
                     name = name,
                     phone = phone,
                     address = address,
-                    creditLimit = creditLimit,
+                    creditLimit = 0.0,
                     currentDebt = 0.0
+                )
+            )
+            customerDao.upsertCustomerStoreAccount(
+                CustomerStoreAccountEntity(
+                    customerId = id,
+                    storeId = storeId,
+                    creditLimitMga = creditLimit.toLong()
                 )
             )
             val customerServerId = UUID.randomUUID().toString()
@@ -769,20 +778,36 @@ class FanevaRepository(
             val customerMutationId = UUID.randomUUID().toString()
             val customerIdempotencyKey = UUID.randomUUID().toString()
             val payload = JSONObject()
-                .put("customerId", customerServerId)
-                .put("name", name)
+                .put("entityId", customerServerId)
+                .put("displayName", name)
                 .put("phone", phone)
                 .put("address", address)
-                .put("creditLimit", creditLimit)
-                .put("timestamp", System.currentTimeMillis())
                 .toString()
             pendingSyncDao.insertOperation(
                 PendingSyncOperationEntity(
                     mutationId = customerMutationId,
                     entityType = "CUSTOMER",
-                    action = "CREATE",
+                    action = "UPSERT",
                     payloadJson = payload,
                     idempotencyKey = customerIdempotencyKey,
+                    status = "PENDING"
+                )
+            )
+            val accountMutationId = UUID.randomUUID().toString()
+            val accountIdempotencyKey = UUID.randomUUID().toString()
+            val accountPayload = JSONObject()
+                .put("entityId", customerServerId)
+                .put("storeId", storeId)
+                .put("creditLimitMga", creditLimit.toLong())
+                .put("status", "ACTIVE")
+                .toString()
+            pendingSyncDao.insertOperation(
+                PendingSyncOperationEntity(
+                    mutationId = accountMutationId,
+                    entityType = "CUSTOMER_ACCOUNT",
+                    action = "UPSERT",
+                    payloadJson = accountPayload,
+                    idempotencyKey = accountIdempotencyKey,
                     status = "PENDING"
                 )
             )
