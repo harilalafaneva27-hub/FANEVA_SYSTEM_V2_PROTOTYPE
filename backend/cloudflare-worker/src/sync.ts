@@ -22,15 +22,15 @@ export function isMGA(value: unknown, allowZero = true): value is number {
 }
 function text(value: unknown, max: number): value is string { return typeof value === "string" && value.trim().length > 0 && value.length <= max; }
 function id(prefix: string): string { return prefix + crypto.randomUUID().replace(/-/g, ""); }
-interface Mutation { mutationId?: string; idempotencyKey: string; entityType: "PRODUCT" | "CUSTOMER" | "STOCK"; action: "UPSERT" | "SET"; entityId: string; expectedVersion: number; storeId?: string; payload: JsonObject }
+interface Mutation { mutationId?: string; idempotencyKey: string; entityType: "PRODUCT" | "CUSTOMER" | "CUSTOMER_ACCOUNT" | "STOCK"; action: "UPSERT" | "SET"; entityId: string; expectedVersion: number; storeId?: string; payload: JsonObject }
 export function parseMutation(value: unknown): Mutation | null {
   if (!object(value) || typeof value.idempotencyKey !== "string" || !UUID.test(value.idempotencyKey) ||
-      !["PRODUCT", "CUSTOMER", "STOCK"].includes(String(value.entityType)) ||
+      !["PRODUCT", "CUSTOMER", "CUSTOMER_ACCOUNT", "STOCK"].includes(String(value.entityType)) ||
       !["UPSERT", "SET"].includes(String(value.action)) || typeof value.entityId !== "string" ||
       !UUID.test(value.entityId) || !Number.isSafeInteger(value.expectedVersion) || Number(value.expectedVersion) < 0 || Number(value.expectedVersion) >= Number.MAX_SAFE_INTEGER || !object(value.payload)) return null;
   if (value.mutationId !== undefined && (typeof value.mutationId !== "string" || !UUID.test(value.mutationId))) return null;
-  if (value.entityType === "STOCK" && (typeof value.storeId !== "string" || !STORE_IDS.has(value.storeId))) return null;
-  if (value.entityType !== "STOCK" && value.storeId !== undefined) return null;
+  if ((value.entityType === "STOCK" || value.entityType === "CUSTOMER_ACCOUNT") && (typeof value.storeId !== "string" || !STORE_IDS.has(value.storeId))) return null;
+  if (value.entityType !== "STOCK" && value.entityType !== "CUSTOMER_ACCOUNT" && value.storeId !== undefined) return null;
   return value as unknown as Mutation;
 }
 function isResponse(value: SessionContext | Response): value is Response { return value instanceof Response; }
