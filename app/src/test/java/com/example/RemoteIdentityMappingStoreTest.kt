@@ -10,6 +10,7 @@ import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertThrows
+import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -56,6 +57,61 @@ class RemoteIdentityMappingStoreTest {
         assertEquals(firstCandidate, first.serverId)
         assertEquals(first.serverId, retry.serverId)
         assertEquals(RemoteEntityIdentityEntity.LOCAL_CREATED, retry.origin)
+    }
+
+    @Test
+    fun `mapping survives database close and reopen for the next retry`() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val databaseName = "remote-identity-persistence-test.db"
+        context.deleteDatabase(databaseName)
+        database.close()
+
+        var persistentDb = Room.databaseBuilder(
+            context,
+            FanevaDatabase::class.java,
+            databaseName
+        ).allowMainThreadQueries().build()
+        var persistentStore = RemoteIdentityMappingStore(persistentDb)
+        val originalUuid = UUID.randomUUID().toString()
+        val saved = persistentStore.getOrCreateLocalIdentity(
+            RemoteEntityIdentityEntity.PRODUCT,
+            localId = 91L,
+            candidateServerId = originalUuid
+        )
+        persistentDb.close()
+
+        persistentDb = Room.databaseBuilder(
+            context,
+            FanevaDatabase::class.java,
+            databaseName
+        ).allowMainThreadQueries().build()
+        persistentStore = RemoteIdentityMappingStore(persistentDb)
+        val afterRestart = persistentStore.getOrCreateLocalIdentity(
+            RemoteEntityIdentityEntity.PRODUCT,
+            localId = 91L,
+            candidateServerId = UUID.randomUUID().toString()
+        )
+
+        assertEquals(saved.serverId, afterRestart.serverId)
+        assertEquals(originalUuid, afterRestart.serverId)
+        persistentDb.close()
+        context.deleteDatabase(databaseName)
+
+        database = Room.inMemoryDatabaseBuilder(context, FanevaDatabase::class.java)
+            .allowMainThreadQueries()
+            .build()
+        store = RemoteIdentityMappingStore(database)
+    }
+
+    @Test
+    fun `missing mapping is rejected instead of inventing an identity for legacy rows`() = runBlocking {
+        val failure = try {
+            store.requireServerId(RemoteEntityIdentityEntity.PRODUCT, 404L)
+            null
+        } catch (error: IllegalStateException) {
+            error
+        }
+        assertTrue(failure?.message?.contains("sync must remain blocked") == true)
     }
 
     @Test
