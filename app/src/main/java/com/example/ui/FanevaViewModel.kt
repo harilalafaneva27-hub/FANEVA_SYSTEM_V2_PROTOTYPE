@@ -34,6 +34,7 @@ class FanevaViewModel(
 
     private val _authState = MutableStateFlow<AuthUiState>(AuthUiState.Loading)
     val authState: StateFlow<AuthUiState> = _authState.asStateFlow()
+    val workerConfigured: Boolean get() = authRepository.isWorkerConfigured
 
     val sellerAccounts: StateFlow<List<SellerAccountSummary>> = authRepository.sellers
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
