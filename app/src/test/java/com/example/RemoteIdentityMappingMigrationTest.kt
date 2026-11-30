@@ -155,12 +155,14 @@ class RemoteIdentityMappingMigrationTest {
                 "SELECT name FROM sqlite_master WHERE type='index' AND name='index_remote_entity_identities_entityType_serverId'"
             ).use { assertTrue("UUID uniqueness index missing", it.moveToFirst()) }
 
-            assertNull(
-                roomDb.remoteEntityIdentityDao().getByLocalId(
-                    RemoteEntityIdentityEntity.PRODUCT,
-                    7L
+            runBlocking {
+                assertNull(
+                    roomDb.remoteEntityIdentityDao().getByLocalId(
+                        RemoteEntityIdentityEntity.PRODUCT,
+                        7L
+                    )
                 )
-            )
+            }
             val store = RemoteIdentityMappingStore(roomDb)
             val blocked = runBlocking {
                 try {
