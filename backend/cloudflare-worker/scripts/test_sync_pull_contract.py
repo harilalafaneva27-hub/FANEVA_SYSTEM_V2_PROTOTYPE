@@ -21,7 +21,7 @@ def test_cursor_ahead_is_distinguished_for_bootstrap_recovery():
 
 
 def test_vendor_pull_excludes_customer_financial_and_other_sellers_events():
-    assert "entity_type NOT IN ('CUSTOMER','DEBT_PAYMENT','TRANSFER')" in SYNC
+    assert "entity_type NOT IN ('CUSTOMER','CUSTOMER_ACCOUNT','DEBT_PAYMENT','TRANSFER')" in SYNC
     assert "json_extract(payload_json,'$.actorPrincipalId')=?" in SYNC
     assert 'delete payload.customerId' in SYNC
     assert 'delete payload.remainingMga' in SYNC
@@ -34,7 +34,9 @@ def test_vendor_pull_excludes_customer_financial_and_other_sellers_events():
 def test_vendor_bootstrap_does_not_return_global_customer_directory():
     assert 'role==="VENDEUR"' in SYNC
     assert "FROM business_customers WHERE 1=0" in SYNC
-    assert "business_customer_balances" in SYNC
+    assert "business_customer_store_accounts" in SYNC
+    assert "business_customer_store_balances" in SYNC
+    assert "WHERE a.store_id IN (" in SYNC
     assert "purchase_price_mga" not in SYNC.split('const productQuery = role==="VENDEUR"', 1)[1].split(":", 1)[0]
 
 
