@@ -26,6 +26,7 @@ class WorkerAuthResponseParserTest {
         assertEquals(UserRole.VENDEUR, session.userSession.role)
         assertEquals("A1", session.userSession.defaultStoreId)
         assertEquals(setOf("A1", "A2"), session.allowedStoreIds)
+        assertEquals(setOf("A1", "A2"), session.userSession.allowedStoreIds)
         assertEquals(1_800_000_100L, session.expiresAt)
     }
 
@@ -61,6 +62,7 @@ class WorkerAuthResponseParserTest {
         val session = parser.parseSessionValidation(json, 1_800_000_050L)
         assertEquals(UserRole.ADMIN, session.role)
         assertEquals("A1", session.defaultStoreId)
+        assertEquals(setOf("A1", "A3"), session.allowedStoreIds)
         assertThrows(IllegalArgumentException::class.java) {
             parser.parseSessionValidation(json, 1_800_000_000L)
         }
