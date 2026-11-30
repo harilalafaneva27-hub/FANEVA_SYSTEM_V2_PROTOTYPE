@@ -116,6 +116,24 @@ async function buildWrite(env: SyncEnv, m: Mutation, s: SessionContext, now: num
         .bind(p.displayName,(p.phone as string | undefined) ?? "",(p.address as string | undefined) ?? "",nextVersion,now,m.entityId,m.expectedVersion);
     return { write, storeIds: s.storeIds, version: nextVersion, entityType: "CUSTOMER", entityId: m.entityId };
   }
+  if (m.entityType === "CUSTOMER_ACCOUNT") {
+    const store = m.storeId!;
+    if (s.role !== "ADMIN") return { error: "PERMISSION_DENIED", status: 403 };
+    if (!s.storeIds.includes(store)) return { error: "STORE_ACCESS_DENIED", status: 403 };
+    if (m.action !== "UPSERT" || !isMGA(p.creditLimitMga) ||
+        (p.status !== undefined && !["ACTIVE","INACTIVE"].includes(String(p.status))) ||
+        Object.keys(p).some(key => !["creditLimitMga","status"].includes(key))) return { error: "CUSTOMER_ACCOUNT_PAYLOAD_INVALID", status: 400 };
+    const customer = await env.DB.prepare("SELECT customer_id FROM business_customers WHERE customer_id=?1")
+      .bind(m.entityId).first<{customer_id:string}>();
+    if (!customer) return { error: "CUSTOMER_NOT_FOUND", status: 404 };
+    const status = (p.status as string | undefined) ?? "ACTIVE";
+    const write = m.expectedVersion === 0
+      ? env.DB.prepare(`INSERT INTO business_customer_store_accounts(customer_id,store_id,credit_limit_mga,status,version,created_at,updated_at)
+          VALUES(?1,?2,?3,?4,1,?5,?5)`).bind(m.entityId,store,p.creditLimitMga,status,now)
+      : env.DB.prepare(`UPDATE business_customer_store_accounts SET credit_limit_mga=?1,status=?2,version=?3,updated_at=?4
+          WHERE customer_id=?5 AND store_id=?6 AND version=?7`).bind(p.creditLimitMga,status,nextVersion,now,m.entityId,store,m.expectedVersion);
+    return { write, storeIds: [store], version: nextVersion, entityType: "CUSTOMER_ACCOUNT", entityId: m.entityId };
+  }
   const store = m.storeId!;
   if (s.role === "VENDEUR") return { error: "PERMISSION_DENIED", status: 403 };
   if (!s.storeIds.includes(store)) return { error: "STORE_ACCESS_DENIED", status: 403 };
