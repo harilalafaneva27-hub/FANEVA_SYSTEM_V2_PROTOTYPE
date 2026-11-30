@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-: "${CLOUDFLARE_API_TOKEN:?Missing Cloudflare API token}"
+: "${CLOUDFLARE_D1_READ_TOKEN:?Missing D1 read token}"
+: "${CLOUDFLARE_WORKER_READ_TOKEN:?Missing Workers Scripts read token}"
 : "${CLOUDFLARE_ACCOUNT_ID:?Missing staging account ID}"
 : "${FANEVA_V2_STAGING_D1_ID:?Missing expected staging D1 UUID}"
 
@@ -17,10 +18,10 @@ grep -Fq 'database_id = "REPLACE_WITH_VERIFIED_STAGING_DATABASE_ID"' "$config" |
 tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
 api="https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID"
-curl --fail --silent --show-error -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" "$api/d1/database/$expected_d1" -o "$tmp/d1.json"
+curl --fail --silent --show-error -H "Authorization: Bearer $CLOUDFLARE_D1_READ_TOKEN" "$api/d1/database/$expected_d1" -o "$tmp/d1.json"
 jq -e --arg id "$expected_d1" '.success == true and .result.uuid == $id and .result.name == "faneva-v2-staging-db"' "$tmp/d1.json" >/dev/null || { echo "Cloudflare D1 identity verification failed." >&2; exit 14; }
 
-curl --fail --silent --show-error -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" "$api/workers/scripts/$expected_worker/settings" -o "$tmp/worker.json"
+curl --fail --silent --show-error -H "Authorization: Bearer $CLOUDFLARE_WORKER_READ_TOKEN" "$api/workers/scripts/$expected_worker/settings" -o "$tmp/worker.json"
 jq -e --arg id "$expected_d1" '
   .success == true and
   any(.result.bindings[]?; .type == "d1" and .name == "DB" and .id == $id)

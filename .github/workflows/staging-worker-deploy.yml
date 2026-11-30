@@ -105,18 +105,19 @@ jobs:
 
       - name: Verify exact D1 identity and live Worker binding
         env:
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_D1_READ_TOKEN: ${{ secrets.CLOUDFLARE_D1_READ_TOKEN }}
+          CLOUDFLARE_WORKER_READ_TOKEN: ${{ secrets.CLOUDFLARE_WORKER_READ_TOKEN }}
         run: bash scripts/staging-d1-readonly-preflight.sh
 
       - name: Refuse deployment unless migrations 0001-0007 are all applied
         shell: bash
         env:
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_D1_READ_TOKEN: ${{ secrets.CLOUDFLARE_D1_READ_TOKEN }}
         run: |
           set -euo pipefail
           api="https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID"
           curl --fail --silent --show-error \
-            -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" \
+            -H "Authorization: Bearer $CLOUDFLARE_D1_READ_TOKEN" \
             -H "Content-Type: application/json" \
             "$api/d1/database/$FANEVA_V2_STAGING_D1_ID/query" \
             --data '{"sql":"SELECT name FROM d1_migrations ORDER BY name"}' \
@@ -159,18 +160,19 @@ jobs:
 
       - name: Deploy only the pinned staging Worker
         env:
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_WORKER_DEPLOY_TOKEN }}
         run: ./node_modules/.bin/wrangler deploy --config wrangler.staging.generated.toml
 
       - name: Verify staging health endpoint and D1 binding after deployment
         shell: bash
         env:
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_D1_READ_TOKEN: ${{ secrets.CLOUDFLARE_D1_READ_TOKEN }}
+          CLOUDFLARE_WORKER_READ_TOKEN: ${{ secrets.CLOUDFLARE_WORKER_READ_TOKEN }}
         run: |
           set -euo pipefail
           api="https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID"
           curl --fail --silent --show-error \
-            -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" \
+            -H "Authorization: Bearer $CLOUDFLARE_WORKER_READ_TOKEN" \
             "$api/workers/subdomain" -o "$RUNNER_TEMP/workers-subdomain.json"
           jq -e '.success == true and .result.enabled == true and (.result.subdomain | type == "string" and length > 0)' "$RUNNER_TEMP/workers-subdomain.json" >/dev/null
           subdomain="$(jq -r '.result.subdomain' "$RUNNER_TEMP/workers-subdomain.json")"

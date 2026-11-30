@@ -73,7 +73,7 @@ jobs:
           set -euo pipefail
           test -z "${CLOUDFLARE_API_TOKEN:-}"
           test -z "${CLOUDFLARE_ACCOUNT_ID:-}"
-          npx --yes wrangler@4 deploy --dry-run \
+          npx --yes wrangler@4.168.0 deploy --dry-run \
             --config wrangler.argon2id-preview.toml \
             --outdir "$RUNNER_TEMP/argon2id-preview-dry-run"
           bundle_file="$(find "$RUNNER_TEMP/argon2id-preview-dry-run" -maxdepth 2 -type f -name "*.js" -print -quit)"

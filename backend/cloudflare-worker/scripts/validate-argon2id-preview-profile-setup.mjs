@@ -44,16 +44,16 @@ for (const trigger of ["pull_request:", "push:", "schedule:", "repository_dispat
     throw new Error("Diagnostic deployment workflow contains an automatic trigger: " + trigger);
   }
 }
-if (!deploymentWorkflow.includes("github.ref == 'refs/heads/feature/argon2id-preview-deployment-gated'") ||
+if (!deploymentWorkflow.includes("github.ref == 'refs/heads/feature/product-edit-delete'") ||
     !deploymentWorkflow.includes("inputs.confirm_deployment == 'DEPLOY_ISOLATED_PREVIEW'")) {
   throw new Error("Diagnostic deployment is missing its exact branch and confirmation gate");
 }
-if (!deploymentWorkflow.includes("wrangler@4 deploy --config wrangler.argon2id-preview.toml") ||
-    !deploymentWorkflow.includes("wrangler@4 secret put DIAGNOSTIC_TOKEN --config wrangler.argon2id-preview.toml")) {
+if (!deploymentWorkflow.includes("wrangler@4.168.0 deploy --config wrangler.argon2id-preview.toml") ||
+    !deploymentWorkflow.includes("wrangler@4.168.0 secret put DIAGNOSTIC_TOKEN --config wrangler.argon2id-preview.toml")) {
   throw new Error("Deployment must use only the dedicated config and provision the runtime diagnostic secret");
 }
 for (const secretReference of [
-  "CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}",
+  "CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_WORKER_DEPLOY_TOKEN }}",
   "CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}",
   "DIAGNOSTIC_TOKEN: ${{ secrets.DIAGNOSTIC_TOKEN }}",
 ]) {
@@ -69,7 +69,7 @@ if (deploymentWorkflow.includes("--config wrangler.toml") ||
 if (!deploymentWorkflow.includes("! grep -Eiq 'd1_databases|database_id|database_name' wrangler.argon2id-preview.toml")) {
   throw new Error("Deployment workflow must fail closed if the dedicated config contains a D1 binding");
 }
-if (!deploymentWorkflow.includes("printf '%s' \"$DIAGNOSTIC_TOKEN\" | npx --yes wrangler@4 secret put DIAGNOSTIC_TOKEN") ||
+if (!deploymentWorkflow.includes("printf '%s' \"$DIAGNOSTIC_TOKEN\" | npx --yes wrangler@4.168.0 secret put DIAGNOSTIC_TOKEN") ||
     deploymentWorkflow.includes("set -x")) {
   throw new Error("Runtime secret must be piped from the masked environment without shell tracing");
 }

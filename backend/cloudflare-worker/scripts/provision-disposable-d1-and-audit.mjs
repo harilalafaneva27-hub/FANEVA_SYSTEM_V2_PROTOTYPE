@@ -158,7 +158,7 @@ async function main() {
   try {
     const cli = process.platform === "win32" ? "npx.cmd" : "npx";
     const migration = spawnSync(cli, [
-      "--yes", "wrangler@4", "d1", "migrations", "apply", databaseName,
+      "--yes", "wrangler@4.168.0", "d1", "migrations", "apply", databaseName,
       "--remote", "--config", configPath,
     ], { encoding: "utf8", env: process.env, timeout: 10 * 60 * 1000 });
     if (migration.stdout) console.log(migration.stdout.slice(-12000));

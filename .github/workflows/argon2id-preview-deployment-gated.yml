@@ -22,9 +22,10 @@ concurrency:
 
 jobs:
   deploy-isolated-preview:
-    if: github.ref == 'refs/heads/feature/argon2id-preview-deployment-gated' && inputs.confirm_deployment == 'DEPLOY_ISOLATED_PREVIEW'
+    if: github.ref == 'refs/heads/feature/product-edit-delete' && inputs.confirm_deployment == 'DEPLOY_ISOLATED_PREVIEW'
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    environment: preview-worker-deploy
     steps:
       - name: Checkout reviewed source
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
@@ -68,7 +69,7 @@ jobs:
         working-directory: backend/cloudflare-worker
         shell: bash
         env:
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_WORKER_DEPLOY_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
         run: |
           set -euo pipefail
@@ -77,13 +78,13 @@ jobs:
           test -s wrangler.argon2id-preview.toml
           ! grep -Eiq 'd1_databases|database_id|database_name' wrangler.argon2id-preview.toml
           test "$(grep -c '^name = "faneva-v2-argon2id-preview-diagnostic"$' wrangler.argon2id-preview.toml)" -eq 1
-          npx --yes wrangler@4 deploy --config wrangler.argon2id-preview.toml
+          npx --yes wrangler@4.168.0 deploy --config wrangler.argon2id-preview.toml
 
       - name: Provision the runtime diagnostic bearer secret
         working-directory: backend/cloudflare-worker
         shell: bash
         env:
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_WORKER_DEPLOY_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           DIAGNOSTIC_TOKEN: ${{ secrets.DIAGNOSTIC_TOKEN }}
         run: |
@@ -95,4 +96,4 @@ jobs:
             echo "DIAGNOSTIC_TOKEN must contain at least 32 random bytes (43 base64url characters)."
             exit 1
           fi
-          printf '%s' "$DIAGNOSTIC_TOKEN" | npx --yes wrangler@4 secret put DIAGNOSTIC_TOKEN --config wrangler.argon2id-preview.toml
+          printf '%s' "$DIAGNOSTIC_TOKEN" | npx --yes wrangler@4.168.0 secret put DIAGNOSTIC_TOKEN --config wrangler.argon2id-preview.toml

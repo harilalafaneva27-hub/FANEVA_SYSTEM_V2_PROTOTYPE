@@ -22,9 +22,10 @@ concurrency:
 
 jobs:
   deploy-pbkdf2-diagnostic:
-    if: github.ref == 'refs/heads/diagnostic/pbkdf2-preview-dry-run' && inputs.confirm_deployment == 'DEPLOY_PBKDF2_DIAGNOSTIC_ONLY'
+    if: github.ref == 'refs/heads/feature/product-edit-delete' && inputs.confirm_deployment == 'DEPLOY_PBKDF2_DIAGNOSTIC_ONLY'
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    environment: preview-worker-deploy
     steps:
       - name: Checkout reviewed diagnostic branch
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
@@ -41,7 +42,7 @@ jobs:
         working-directory: backend/cloudflare-worker
         shell: bash
         env:
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_WORKER_DEPLOY_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           PBKDF2_DIAGNOSTIC_TOKEN: ${{ secrets.PBKDF2_DIAGNOSTIC_TOKEN }}
         run: |
@@ -69,19 +70,19 @@ jobs:
         working-directory: backend/cloudflare-worker
         shell: bash
         env:
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_WORKER_DEPLOY_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
         run: |
           set -euo pipefail
-          npx --yes wrangler@4 deploy --config wrangler.pbkdf2-preview.toml
+          npx --yes wrangler@4.168.0 deploy --config wrangler.pbkdf2-preview.toml
 
       - name: Provision the dedicated PBKDF2 diagnostic bearer secret
         working-directory: backend/cloudflare-worker
         shell: bash
         env:
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_WORKER_DEPLOY_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           PBKDF2_DIAGNOSTIC_TOKEN: ${{ secrets.PBKDF2_DIAGNOSTIC_TOKEN }}
         run: |
           set -euo pipefail
-          printf '%s' "$PBKDF2_DIAGNOSTIC_TOKEN" | npx --yes wrangler@4 secret put DIAGNOSTIC_TOKEN --config wrangler.pbkdf2-preview.toml
+          printf '%s' "$PBKDF2_DIAGNOSTIC_TOKEN" | npx --yes wrangler@4.168.0 secret put DIAGNOSTIC_TOKEN --config wrangler.pbkdf2-preview.toml
