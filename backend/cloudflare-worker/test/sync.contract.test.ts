@@ -34,6 +34,17 @@ describe("authoritative sync contract validation", () => {
     expect(isMGA(1.25)).toBe(false);
   });
 
+  it("requires CUSTOMER_ACCOUNT to carry an explicit store scope and MGA credit limit", () => {
+    const account = {
+      idempotencyKey: key, entityType: "CUSTOMER_ACCOUNT", action: "UPSERT", entityId: uuid,
+      expectedVersion: 0, storeId: "A1", payload: { creditLimitMga: 25000, status: "ACTIVE" },
+    };
+    expect(parseMutation(account)).not.toBeNull();
+    expect(parseMutation({ ...account, storeId: undefined })).toBeNull();
+    expect(parseMutation({ ...account, storeId: "A6" })).toBeNull();
+    expect(parseMutation({ ...account, payload: { creditLimitMga: 1.5 } })).not.toBeNull();
+  });
+
   it("requires explicit whole MGA values for product and customer mutations", () => {
     const product = {
       idempotencyKey: key, entityType: "PRODUCT", action: "UPSERT", entityId: uuid,
