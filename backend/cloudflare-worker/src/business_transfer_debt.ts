@@ -208,7 +208,8 @@ export async function applyBusinessDebtPayment(
     env.DB.prepare(`INSERT INTO business_customer_ledger
       (ledger_entry_id,customer_id,payment_id,entry_type,delta_mga,actor_principal_id,created_at,store_id)
       SELECT ?1,?2,?3,'DEBT_PAYMENT',1,?4,?5,?6
-      WHERE (SELECT COALESCE(SUM(delta_mga),0) FROM business_customer_ledger WHERE customer_id=?2 AND store_id=?6) < ?7`)
+      WHERE NOT EXISTS (SELECT 1 FROM business_customer_store_accounts WHERE customer_id=?2 AND store_id=?6 AND status='ACTIVE')
+         OR (SELECT COALESCE(SUM(delta_mga),0) FROM business_customer_ledger WHERE customer_id=?2 AND store_id=?6) < ?7`)
       .bind(opaqueId("debt_guard_"),p.customerId,paymentId,session.principalId,now,mutation.storeId,p.amountMga),
     env.DB.prepare(`INSERT INTO business_debt_payments(payment_id,customer_id,amount_mga,payment_method,note,actor_principal_id,created_at,store_id)
       VALUES(?1,?2,?3,?4,?5,?6,?7,?8)`)
