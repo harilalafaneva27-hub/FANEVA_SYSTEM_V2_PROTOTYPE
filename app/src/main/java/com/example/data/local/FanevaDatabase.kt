@@ -13,6 +13,38 @@ import kotlinx.coroutines.launch
 import java.util.UUID
 
 
+val MIGRATION_5_6 = object : androidx.room.migration.Migration(5, 6) {
+    override fun migrate(database: SupportSQLiteDatabase) {
+        // Existing payments have unknown store attribution. Leave storeId NULL;
+        // never infer a store from the customer or the currently selected store.
+        database.execSQL("ALTER TABLE debt_payments ADD COLUMN storeId TEXT")
+        database.execSQL(
+            "CREATE INDEX IF NOT EXISTS index_debt_payments_storeId_customerId_createdAt " +
+                "ON debt_payments(storeId, customerId, createdAt)"
+        )
+        database.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS customer_store_accounts (
+                customerId INTEGER NOT NULL,
+                storeId TEXT NOT NULL,
+                creditLimitMga INTEGER NOT NULL,
+                status TEXT NOT NULL DEFAULT 'ACTIVE',
+                version INTEGER NOT NULL DEFAULT 1,
+                createdAt INTEGER NOT NULL,
+                updatedAt INTEGER NOT NULL,
+                PRIMARY KEY(customerId, storeId)
+            )
+            """.trimIndent()
+        )
+        database.execSQL(
+            "CREATE INDEX IF NOT EXISTS index_customer_store_accounts_storeId_status " +
+                "ON customer_store_accounts(storeId, status)"
+        )
+        // No customer account rows are backfilled: old global limits/debts
+        // cannot safely be assigned to A1 or any other store.
+    }
+}
+
 val MIGRATION_4_5 = object : androidx.room.migration.Migration(4, 5) {
     override fun migrate(database: SupportSQLiteDatabase) {
         database.execSQL(
@@ -51,6 +83,7 @@ val MIGRATION_3_4 = object : androidx.room.migration.Migration(3, 4) {
         ProductEntity::class,
         StoreStockEntity::class,
         CustomerEntity::class,
+        CustomerStoreAccountEntity::class,
         SaleEntity::class,
         SaleItemEntity::class,
         StockMovementEntity::class,
@@ -62,7 +95,7 @@ val MIGRATION_3_4 = object : androidx.room.migration.Migration(3, 4) {
         TransferRequestEntity::class,
         RemoteEntityIdentityEntity::class
     ],
-    version = 5,
+    version = 6,
     exportSchema = true
 )
 abstract class FanevaDatabase : RoomDatabase() {
@@ -91,7 +124,7 @@ abstract class FanevaDatabase : RoomDatabase() {
                     FanevaDatabase::class.java,
                     "faneva_v2_db"
                 )
-                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6)
                     .addCallback(FanevaDatabaseCallback(scope))
                     .build()
                 INSTANCE = instance
