@@ -96,3 +96,25 @@ Implemented on the Android branch:
 - Offline unit tests cover base URL validation.
 
 This is transport/storage infrastructure only. It is not yet wired into `AuthRepository`, the login/bootstrap UI, startup session validation, or logout state transitions. No Worker request was made and no D1 data was read or written. The next slice must add response DTO parsing, session principal validation, repository/ViewModel integration, and mock HTTP tests before any live environment can be considered.
+
+
+### Worker authentication contract — source-verified on HEAD 82bdcf64
+
+The endpoint handlers in `src/index.ts` and `src/auth.ts` were read directly. The Android request/response DTOs must follow these exact shapes:
+
+- **Enroll** `POST /v1/devices/enroll`: signed by the new device key. JSON body is `{deviceId, publicKeySpkiB64Url}`; `deviceId` must equal `dev_` plus lowercase SHA-256 hex of the decoded SPKI bytes. Success is HTTP 202 with `{enrollmentStatus:"PENDING_OWNER_VERIFICATION",deviceId}`. Enrollment does not activate the device.
+- **Owner bootstrap** `POST /v1/auth/bootstrap`: signed proof is accepted only for a PENDING device. JSON fields are exactly `bootstrapCode`, `username`, `password`, `displayName`. The bootstrap code is a 43-character base64url string; password is 12–128 characters; username is 3–64 characters matching letters/digits/dot/underscore/hyphen; display name is 2–100 characters. Success is HTTP 201 and returns `principal` plus `session`; this operation consumes the one-time code, activates this device, creates the ADMIN, grants A1–A5, and creates a session. It is a D1 write and must never be invoked in offline tests.
+- **Login** `POST /v1/auth/login`: signed proof requires an ACTIVE device. JSON is `{username,password}`; success returns `{principal:{principalId,username,role,displayName,storeIds},session:{accessToken,tokenType:"Bearer",expiresAt}}`.
+- **Session validation** `GET /v1/auth/session`: signed empty body plus `Authorization: Bearer <43-char-token>`. Success returns `{authenticated:true,principal:{principalId,username,role,displayName,storeIds}}`. It does not return a new expiry; the client must retain the stored expiry and treat 401/403 or malformed responses as signed-out.
+- **Logout** `POST /v1/auth/logout`: signed body `{}` plus Bearer token. Success returns `{loggedOut:true}`. Local encrypted token clearing must occur only after a confirmed logout response, unless the user explicitly chooses local-only sign-out (which must not be described as server revocation).
+- **Device approval** `POST /v1/devices/approve`: requires an existing ADMIN Bearer session and signed ACTIVE device; body `{targetDeviceId}`. This is needed to activate additional phones; it is not part of first-device bootstrap.
+
+Security and integration checks:
+1. Enrollment is a self-signed proof; the transport must send the exact same UTF-8 bytes it signed. The current `WorkerAuthTransport.enroll()` body uses only base64url/hex safe characters, so interpolation is structurally safe, but a typed JSON serializer with a golden fixture is preferable.
+2. The current `WorkerAuthTransport` methods and `WorkerSessionStore` are not wired into `AuthRepository`, `MainActivity`, or `FanevaViewModel`. The current ViewModel starts SignedOut, but `logout()` is only local state reset and login still calls the fail-closed repository. Therefore there is still no working server login.
+3. `UserSession` currently contains only id/name/email/role/defaultStoreId. It cannot represent the complete server grant set or opaque session expiry. The integration must map only validated role strings (ADMIN/GERANT/VENDEUR), validate every store ID against A1–A5, and select a default store only from the returned grants. Unknown roles, empty grants, malformed identifiers, missing fields, and invalid expiry must fail closed.
+4. The Android manifest currently has no explicit `android.permission.INTERNET` declaration. Verify the merged manifest; add the permission to the app manifest if it is not supplied by a dependency. Do not assume Firebase supplies it.
+5. The current transport accepts an injected HTTPS origin but no production-safe configuration has been wired. Do not hardcode the staging hostname or enable network requests until the intended Worker origin is supplied through a reviewed build configuration.
+6. The P-256 signer uses a non-exportable Android Keystore key and SPKI fingerprint convention matching the Worker enrollment handler. Hardware-backed key storage is device-dependent; the code must not claim hardware backing on devices where Android Keystore does not provide it.
+
+Next implementation slice: add strict Moshi DTOs and response validation tests from these exact shapes, then wire the repository and ViewModel using a mockable transport. Keep owner bootstrap callable only from an explicit first-owner flow and test it with a fake HTTP server; no live request, Worker deployment, or D1 mutation is authorized by this plan.
