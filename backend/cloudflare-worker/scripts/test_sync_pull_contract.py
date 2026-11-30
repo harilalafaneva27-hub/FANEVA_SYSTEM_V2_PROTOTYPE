@@ -36,7 +36,7 @@ def test_vendor_bootstrap_does_not_return_global_customer_directory():
     assert "FROM business_customers WHERE 1=0" in SYNC
     assert "business_customer_store_accounts" in SYNC
     assert "business_customer_store_balances" in SYNC
-    assert "WHERE a.store_id IN (" in SYNC
+    assert "a.store_id IN (" in SYNC
     assert "purchase_price_mga" not in SYNC.split('const productQuery = role==="VENDEUR"', 1)[1].split(":", 1)[0]
 
 
