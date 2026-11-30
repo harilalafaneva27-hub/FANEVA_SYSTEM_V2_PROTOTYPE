@@ -316,11 +316,8 @@ export async function readBootstrapSnapshot(env: SyncEnv, role: SessionContext["
     ? env.DB.prepare("SELECT product_id,product_code,name,category,selling_price_mga,is_active,version,updated_at FROM business_products ORDER BY product_code")
     : env.DB.prepare("SELECT product_id,product_code,name,category,purchase_price_mga,selling_price_mga,is_active,version,updated_at FROM business_products ORDER BY product_code");
   const customerQuery = role==="VENDEUR"
-    ? env.DB.prepare("SELECT customer_id,display_name,phone,address,credit_limit_mga,version,updated_at,0 AS current_debt_mga FROM business_customers WHERE 1=0")
-    : env.DB.prepare(`SELECT c.customer_id,c.display_name,c.phone,c.address,c.credit_limit_mga,c.version,c.updated_at,
-        COALESCE(b.current_debt_mga,0) AS current_debt_mga
-      FROM business_customers c LEFT JOIN business_customer_balances b ON b.customer_id=c.customer_id
-      ORDER BY c.display_name`);
+    ? env.DB.prepare("SELECT customer_id,display_name,phone,address,0 AS credit_limit_mga,version,updated_at,0 AS current_debt_mga,NULL AS store_id FROM business_customers WHERE 1=0")
+    : env.DB.prepare("SELECT c.customer_id,c.display_name,c.phone,c.address,a.credit_limit_mga,c.version,c.updated_at,b.current_debt_mga,a.store_id,a.status AS account_status,a.version AS account_version FROM business_customers c JOIN business_customer_store_accounts a ON a.customer_id=c.customer_id JOIN business_customer_store_balances b ON b.customer_id=a.customer_id AND b.store_id=a.store_id WHERE a.store_id IN (" + stores.map(()=>"?").join(",") + ") AND a.status=? ORDER BY a.store_id,c.display_name").bind(...stores,"ACTIVE");
   const stockQuery = env.DB.prepare(`SELECT store_id,product_id,quantity,version,updated_at FROM business_stock
     WHERE store_id IN (${stores.map(()=>"?").join(",")}) ORDER BY store_id,product_id`).bind(...stores);
   const [highResult, productResult, customerResult, stockResult] = await env.DB.batch([
