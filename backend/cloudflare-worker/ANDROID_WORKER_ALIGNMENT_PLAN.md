@@ -35,3 +35,24 @@ Status: draft implementation plan. This document does not claim that Android is 
 - Android auth and sync both use the same device/session security model.
 - All required tests and existing CI checks pass.
 - The staging readiness marker remains in place until a separately approved disposable-D1 verification is performed against the exact merged commit.
+
+## Read-only audit findings on PR #138 HEAD (5598e452)
+
+The following gaps were confirmed by reading the Android and Worker source, not inferred from CI status:
+
+1. **Push DTO remains incompatible.** Android `SyncRepository.kt` still emits `protocolVersion=2`, `operations[]`, and string `payloadJson`; Worker `syncPush()` accepts only `protocolVersion=1`, `mutations[]`, and object `payload`. Worker result rows are correlated by `idempotencyKey` and use `status=APPLIED|REJECTED|CONFLICT`; Android currently correlates legacy mutation IDs and has no conflict model.
+2. **Signing code is not wired into transport.** `DeviceRequestSigner` exists, but `OkHttpSyncHttpClient` sends neither the four `X-Faneva-*` proof headers nor `Authorization: Bearer ...`. The constructor's default `deviceId="android-client"` is not a valid Worker device identity.
+3. **Local authentication is still active and unsafe for V2.** `AuthRepository.kt` embeds `INITIAL_ADMIN_CODE = "290493"`, creates a local ADMIN in `ensureInitialAdmin()`, and authenticates ADMIN/SELLER against Room. `FanevaViewModel.init` calls that method. This directly contradicts server-authoritative authentication and must be removed from the V2 production path before any sync can be enabled.
+4. **The ViewModel still seeds a privileged-looking local context.** Initial values are ADMIN / "Harilala R. (Admin)" / A1. These must not grant access or be treated as an authenticated server principal; the signed-in UI must be driven only by a validated server session and its role/store grants.
+5. **Pull/bootstrap are Worker-side only at this point.** Worker exposes `/v1/sync/pull` and `/v1/sync/bootstrap`; no Android pull/bootstrap client path was found in the current `SyncRepository.kt`. The existing UUID import store is not yet connected to a server snapshot/event importer.
+6. **Existing sync tests assert the legacy contract.** `SyncRepositoryTest.kt` uses non-UUID IDs and a fake response with `acknowledgedMutationIds`; these tests must be replaced with protocol-v1 golden fixtures and failure-closed response handling.
+
+### Implementation sequence (offline-only)
+
+- Phase A: define typed protocol-v1 request/result DTOs and golden JSON fixtures from the Worker contract; update tests before transport integration.
+- Phase B: wire exact-body P-256 signing and Bearer session headers through a transport abstraction; implement enrollment/bootstrap/login/session/logout lifecycle without any embedded credential or local fallback.
+- Phase C: implement safe push result correlation by idempotency key, persist only APPLIED outcomes, keep REJECTED/CONFLICT and unknown/missing/duplicate results retryable/visible, and make outbox state changes crash-safe.
+- Phase D: implement authenticated bootstrap snapshot + pull page ingestion, import exact server UUIDs, apply store/role filtering, and advance cursor only after a complete committed page.
+- Phase E: offline contract/integration tests, security tests, Android tests and APK build on one HEAD. Keep the staging readiness guard in place; no live deployment, bootstrap, or D1 write is part of this PR absent separate approval.
+
+The PR is **not sync-ready** until all phases and the exit criteria above pass on the same commit.
