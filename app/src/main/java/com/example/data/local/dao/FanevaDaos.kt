@@ -83,6 +83,7 @@ interface CustomerDao {
                    - COALESCE((SELECT SUM(p.amountPaid) FROM debt_payments p
                                WHERE p.customerId=c.id AND p.storeId=:storeId), 0.0)
                END AS currentDebt,
+               CASE WHEN a.customerId IS NULL THEN c.currentDebt ELSE 0.0 END AS unassignedLegacyDebt,
                c.createdAt AS createdAt, a.storeId AS storeId
         FROM customers c
         LEFT JOIN customer_store_accounts a
@@ -105,6 +106,7 @@ interface CustomerDao {
                            AND s.saleType='CREDIT' AND s.status='COMPLETED'), 0.0)
                - COALESCE((SELECT SUM(p.amountPaid) FROM debt_payments p
                            WHERE p.customerId=c.id AND p.storeId=:storeId), 0.0) AS currentDebt,
+               0.0 AS unassignedLegacyDebt,
                c.createdAt AS createdAt, a.storeId AS storeId
         FROM customers c
         JOIN customer_store_accounts a ON a.customerId=c.id
