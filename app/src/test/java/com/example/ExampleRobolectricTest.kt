@@ -626,11 +626,29 @@ class ExampleRobolectricTest {
                 phone = "0340000000",
                 address = "Antananarivo",
                 creditLimit = 500000.0,
-                currentDebt = 100000.0
+                currentDebt = 0.0
+            )
+        )
+        database.saleDao().insertSale(
+            SaleEntity(
+                id = "legacy-store-credit-sale",
+                saleNumber = "VNT-A1-LEGACY",
+                storeId = "A1",
+                customerId = customerId,
+                customerName = "Client Dette",
+                sellerId = "TEST",
+                sellerName = "Test",
+                saleType = "CREDIT",
+                totalAmount = 100000.0,
+                paidAmount = 0.0,
+                remainingAmount = 100000.0,
+                paymentMethod = "CASH",
+                idempotencyKey = "IDEMP-A1-LEGACY"
             )
         )
         val result = repository.recordDebtPayment(
             customerId = customerId,
+            storeId = "A1",
             amount = 150000.0,
             paymentMethod = PaymentMethod.ESPECES,
             note = "Test dépassement",
@@ -638,7 +656,8 @@ class ExampleRobolectricTest {
             idempotencyKey = "10000000-0000-4000-8000-000000000008"
         )
         assertTrue(result.isFailure)
-        assertEquals(100000.0, database.customerDao().getCustomerById(customerId)!!.currentDebt, 0.01)
+        assertEquals(100000.0, database.customerDao().getCustomerStoreAccount(customerId, "A1")!!.currentDebt, 0.01)
+        assertEquals(0.0, database.customerDao().getCustomerById(customerId)!!.currentDebt, 0.0)
         assertTrue(database.debtPaymentDao().getAllPaymentsSnapshot().isEmpty())
         assertTrue(database.pendingSyncDao().getPendingOperationsSnapshot().isEmpty())
     }
