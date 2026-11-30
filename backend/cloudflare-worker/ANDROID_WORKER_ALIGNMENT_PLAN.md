@@ -56,3 +56,17 @@ The following gaps were confirmed by reading the Android and Worker source, not 
 - Phase E: offline contract/integration tests, security tests, Android tests and APK build on one HEAD. Keep the staging readiness guard in place; no live deployment, bootstrap, or D1 write is part of this PR absent separate approval.
 
 The PR is **not sync-ready** until all phases and the exit criteria above pass on the same commit.
+
+### Additional producer/outbox audit (same HEAD)
+
+The current business producers were traced in `FanevaRepository.kt`:
+
+- **SALE:** local payload already has saleId, saleNumber, storeId and customer remote UUID, but each line serializes `qty` instead of Worker-required `quantity`. It also includes local-only code/price fields; the protocol adapter must whitelist only Worker-approved fields and put storeId in the mutation envelope. The current `entityId` must be the sale UUID.
+- **TRANSFER:** payload contains the product remote UUID and from/to store IDs, but the envelope storeId must equal `fromStoreId`; only Worker-approved payload fields may be sent. The stable transfer UUID and idempotency key must be kept distinct only if the Worker contract requires them to be distinct.
+- **DEBT_PAYMENT:** payload includes `amountMga`, customer remote UUID and note, but the producer currently omits the envelope's storeId. The server contract is ADMIN-only; the client must not treat local role state as authorization.
+- **CUSTOMER:** producer currently writes `name` and `creditLimit`; Worker expects `displayName` and integer `creditLimitMga`. The mutation entityId must be the exact customer UUID.
+- **PRODUCT:** producer currently writes `code` and `sellingPrice`, and omits required `purchasePriceMga`; Worker expects `productCode`, `sellingPriceMga`, `purchasePriceMga`, and integer MGA values. The mutation entityId must be the exact product UUID. Initial stock requires separate STOCK mutations with store scope and the same product UUID.
+- **Outbox envelope gap:** `PendingSyncOperationEntity` stores mutationId, entityType, action, payloadJson and idempotencyKey, but not entityId, expectedVersion or storeId as first-class columns. These must be derived and validated deterministically from the stored payload or added via a carefully versioned Room migration; never synthesize a different entity UUID at retry time.
+- **MGA conversion:** converting Double to Long must reject fractional, non-finite, negative (where prohibited), or out-of-range values; do not silently round/truncate.
+
+No producer or outbox change is made by this audit-only commit. These exact mismatches are now explicit implementation requirements for the protocol adapter and its golden tests.
