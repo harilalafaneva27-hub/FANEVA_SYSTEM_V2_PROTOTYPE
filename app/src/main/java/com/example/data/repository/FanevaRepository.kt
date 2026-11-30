@@ -655,6 +655,7 @@ class FanevaRepository(
      */
     suspend fun recordDebtPayment(
         customerId: Long,
+        storeId: String,
         amount: Double,
         paymentMethod: PaymentMethod,
         note: String,
@@ -668,8 +669,8 @@ class FanevaRepository(
         }
 
         return database.withTransaction {
-            val customer = customerDao.getCustomerById(customerId)
-                ?: return@withTransaction Result.failure(IllegalArgumentException("Client introuvable"))
+            val customerAccount = customerDao.getCustomerStoreAccount(customerId, storeId)
+                ?: return@withTransaction Result.failure(IllegalArgumentException("Client sans compte actif dans $storeId"))
             val customerServerId = database.remoteEntityIdentityDao().getByLocalId(
                 RemoteEntityIdentityEntity.CUSTOMER,
                 customerId
@@ -678,28 +679,27 @@ class FanevaRepository(
             )
             val existingPayment = debtPaymentDao.getPaymentByIdempotencyKey(idempotencyKey)
             if (existingPayment != null) return@withTransaction Result.success(existingPayment.receiptNumber)
-            if (amount > customer.currentDebt) {
+            if (amount > customerAccount.currentDebt) {
                 return@withTransaction Result.failure(
                     IllegalArgumentException("Le paiement ne peut pas dépasser le solde restant de la dette")
                 )
             }
 
-            val newDebt = customer.currentDebt - amount
+            val newDebt = customerAccount.currentDebt - amount
             check(newDebt >= 0.0) { "Le solde de dette ne peut pas être négatif" }
-            customerDao.updateDebt(customerId, newDebt)
-
             val receiptNumber = "REC-${System.currentTimeMillis().toString().takeLast(6)}"
             val paymentId = idempotencyKey
 
             val paymentEntity = DebtPaymentEntity(
                 id = paymentId,
                 customerId = customerId,
-                customerName = customer.name,
+                customerName = customerAccount.name,
                 amountPaid = amount,
                 paymentMethod = paymentMethod.name,
                 note = note,
                 receiptNumber = receiptNumber,
-                idempotencyKey = paymentId
+                idempotencyKey = paymentId,
+                storeId = storeId
             )
             debtPaymentDao.insertPayment(paymentEntity)
 
@@ -707,6 +707,7 @@ class FanevaRepository(
                 .put("paymentId", paymentId)
                 .put("receiptNumber", receiptNumber)
                 .put("customerId", customerServerId)
+                .put("storeId", storeId)
                 .put("amountPaid", amount)
                 .put("amountMga", amount.toLong())
                 .put("newDebt", newDebt)
