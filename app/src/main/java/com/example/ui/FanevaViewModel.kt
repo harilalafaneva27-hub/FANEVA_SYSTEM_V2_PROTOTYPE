@@ -116,48 +116,119 @@ class FanevaViewModel(
     val transferRecoveryMessage: StateFlow<String?> =
         _transferRecoveryMessage.asStateFlow()
 
+    private val _authMessage = MutableStateFlow<String?>(null)
+    val authMessage: StateFlow<String?> = _authMessage.asStateFlow()
+
+    private val _enrolledDeviceId = MutableStateFlow<String?>(null)
+    val enrolledDeviceId: StateFlow<String?> = _enrolledDeviceId.asStateFlow()
+
     init {
-        // No local account or default ADMIN session is created. Authentication
-        // remains signed out until the Worker-backed lifecycle is integrated.
-        _authState.value = AuthUiState.SignedOut
-        // Preferences are convenience settings only, never authentication evidence.
+        // Startup restoration is server-authoritative. No local preference can create a session.
+        viewModelScope.launch {
+            if (!authRepository.isWorkerConfigured) {
+                _authState.value = AuthUiState.SignedOut
+                _authMessage.value = AuthRepository.WORKER_ORIGIN_REQUIRED
+            } else {
+                when (val result = authRepository.restoreWorkerSession()) {
+                    is AuthResult.Success -> applySession(result.session)
+                    is AuthResult.Failure -> {
+                        _authState.value = AuthUiState.SignedOut
+                        _authMessage.value = result.message
+                    }
+                }
+            }
+        }
+        // Preferences may select a store only after the Worker session grants it.
         viewModelScope.launch {
             fanevaRepository.userPreferences.collect { pref ->
-                if (pref != null) {
+                val session = (_authState.value as? AuthUiState.SignedIn)?.session
+                if (pref != null && session != null && pref.activeStoreId in session.allowedStoreIds) {
                     _activeStoreId.value = pref.activeStoreId
                 }
             }
         }
     }
 
-    fun authenticateAdmin(code: String, onResult: (String?) -> Unit) {
+    fun authenticateWorker(username: String, password: String, onResult: (String?) -> Unit) {
         viewModelScope.launch {
-            when (val result = authRepository.authenticateAdmin(code.toCharArray())) {
+            _authMessage.value = null
+            when (val result = authRepository.loginWithWorker(username, password.toCharArray())) {
                 is AuthResult.Success -> {
                     applySession(result.session)
                     onResult(null)
                 }
-                is AuthResult.Failure -> onResult(result.message)
+                is AuthResult.Failure -> {
+                    _authMessage.value = result.message
+                    onResult(result.message)
+                }
             }
         }
     }
 
-    fun authenticateSeller(username: String, password: String, onResult: (String?) -> Unit) {
+    /** Explicit user action; never called automatically during startup or login. */
+    fun enrollCurrentDevice(onResult: (String?) -> Unit) {
         viewModelScope.launch {
-            when (val result = authRepository.authenticateSeller(username, password.toCharArray())) {
+            _authMessage.value = null
+            val result = authRepository.enrollDevice()
+            if (result.isSuccess) {
+                val deviceId = result.getOrThrow()
+                _enrolledDeviceId.value = deviceId
+                onResult(deviceId)
+            } else {
+                val message = result.exceptionOrNull()?.message ?: "Enrôlement impossible."
+                _authMessage.value = message
+                onResult(null)
+            }
+        }
+    }
+
+    /** Separate explicit first-owner action; requires a confirmed pending enrollment. */
+    fun bootstrapFirstOwner(
+        bootstrapCode: String,
+        username: String,
+        password: String,
+        displayName: String,
+        onResult: (String?) -> Unit,
+    ) {
+        if (_enrolledDeviceId.value == null) {
+            onResult("Enrôlez explicitement cet appareil avant l'initialisation du premier ADMIN.")
+            return
+        }
+        viewModelScope.launch {
+            _authMessage.value = null
+            when (val result = authRepository.bootstrapFirstOwner(
+                bootstrapCode.toCharArray(),
+                username,
+                password.toCharArray(),
+                displayName,
+            )) {
                 is AuthResult.Success -> {
+                    _enrolledDeviceId.value = null
                     applySession(result.session)
                     onResult(null)
                 }
-                is AuthResult.Failure -> onResult(result.message)
+                is AuthResult.Failure -> {
+                    _authMessage.value = result.message
+                    onResult(result.message)
+                }
             }
         }
     }
 
     fun logout() {
-        _authState.value = AuthUiState.SignedOut
-        _currentRole.value = UserRole.VENDEUR
-        _operatorName.value = ""
+        viewModelScope.launch {
+            val result = authRepository.logoutWorker()
+            if (result.isSuccess) {
+                _authState.value = AuthUiState.SignedOut
+                _currentRole.value = UserRole.VENDEUR
+                _operatorName.value = ""
+                _authMessage.value = null
+            } else {
+                // Keep the authenticated UI and encrypted credential if server revocation failed.
+                _authMessage.value = result.exceptionOrNull()?.message
+                    ?: "Déconnexion serveur non confirmée."
+            }
+        }
     }
 
     fun createSeller(username: String, displayName: String, password: String, onResult: (String?) -> Unit) {
@@ -172,6 +243,9 @@ class FanevaViewModel(
     }
 
     private fun applySession(session: UserSession) {
+        require(session.allowedStoreIds.isNotEmpty() && session.defaultStoreId in session.allowedStoreIds) {
+            "WORKER_SESSION_STORE_GRANTS_INVALID"
+        }
         _authState.value = AuthUiState.SignedIn(session)
         _currentRole.value = session.role
         _activeStoreId.value = session.defaultStoreId
@@ -202,6 +276,8 @@ class FanevaViewModel(
 
     // Active store switcher (A1..A5)
     fun switchActiveStore(storeId: String) {
+        val session = (_authState.value as? AuthUiState.SignedIn)?.session ?: return
+        if (storeId !in session.allowedStoreIds) return
         _activeStoreId.value = storeId
         // Update cart items availability in the newly selected store
         _cartItems.update { items ->
