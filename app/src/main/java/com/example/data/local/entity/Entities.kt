@@ -34,6 +34,34 @@ data class StoreStockEntity(
     val lastUpdated: Long = System.currentTimeMillis()
 )
 
+
+@Entity(
+    tableName = "customer_store_accounts",
+    primaryKeys = ["customerId", "storeId"],
+    indices = [Index(value = ["storeId", "status"])]
+)
+data class CustomerStoreAccountEntity(
+    val customerId: Long,
+    val storeId: String,
+    val creditLimitMga: Long,
+    val status: String = "ACTIVE",
+    val version: Int = 1,
+    val createdAt: Long = System.currentTimeMillis(),
+    val updatedAt: Long = System.currentTimeMillis()
+)
+
+/** Read model: one global customer projected into one authorized store account. */
+data class CustomerStoreAccountView(
+    val id: Long,
+    val name: String,
+    val phone: String,
+    val address: String,
+    val creditLimit: Double,
+    val currentDebt: Double,
+    val createdAt: Long,
+    val storeId: String?
+)
+
 @Entity(tableName = "customers")
 data class CustomerEntity(
     @PrimaryKey(autoGenerate = true) val id: Long = 0,
@@ -108,7 +136,7 @@ data class StockMovementEntity(
 
 @Entity(
     tableName = "debt_payments",
-    indices = [Index(value = ["customerId"]), Index(value = ["idempotencyKey"], unique = true)]
+    indices = [Index(value = ["customerId"]), Index(value = ["idempotencyKey"], unique = true), Index(value = ["storeId", "customerId", "createdAt"])]
 )
 data class DebtPaymentEntity(
     @PrimaryKey val id: String,
@@ -119,7 +147,9 @@ data class DebtPaymentEntity(
     val note: String,
     val receiptNumber: String,
     val idempotencyKey: String,
-    val createdAt: Long = System.currentTimeMillis()
+    val createdAt: Long = System.currentTimeMillis(),
+    /** NULL only for legacy payments whose store attribution is unknown. */
+    val storeId: String? = null
 )
 
 @Entity(
