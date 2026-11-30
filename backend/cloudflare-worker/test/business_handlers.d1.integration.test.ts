@@ -582,6 +582,11 @@ describe("D1-backed authoritative business handlers", () => {
     expect(await applied.json()).toMatchObject({results:[{status:"APPLIED"}]});
     expect(await db.prepare("SELECT credit_limit_mga FROM business_customer_store_accounts WHERE customer_id=?1 AND store_id='A1'")
       .bind(admin.customerId).first()).toEqual({credit_limit_mga:90000});
+    const staleCreate = await syncPush(syncRequest("/v1/sync/push", {
+      protocolVersion:1,mutations:[{...mutation,mutationId:uuid(),idempotencyKey:uuid(),expectedVersion:0,
+        payload:{creditLimitMga:80000,status:"ACTIVE"}}]
+    }), {DB:db,FANEVA_ENVIRONMENT:"staging"});
+    expect(await staleCreate.json()).toMatchObject({results:[{status:"CONFLICT",serverVersion:1}]});
 
     const manager = await fixture({role:"GERANT",stores:["A1"]});
     const managerToken = await registerSession(manager.session.principalId,manager.deviceId,["A1"]);
