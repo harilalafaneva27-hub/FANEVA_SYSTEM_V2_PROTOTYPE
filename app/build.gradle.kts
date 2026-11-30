@@ -19,7 +19,7 @@ android {
       .orElse(providers.environmentVariable("FANEVA_WORKER_BASE_URL"))
       .getOrElse("")
       .trim()
-    buildConfigField("String", "WORKER_BASE_URL", "\"\$workerBaseUrl\"")
+    buildConfigField("String", "WORKER_BASE_URL", "\"${workerBaseUrl}\"")
     applicationId = "com.aistudio.fanevasystem.qxkp7z"
     minSdk = 24
     targetSdk = 36
