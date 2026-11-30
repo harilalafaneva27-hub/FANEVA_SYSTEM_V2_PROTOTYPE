@@ -39,7 +39,7 @@ class EncryptedWorkerSessionCredentials(
 }
 
 @JsonClass(generateAdapter = true)
-private data class WorkerLoginRequestDto(
+internal data class WorkerLoginRequestDto(
     val username: String,
     val password: String,
 )
