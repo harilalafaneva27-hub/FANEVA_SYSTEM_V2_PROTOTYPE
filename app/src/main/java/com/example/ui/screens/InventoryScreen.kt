@@ -109,7 +109,8 @@ fun InventoryScreen(
             // Store selector
             StoreSelectorChipRow(
                 selectedStoreId = activeStoreId,
-                onStoreSelected = { viewModel.switchActiveStore(it) }
+                onStoreSelected = { viewModel.switchActiveStore(it) },
+                    allowedStoreIds = viewModel.allowedStoreIds
             )
 
             // Search input
