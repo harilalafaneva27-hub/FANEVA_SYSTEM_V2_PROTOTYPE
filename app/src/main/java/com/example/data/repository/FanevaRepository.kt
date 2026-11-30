@@ -704,17 +704,11 @@ class FanevaRepository(
             debtPaymentDao.insertPayment(paymentEntity)
 
             val payload = JSONObject()
-                .put("paymentId", paymentId)
-                .put("receiptNumber", receiptNumber)
                 .put("customerId", customerServerId)
                 .put("storeId", storeId)
-                .put("amountPaid", amount)
                 .put("amountMga", amount.toLong())
-                .put("newDebt", newDebt)
                 .put("paymentMethod", paymentMethod.name)
-                .put("operator", operatorName)
-                .put("idempotencyKey", idempotencyKey)
-                .put("timestamp", System.currentTimeMillis())
+                .put("note", note)
                 .toString()
 
             pendingSyncDao.insertOperation(
