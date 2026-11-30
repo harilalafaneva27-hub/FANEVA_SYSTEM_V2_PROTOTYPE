@@ -101,6 +101,7 @@ class WorkerAuthResponseParser(
             email = username,
             role = role,
             defaultStoreId = storeIds.first(),
+            allowedStoreIds = storeIds.toSet(),
         )
     }
 
