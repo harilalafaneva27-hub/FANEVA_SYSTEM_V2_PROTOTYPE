@@ -282,7 +282,7 @@ export async function syncPull(request: Request, env: SyncEnv): Promise<Response
     return json({error:"PULL_WATERMARK_INVALID",serverCursor:currentHigh},409);
   }
   const vendorClause=session.role==="VENDEUR"
-    ? " AND entity_type NOT IN ('CUSTOMER','DEBT_PAYMENT','TRANSFER') AND (entity_type <> 'SALE' OR json_extract(payload_json,'$.actorPrincipalId')=? )"
+    ? " AND entity_type NOT IN ('CUSTOMER','CUSTOMER_ACCOUNT','DEBT_PAYMENT','TRANSFER') AND (entity_type <> 'SALE' OR json_extract(payload_json,'$.actorPrincipalId')=? )"
     : "";
   const bindings: unknown[]=[Number(after),Number(through),...stores];
   if(session.role==="VENDEUR") bindings.push(session.principalId);
