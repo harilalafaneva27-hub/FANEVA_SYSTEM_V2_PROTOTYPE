@@ -394,12 +394,13 @@ fun PosScreen(
     if (showCheckoutDialog) {
         var selectedSaleType by remember { mutableStateOf(SaleType.CASH) }
         var selectedPaymentMethod by remember { mutableStateOf(PaymentMethod.ESPECES) }
-        var selectedCustomerId by remember { mutableStateOf<Long?>(allCustomers.firstOrNull()?.id) }
+        val creditCustomers = remember(allCustomers) { allCustomers.filter { it.storeId != null } }
+        var selectedCustomerId by remember { mutableStateOf<Long?>(creditCustomers.firstOrNull()?.id) }
         var upfrontPaidText by remember { mutableStateOf("") }
         var isProcessing by remember { mutableStateOf(false) }
         var checkoutError by remember { mutableStateOf<String?>(null) }
 
-        val selectedCustomer = allCustomers.find { it.id == selectedCustomerId }
+        val selectedCustomer = creditCustomers.find { it.id == selectedCustomerId }
 
         AlertDialog(
             onDismissRequest = { if (!isProcessing) showCheckoutDialog = false },
@@ -465,7 +466,7 @@ fun PosScreen(
                         item {
                             Text("Sélection du Client (Obligatoire) :", fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
                             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                allCustomers.forEach { customer ->
+                                creditCustomers.forEach { customer ->
                                     val isSelected = customer.id == selectedCustomerId
                                     Card(
                                         shape = RoundedCornerShape(8.dp),
