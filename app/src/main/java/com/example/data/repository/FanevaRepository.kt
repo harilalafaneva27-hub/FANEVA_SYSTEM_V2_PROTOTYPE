@@ -709,8 +709,27 @@ class FanevaRepository(
                     currentDebt = 0.0
                 )
             )
+            val customerServerId = UUID.randomUUID().toString()
+            val customerIdentityDao = database.remoteEntityIdentityDao()
+            customerIdentityDao.insertIfAbsent(
+                RemoteEntityIdentityEntity(
+                    entityType = RemoteEntityIdentityEntity.CUSTOMER,
+                    localId = id,
+                    serverId = customerServerId,
+                    origin = RemoteEntityIdentityEntity.LOCAL_CREATED
+                )
+            )
+            val persistedCustomerIdentity = customerIdentityDao.getByLocalId(
+                RemoteEntityIdentityEntity.CUSTOMER,
+                id
+            ) ?: error("UUID distant du client non enregistré.")
+            check(persistedCustomerIdentity.serverId == customerServerId) {
+                "Conflit d'identité distante du client."
+            }
+            val customerMutationId = UUID.randomUUID().toString()
+            val customerIdempotencyKey = UUID.randomUUID().toString()
             val payload = JSONObject()
-                .put("customerId", id)
+                .put("customerId", customerServerId)
                 .put("name", name)
                 .put("phone", phone)
                 .put("address", address)
@@ -719,11 +738,11 @@ class FanevaRepository(
                 .toString()
             pendingSyncDao.insertOperation(
                 PendingSyncOperationEntity(
-                    mutationId = UUID.randomUUID().toString(),
+                    mutationId = customerMutationId,
                     entityType = "CUSTOMER",
                     action = "CREATE",
                     payloadJson = payload,
-                    idempotencyKey = "CUST-$id",
+                    idempotencyKey = customerIdempotencyKey,
                     status = "PENDING"
                 )
             )
@@ -761,8 +780,27 @@ class FanevaRepository(
                     StoreStockEntity(store.code, productId, initialStoreStocks[store.code] ?: 0)
                 )
             }
+            val productServerId = UUID.randomUUID().toString()
+            val productIdentityDao = database.remoteEntityIdentityDao()
+            productIdentityDao.insertIfAbsent(
+                RemoteEntityIdentityEntity(
+                    entityType = RemoteEntityIdentityEntity.PRODUCT,
+                    localId = productId,
+                    serverId = productServerId,
+                    origin = RemoteEntityIdentityEntity.LOCAL_CREATED
+                )
+            )
+            val persistedProductIdentity = productIdentityDao.getByLocalId(
+                RemoteEntityIdentityEntity.PRODUCT,
+                productId
+            ) ?: error("UUID distant du produit non enregistré.")
+            check(persistedProductIdentity.serverId == productServerId) {
+                "Conflit d'identité distante du produit."
+            }
+            val productMutationId = UUID.randomUUID().toString()
+            val productIdempotencyKey = UUID.randomUUID().toString()
             val payload = JSONObject()
-                .put("productId", productId)
+                .put("productId", productServerId)
                 .put("code", code)
                 .put("name", name)
                 .put("category", category)
@@ -771,11 +809,11 @@ class FanevaRepository(
                 .toString()
             pendingSyncDao.insertOperation(
                 PendingSyncOperationEntity(
-                    mutationId = UUID.randomUUID().toString(),
+                    mutationId = productMutationId,
                     entityType = "PRODUCT",
                     action = "CREATE",
                     payloadJson = payload,
-                    idempotencyKey = "PRD-$productId",
+                    idempotencyKey = productIdempotencyKey,
                     status = "PENDING"
                 )
             )
