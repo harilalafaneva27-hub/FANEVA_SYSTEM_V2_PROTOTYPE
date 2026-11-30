@@ -172,10 +172,14 @@ fun CustomersDebtScreen(
                                     color = if (customer.currentDebt > 0) FanevaRed.copy(alpha = 0.1f) else FanevaEmerald.copy(alpha = 0.1f)
                                 ) {
                                     Text(
-                                        text = if (customer.currentDebt > 0) "Dette : ${String.format("%,.0f", customer.currentDebt)} Ar" else "À jour (0 Ar)",
+                                        text = when {
+                                            customer.storeId == null && customer.unassignedLegacyDebt > 0 -> "Dette historique non attribuée"
+                                            customer.currentDebt > 0 -> "Dette : ${String.format("%,.0f", customer.currentDebt)} Ar"
+                                            else -> "À jour (0 Ar)"
+                                        },
                                         fontWeight = FontWeight.Bold,
                                         fontSize = 12.sp,
-                                        color = if (customer.currentDebt > 0) FanevaRed else FanevaEmeraldDark,
+                                        color = if (customer.currentDebt > 0 || customer.unassignedLegacyDebt > 0) FanevaRed else FanevaEmeraldDark,
                                         modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
                                     )
                                 }
