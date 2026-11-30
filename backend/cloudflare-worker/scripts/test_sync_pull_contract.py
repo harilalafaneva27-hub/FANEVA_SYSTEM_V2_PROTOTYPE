@@ -23,6 +23,8 @@ def test_cursor_ahead_is_distinguished_for_bootstrap_recovery():
 def test_vendor_pull_excludes_customer_financial_and_other_sellers_events():
     assert "entity_type NOT IN ('CUSTOMER','CUSTOMER_ACCOUNT','DEBT_PAYMENT','TRANSFER')" in SYNC
     assert "json_extract(payload_json,'$.actorPrincipalId')=?" in SYNC
+    assert 'customerScopeClause=session.role==="ADMIN"' in SYNC
+    assert 'business_customer_store_accounts a WHERE a.customer_id=sync_events.entity_id' in SYNC
     assert 'delete payload.customerId' in SYNC
     assert 'delete payload.remainingMga' in SYNC
     assert 'delete payload.purchasePriceMga' in SYNC
