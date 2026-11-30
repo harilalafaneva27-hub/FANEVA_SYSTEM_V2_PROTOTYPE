@@ -135,7 +135,7 @@ class RemoteIdentityMappingStoreTest {
     }
 
     @Test
-    fun `server import cannot silently replace an existing local UUID`() = runBlocking {
+    fun `server import cannot silently replace an existing local UUID`(): Unit = runBlocking {
         store.getOrCreateLocalIdentity(
             RemoteEntityIdentityEntity.PRODUCT,
             localId = 5L,
@@ -151,10 +151,11 @@ class RemoteIdentityMappingStoreTest {
                 )
             }
         }
+        Unit
     }
 
     @Test
-    fun `same Worker UUID cannot map to two local rows of the same type`() = runBlocking {
+    fun `same Worker UUID cannot map to two local rows of the same type`(): Unit = runBlocking {
         val workerUuid = UUID.randomUUID().toString()
         store.importServerIdentity(
             RemoteEntityIdentityEntity.PRODUCT,
@@ -171,5 +172,6 @@ class RemoteIdentityMappingStoreTest {
                 )
             }
         }
+        Unit
     }
 }
