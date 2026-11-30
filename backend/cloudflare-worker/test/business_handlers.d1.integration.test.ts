@@ -622,6 +622,18 @@ describe("D1-backed authoritative business handlers", () => {
       .bind(f.customerId).first()).toEqual({debt:2000});
     expect(await db.prepare("SELECT COALESCE(SUM(delta_mga),0) AS debt FROM business_customer_ledger WHERE customer_id=?1 AND store_id='A2'")
       .bind(f.customerId).first()).toEqual({debt:2000});
+
+    const payment: BusinessMutationInput = {
+      mutationId:uuid(),idempotencyKey:uuid(),entityType:"DEBT_PAYMENT",action:"CREATE",
+      entityId:uuid(),expectedVersion:0,storeId:"A1",
+      payload:{customerId:f.customerId,amountMga:500,paymentMethod:"CASH"}
+    };
+    const paid = await applyBusinessDebtPayment({DB:db},f.session,payment,now) as Record<string,unknown>;
+    expect(paid.status).toBe("APPLIED");
+    expect(await db.prepare("SELECT COALESCE(SUM(delta_mga),0) AS debt FROM business_customer_ledger WHERE customer_id=?1 AND store_id='A1'")
+      .bind(f.customerId).first()).toEqual({debt:1500});
+    expect(await db.prepare("SELECT COALESCE(SUM(delta_mga),0) AS debt FROM business_customer_ledger WHERE customer_id=?1 AND store_id='A2'")
+      .bind(f.customerId).first()).toEqual({debt:2000});
   });
 
   it("allows ADMIN debt payment and rejects GERANT/VENDEUR under admin_only policy", async () => {
