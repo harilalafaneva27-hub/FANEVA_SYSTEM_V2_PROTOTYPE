@@ -27,6 +27,9 @@ class FanevaRepository(
     // Flows
     val allProducts: Flow<List<ProductEntity>> = productDao.getAllProducts()
     val allCustomers: Flow<List<CustomerEntity>> = customerDao.getAllCustomers()
+
+    fun getCustomersForStore(storeId: String, includeUnassigned: Boolean): Flow<List<CustomerStoreAccountView>> =
+        customerDao.getCustomersForStore(storeId, includeUnassigned)
     val allSales: Flow<List<SaleEntity>> = saleDao.getAllSales()
     val allStocks: Flow<List<StoreStockEntity>> = stockDao.getAllStocks()
     val allMovements: Flow<List<StockMovementEntity>> = movementDao.getAllMovements()
