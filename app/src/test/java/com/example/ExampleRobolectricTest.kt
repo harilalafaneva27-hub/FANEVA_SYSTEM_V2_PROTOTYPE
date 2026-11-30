@@ -6,6 +6,7 @@ import androidx.test.core.app.ApplicationProvider
 import com.example.data.local.FanevaDatabase
 import com.example.data.local.entity.CustomerEntity
 import com.example.data.local.entity.ProductEntity
+import com.example.data.local.entity.RemoteEntityIdentityEntity
 import com.example.data.local.entity.TransferRequestEntity
 import com.example.data.local.entity.UserPreferenceEntity
 import com.example.data.local.entity.StoreStockEntity
@@ -46,6 +47,32 @@ class ExampleRobolectricTest {
         database.close()
     }
 
+    private suspend fun insertProductWithWorkerIdentity(product: ProductEntity): Long {
+        val localId = database.productDao().insertProduct(product)
+        database.remoteEntityIdentityDao().insertIfAbsent(
+            RemoteEntityIdentityEntity(
+                entityType = RemoteEntityIdentityEntity.PRODUCT,
+                localId = localId,
+                serverId = UUID.randomUUID().toString(),
+                origin = RemoteEntityIdentityEntity.LOCAL_CREATED
+            )
+        )
+        return localId
+    }
+
+    private suspend fun insertCustomerWithWorkerIdentity(customer: CustomerEntity): Long {
+        val localId = database.customerDao().insertCustomer(customer)
+        database.remoteEntityIdentityDao().insertIfAbsent(
+            RemoteEntityIdentityEntity(
+                entityType = RemoteEntityIdentityEntity.CUSTOMER,
+                localId = localId,
+                serverId = UUID.randomUUID().toString(),
+                origin = RemoteEntityIdentityEntity.LOCAL_CREATED
+            )
+        )
+        return localId
+    }
+
     @Test
     fun `verify app name resource matches FANEVA SYSTEM V2`() {
         val appName = context.getString(R.string.app_name)
@@ -55,7 +82,7 @@ class ExampleRobolectricTest {
     @Test
     fun `reliability rule - prevent negative stock on sale attempt`() = runBlocking {
         // Seed 1 product with stock = 5 in A1
-        val productId = database.productDao().insertProduct(
+        val productId = insertProductWithWorkerIdentity(
             ProductEntity(
                 code = "PRD-TEST-01",
                 name = "Fer 10mm",
@@ -192,7 +219,7 @@ class ExampleRobolectricTest {
             )
         )
 
-        val fixedIdempotencyKey = "IDEMP-KEY-TEST-12345"
+        val fixedIdempotencyKey = "10000000-0000-4000-8000-000000000001"
 
         // 1st attempt
         val firstResult = repository.processSale(
@@ -234,7 +261,7 @@ class ExampleRobolectricTest {
 
     @Test
     fun `credit sale increases customer debt atomically`() = runBlocking {
-        val customerId = database.customerDao().insertCustomer(
+        val customerId = insertCustomerWithWorkerIdentity(
             CustomerEntity(
                 name = "Entreprise Test BTP",
                 phone = "+261 34 00 111 22",
@@ -350,7 +377,7 @@ class ExampleRobolectricTest {
             quantity = 3,
             operatorName = "Test",
             reason = "Retry test",
-            idempotencyKey = "TRANSFER-IDEMP-01"
+            idempotencyKey = "10000000-0000-4000-8000-000000000002"
         )
         val retry = repository.transferStock(
             productId = productId,
@@ -360,7 +387,7 @@ class ExampleRobolectricTest {
             quantity = 3,
             operatorName = "Test",
             reason = "Retry test",
-            idempotencyKey = "TRANSFER-IDEMP-01"
+            idempotencyKey = "10000000-0000-4000-8000-000000000002"
         )
 
         assertTrue(first.isSuccess)
@@ -371,12 +398,12 @@ class ExampleRobolectricTest {
         assertEquals(1, database.pendingSyncDao().countAll())
 
         val request = database.transferRequestDao()
-            .getByIdempotencyKey("TRANSFER-IDEMP-01")
+            .getByIdempotencyKey("10000000-0000-4000-8000-000000000002")
         assertEquals("COMPLETED", request?.status)
         assertEquals("Produit canonique", request?.productName)
 
         val payload = database.pendingSyncDao()
-            .getByIdempotencyKey("TRANSFER-IDEMP-01")!!.payloadJson
+            .getByIdempotencyKey("10000000-0000-4000-8000-000000000002")!!.payloadJson
         assertEquals("Produit canonique", JSONObject(payload).getString("productName"))
     }
 
@@ -396,11 +423,11 @@ class ExampleRobolectricTest {
 
         val first = repository.transferStock(
             productId, "Produit conflit", "A2", "A1", 3,
-            "Test", "Demande initiale", "TRANSFER-CONFLICT-01"
+            "Test", "Demande initiale", "10000000-0000-4000-8000-000000000003"
         )
         val conflict = repository.transferStock(
             productId, "Produit conflit", "A2", "A1", 4,
-            "Test", "Demande initiale", "TRANSFER-CONFLICT-01"
+            "Test", "Demande initiale", "10000000-0000-4000-8000-000000000003"
         )
 
         assertTrue(first.isSuccess)
@@ -423,7 +450,7 @@ class ExampleRobolectricTest {
             )
         )
 
-        val key = "TRANSFER-KEYGUARD-01"
+        val key = "10000000-0000-4000-8000-000000000004"
 
         database.userPreferenceDao().savePreferences(
             UserPreferenceEntity(activeTransferIdempotencyKey = key)
@@ -472,7 +499,7 @@ class ExampleRobolectricTest {
         database.storeStockDao().insertOrUpdateStock(StoreStockEntity("A2", productId, 9))
         database.storeStockDao().insertOrUpdateStock(StoreStockEntity("A1", productId, 1))
 
-        val key = "TRANSFER-RECOVERY-01"
+        val key = "10000000-0000-4000-8000-000000000005"
         database.userPreferenceDao().savePreferences(
             UserPreferenceEntity(activeTransferIdempotencyKey = key)
         )
@@ -525,7 +552,7 @@ class ExampleRobolectricTest {
         database.storeStockDao().insertOrUpdateStock(StoreStockEntity("A2", productId, 2))
         database.storeStockDao().insertOrUpdateStock(StoreStockEntity("A1", productId, 1))
 
-        val key = "TRANSFER-RECOVERY-02"
+        val key = "10000000-0000-4000-8000-000000000006"
         database.userPreferenceDao().savePreferences(
             UserPreferenceEntity(activeTransferIdempotencyKey = key)
         )
@@ -562,7 +589,7 @@ class ExampleRobolectricTest {
 
     @Test
     fun `updating user preferences preserves active transfer key`() = runBlocking {
-        val key = "TRANSFER-PREFERENCE-01"
+        val key = "10000000-0000-4000-8000-000000000007"
         database.userPreferenceDao().savePreferences(
             UserPreferenceEntity(
                 activeRole = "ADMIN",
@@ -602,7 +629,7 @@ class ExampleRobolectricTest {
             paymentMethod = PaymentMethod.ESPECES,
             note = "Test dépassement",
             operatorName = "Test",
-            idempotencyKey = "PAYMENT-OVER-100K"
+            idempotencyKey = "10000000-0000-4000-8000-000000000008"
         )
         assertTrue(result.isFailure)
         assertEquals(100000.0, database.customerDao().getCustomerById(customerId)!!.currentDebt, 0.01)
@@ -643,7 +670,7 @@ class ExampleRobolectricTest {
             sellerId = "TEST",
             sellerName = "Opérateur \\ test",
             paidAmount = 20.0,
-            idempotencyKey = "SALE-JSON-1"
+            idempotencyKey = "10000000-0000-4000-8000-000000000009"
         )
         assertTrue(result.isSuccess)
         val payload = database.pendingSyncDao().getPendingOperationsSnapshot().single().payloadJson
