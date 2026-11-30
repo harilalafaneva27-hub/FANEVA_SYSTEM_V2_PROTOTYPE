@@ -6,6 +6,9 @@ import androidx.test.core.app.ApplicationProvider
 import com.example.data.local.FanevaDatabase
 import com.example.data.local.entity.RemoteEntityIdentityEntity
 import com.example.data.repository.FanevaRepository
+import com.example.domain.model.CartItem
+import com.example.domain.model.PaymentMethod
+import com.example.domain.model.SaleType
 import kotlinx.coroutines.runBlocking
 import org.json.JSONObject
 import org.junit.After
@@ -84,4 +87,95 @@ class FanevaRepositoryRemoteIdentityTest {
         assertTrue(UUID.fromString(operation.mutationId).toString() == operation.mutationId)
         assertTrue(UUID.fromString(operation.idempotencyKey).toString() == operation.idempotencyKey)
     }
+
+    @Test
+    fun `sale outbox resolves product UUID and remains blocked without legacy mapping`() = runBlocking {
+        val productId = repository.addNewProduct(
+            code = "PRD-SALE-UUID",
+            name = "Produit vente",
+            category = "Test",
+            purchasePrice = 1000.0,
+            sellingPrice = 1500.0,
+            minAlert = 1,
+            unit = "Pcs",
+            initialStoreStocks = mapOf("A1" to 10)
+        )
+        val mapping = database.remoteEntityIdentityDao().getByLocalId(
+            RemoteEntityIdentityEntity.PRODUCT, productId
+        )!!
+        val result = repository.processSale(
+            storeId = "A1",
+            cartItems = listOf(CartItem(productId, "PRD-SALE-UUID", "Produit vente", "Pcs", 1500.0, 1000.0, 2, 10)),
+            saleType = SaleType.CASH,
+            paymentMethod = PaymentMethod.ESPECES,
+            customerId = null,
+            customerName = null,
+            sellerId = "seller-1",
+            sellerName = "Seller",
+            paidAmount = 3000.0
+        )
+        assertTrue(result.isSuccess)
+        val operation = database.pendingSyncDao().getPendingOperationsSnapshot()
+            .first { it.entityType == "SALE" }
+        val item = JSONObject(operation.payloadJson).getJSONArray("items").getJSONObject(0)
+        assertEquals(mapping.serverId, item.getString("productId"))
+    }
+
+    @Test
+    fun `transfer outbox resolves stable product Worker UUID`() = runBlocking {
+        val productId = repository.addNewProduct(
+            code = "PRD-TRANSFER-UUID",
+            name = "Produit transfert",
+            category = "Test",
+            purchasePrice = 1000.0,
+            sellingPrice = 1500.0,
+            minAlert = 1,
+            unit = "Pcs",
+            initialStoreStocks = mapOf("A1" to 10, "A2" to 0)
+        )
+        val mapping = database.remoteEntityIdentityDao().getByLocalId(
+            RemoteEntityIdentityEntity.PRODUCT, productId
+        )!!
+        val result = repository.transferStock(
+            productId = productId,
+            productName = "Produit transfert",
+            fromStoreId = "A1",
+            toStoreId = "A2",
+            quantity = 2,
+            operatorName = "Admin",
+            reason = "Test UUID"
+        )
+        assertTrue(result.isSuccess)
+        val operation = database.pendingSyncDao().getPendingOperationsSnapshot()
+            .first { it.entityType == "TRANSFER" }
+        assertEquals(mapping.serverId, JSONObject(operation.payloadJson).getString("productId"))
+    }
+
+    @Test
+    fun `debt payment outbox resolves stable customer Worker UUID`() = runBlocking {
+        val customerId = repository.addNewCustomer(
+            name = "Client dette",
+            phone = "+261340000002",
+            address = "Antananarivo",
+            creditLimit = 500000.0
+        )
+        val mapping = database.remoteEntityIdentityDao().getByLocalId(
+            RemoteEntityIdentityEntity.CUSTOMER, customerId
+        )!!
+        database.customerDao().updateDebt(customerId, 10000.0)
+        val result = repository.recordDebtPayment(
+            customerId = customerId,
+            amount = 2500.0,
+            paymentMethod = PaymentMethod.ESPECES,
+            note = "Test UUID",
+            operatorName = "Admin"
+        )
+        assertTrue(result.isSuccess)
+        val operation = database.pendingSyncDao().getPendingOperationsSnapshot()
+            .first { it.entityType == "DEBT_PAYMENT" }
+        val payload = JSONObject(operation.payloadJson)
+        assertEquals(mapping.serverId, payload.getString("customerId"))
+        assertEquals(2500L, payload.getLong("amountMga"))
+    }
+
 }
