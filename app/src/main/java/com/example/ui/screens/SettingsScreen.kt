@@ -126,7 +126,7 @@ fun SettingsScreen(
                             fontSize = 15.sp,
                             color = MaterialTheme.colorScheme.primary
                         )
-                        StoreId.entries.forEach { store ->
+                        StoreId.entries.filter { it.code in viewModel.allowedStoreIds }.forEach { store ->
                             val isSelected = activeStoreId == store.code
                             Row(
                                 modifier = Modifier
