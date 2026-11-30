@@ -118,3 +118,10 @@ Security and integration checks:
 6. The P-256 signer uses a non-exportable Android Keystore key and SPKI fingerprint convention matching the Worker enrollment handler. Hardware-backed key storage is device-dependent; the code must not claim hardware backing on devices where Android Keystore does not provide it.
 
 Next implementation slice: add strict Moshi DTOs and response validation tests from these exact shapes, then wire the repository and ViewModel using a mockable transport. Keep owner bootstrap callable only from an explicit first-owner flow and test it with a fake HTTP server; no live request, Worker deployment, or D1 mutation is authorized by this plan.
+
+
+### Android auth DTO validation slice — commit c3e9676
+
+Added generated Moshi DTOs and a strict `WorkerAuthResponseParser` for the exact Worker login and session-validation response contracts. Validation rejects unknown roles, malformed principal IDs/usernames, empty/duplicate/unknown store grants, non-Bearer tokens, malformed opaque tokens, expired sessions, and unauthenticated session responses. The default store is selected only from the validated server grants. Tests use fixed clocks and synthetic JSON only.
+
+This slice is intentionally **not yet wired** into `AuthRepository` or the ViewModel. It does not perform HTTP requests, enroll devices, bootstrap an owner, or change any database. The next slice must inject the parser into a Worker-backed repository, persist the access token through `WorkerSessionStore`, validate stored sessions on startup, and expose explicit login/logout UI actions. Session validation must keep the locally stored expiry because the Worker validation endpoint returns no expiry.
