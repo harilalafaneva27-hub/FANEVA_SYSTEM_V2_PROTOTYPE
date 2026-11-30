@@ -9,6 +9,7 @@ import androidx.test.core.app.ApplicationProvider
 import com.example.data.local.FanevaDatabase
 import com.example.data.local.MIGRATION_3_4
 import com.example.data.local.MIGRATION_4_5
+import com.example.data.local.MIGRATION_5_6
 import com.example.data.repository.RemoteIdentityMappingStore
 import com.example.data.local.entity.RemoteEntityIdentityEntity
 import org.json.JSONArray
@@ -78,6 +79,15 @@ class RemoteIdentityMappingMigrationTest {
                 )
                 db.execSQL(
                     """
+                    INSERT INTO debt_payments
+                    (id, customerId, customerName, amountPaid, paymentMethod, note,
+                     receiptNumber, idempotencyKey, createdAt)
+                    VALUES ('legacy-payment-v4', 9, 'Legacy customer', 10000,
+                            'CASH', 'legacy', 'REC-LEGACY', 'legacy-payment-v4', 2500)
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    """
                     INSERT INTO pending_sync_operations
                     (mutationId, entityType, action, payloadJson, idempotencyKey,
                      status, retryCount, lastError, createdAt, syncedAt)
@@ -123,12 +133,13 @@ class RemoteIdentityMappingMigrationTest {
             FanevaDatabase.MIGRATION_1_2,
             FanevaDatabase.MIGRATION_2_3,
             MIGRATION_3_4,
-            MIGRATION_4_5
+            MIGRATION_4_5,
+            MIGRATION_5_6
         ).build()
 
         try {
             val db = roomDb.openHelper.writableDatabase
-            assertEquals(5, db.version)
+            assertEquals(6, db.version)
 
             db.query("SELECT id, code FROM products WHERE id = 7").use {
                 assertTrue(it.moveToFirst())
@@ -139,6 +150,14 @@ class RemoteIdentityMappingMigrationTest {
                 assertTrue(it.moveToFirst())
                 assertEquals(9L, it.getLong(0))
                 assertEquals("Legacy customer", it.getString(1))
+            }
+            db.query("SELECT storeId FROM debt_payments WHERE id = 'legacy-payment-v4'").use {
+                assertTrue(it.moveToFirst())
+                assertTrue("Legacy debt payment must remain unassigned", it.isNull(0))
+            }
+            db.query("SELECT COUNT(*) FROM customer_store_accounts").use {
+                assertTrue(it.moveToFirst())
+                assertEquals("No store accounts are backfilled automatically", 0, it.getInt(0))
             }
             db.query(
                 "SELECT mutationId, status FROM pending_sync_operations WHERE mutationId = 'legacy-mutation'"
