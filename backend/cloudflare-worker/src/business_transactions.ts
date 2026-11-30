@@ -167,7 +167,8 @@ export async function applyBusinessSale(
     statements.push(env.DB.prepare(`INSERT INTO business_customer_ledger
       (ledger_entry_id,customer_id,sale_id,payment_id,entry_type,delta_mga,actor_principal_id,created_at,store_id)
       SELECT ?1,?2,?3,NULL,'CREDIT_SALE',-1,?4,?5,?6
-      WHERE (SELECT COALESCE(SUM(delta_mga),0) FROM business_customer_ledger WHERE customer_id=?2 AND store_id=?6) + ?7 >
+      WHERE NOT EXISTS (SELECT 1 FROM business_customer_store_accounts WHERE customer_id=?2 AND store_id=?6 AND status='ACTIVE')
+         OR (SELECT COALESCE(SUM(delta_mga),0) FROM business_customer_ledger WHERE customer_id=?2 AND store_id=?6) + ?7 >
             (SELECT credit_limit_mga FROM business_customer_store_accounts WHERE customer_id=?2 AND store_id=?6 AND status='ACTIVE')`)
       .bind(opaqueId("credit_guard_"), payload.customerId, saleId, session.principalId, now, mutation.storeId, remaining));
     statements.push(env.DB.prepare(`INSERT INTO business_customer_ledger(ledger_entry_id,customer_id,sale_id,entry_type,delta_mga,actor_principal_id,created_at,store_id)
