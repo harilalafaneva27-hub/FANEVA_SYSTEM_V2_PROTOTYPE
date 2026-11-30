@@ -163,22 +163,19 @@ class FanevaRepository(
                         errorMessage = "Une vente à crédit exige obligatoirement la sélection d'un client"
                     )
                 }
-                val customer = customerDao.getCustomerById(customerId)
+                val customerAccount = customerDao.getCustomerStoreAccount(customerId, storeId)
                     ?: return@withTransaction SaleValidationResult(
                         isSuccess = false,
-                        errorMessage = "Client introuvable dans la base"
+                        errorMessage = "Ce client n'a pas de compte actif dans le magasin $storeId."
                     )
 
-                if (customer.currentDebt + remaining > customer.creditLimit) {
-                    val excess = (customer.currentDebt + remaining) - customer.creditLimit
+                if (customerAccount.currentDebt + remaining > customerAccount.creditLimit) {
+                    val excess = (customerAccount.currentDebt + remaining) - customerAccount.creditLimit
                     return@withTransaction SaleValidationResult(
                         isSuccess = false,
-                        errorMessage = "Plafond de crédit dépassé de ${String.format("%,.0f", excess)} Ar pour ${customer.name}. Plafond max: ${String.format("%,.0f", customer.creditLimit)} Ar"
+                        errorMessage = "Plafond de crédit dépassé de ${String.format("%,.0f", excess)} Ar pour ${customerAccount.name}. Plafond max: ${String.format("%,.0f", customerAccount.creditLimit)} Ar"
                     )
                 }
-
-                // Mise à jour cohérente de la dette client
-                customerDao.updateDebt(customerId, customer.currentDebt + remaining)
             }
 
             val saleId = UUID.randomUUID().toString()
