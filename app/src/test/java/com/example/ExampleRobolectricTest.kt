@@ -135,7 +135,7 @@ class ExampleRobolectricTest {
 
     @Test
     fun `sale execution decrements stock accurately and generates outbox mutation`() = runBlocking {
-        val productId = database.productDao().insertProduct(
+        val productId = insertProductWithWorkerIdentity(
             ProductEntity(
                 code = "PRD-TEST-02",
                 name = "Ciment CPJ",
@@ -191,7 +191,7 @@ class ExampleRobolectricTest {
 
     @Test
     fun `idempotency check prevents duplicate sales on retry`() = runBlocking {
-        val productId = database.productDao().insertProduct(
+        val productId = insertProductWithWorkerIdentity(
             ProductEntity(
                 code = "PRD-TEST-03",
                 name = "Tuyau PVC",
@@ -271,7 +271,7 @@ class ExampleRobolectricTest {
             )
         )
 
-        val productId = database.productDao().insertProduct(
+        val productId = insertProductWithWorkerIdentity(
             ProductEntity(
                 code = "PRD-TEST-04",
                 name = "Peinture Blanche 5L",
@@ -322,7 +322,7 @@ class ExampleRobolectricTest {
 
     @Test
     fun `inter-store transfer updates source and destination stocks atomically`() = runBlocking {
-        val productId = database.productDao().insertProduct(
+        val productId = insertProductWithWorkerIdentity(
             ProductEntity(
                 code = "PRD-TEST-05",
                 name = "Vis Bois 4x50",
@@ -357,7 +357,7 @@ class ExampleRobolectricTest {
 
     @Test
     fun `transfer retry with same key does not duplicate stock movement or outbox`() = runBlocking {
-        val productId = database.productDao().insertProduct(
+        val productId = insertProductWithWorkerIdentity(
             ProductEntity(
                 code = "PRD-IDEMP-01",
                 name = "Produit canonique",
@@ -409,7 +409,7 @@ class ExampleRobolectricTest {
 
     @Test
     fun `transfer idempotency key reused with different payload is rejected without mutation`() = runBlocking {
-        val productId = database.productDao().insertProduct(
+        val productId = insertProductWithWorkerIdentity(
             ProductEntity(
                 code = "PRD-IDEMP-02",
                 name = "Produit conflit",
@@ -440,7 +440,7 @@ class ExampleRobolectricTest {
 
     @Test
     fun `clearing active transfer key preserves it while request is prepared`() = runBlocking {
-        val productId = database.productDao().insertProduct(
+        val productId = insertProductWithWorkerIdentity(
             ProductEntity(
                 code = "PRD-KEYGUARD-01",
                 name = "Produit keyguard",
@@ -487,7 +487,7 @@ class ExampleRobolectricTest {
 
     @Test
     fun `prepared transfer recovery completes once and clears active key`() = runBlocking {
-        val productId = database.productDao().insertProduct(
+        val productId = insertProductWithWorkerIdentity(
             ProductEntity(
                 code = "PRD-RECOVERY-01",
                 name = "Produit recovery",
@@ -540,7 +540,7 @@ class ExampleRobolectricTest {
 
     @Test
     fun `prepared transfer recovery rejects insufficient stock without mutation`() = runBlocking {
-        val productId = database.productDao().insertProduct(
+        val productId = insertProductWithWorkerIdentity(
             ProductEntity(
                 code = "PRD-RECOVERY-02",
                 name = "Produit stock limité",
@@ -614,7 +614,7 @@ class ExampleRobolectricTest {
 
     @Test
     fun `payment above remaining debt is rejected without debt journal or outbox mutation`() = runBlocking {
-        val customerId = database.customerDao().insertCustomer(
+        val customerId = insertCustomerWithWorkerIdentity(
             CustomerEntity(
                 name = "Client Dette",
                 phone = "0340000000",
@@ -639,7 +639,7 @@ class ExampleRobolectricTest {
 
     @Test
     fun `sale outbox payload is valid JSON and preserves special characters`() = runBlocking {
-        val productId = database.productDao().insertProduct(
+        val productId = insertProductWithWorkerIdentity(
             ProductEntity(
                 code = "PRD-JSON",
                 name = "Produit \"spécial\"",
@@ -681,7 +681,7 @@ class ExampleRobolectricTest {
 
     @Test
     fun `demo reset refuses to overwrite existing user data`() = runBlocking {
-        database.productDao().insertProduct(
+        insertProductWithWorkerIdentity(
             ProductEntity(
                 code = "USER-PRODUCT",
                 name = "Produit utilisateur",
