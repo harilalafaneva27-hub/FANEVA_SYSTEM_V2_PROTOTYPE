@@ -23,7 +23,8 @@ class WorkerBackedAuthRepositoryTest {
         }
         override suspend fun bootstrap(jsonBody: String): WorkerAuthTransport.HttpResult {
             bootstrapCalls++
-            assertTrue(jsonBody.contains("\\"bootstrapCode\\":\\"B".take(0)).not())
+            assertTrue(jsonBody.contains("\\\"bootstrapCode\\\":\\\"${"B".repeat(43)}\\\""))
+            assertTrue(jsonBody.contains("\\\"password\\\":\\\"secret-password\\\""))
             assertTrue(jsonBody.contains("\\"username\\":\\"admin.user\\""))
             assertTrue(jsonBody.contains("\\"displayName\\":\\"Admin User\\""))
             return bootstrapResult
