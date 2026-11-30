@@ -421,6 +421,17 @@ abstract class FanevaDatabase : RoomDatabase() {
                 )
             )
             customerDao.insertAll(sampleCustomers)
+            // Demo accounts are explicitly assigned to A1 only for a brand-new demo database.
+            // Existing migrated customers are never auto-attributed by MIGRATION_5_6.
+            sampleCustomers.forEach { customer ->
+                customerDao.upsertCustomerStoreAccount(
+                    CustomerStoreAccountEntity(
+                        customerId = customer.id,
+                        storeId = "A1",
+                        creditLimitMga = customer.creditLimit.toLong()
+                    )
+                )
+            }
 
             // 5. Initial Sample Completed Sale
             val saleDao = db.saleDao()
