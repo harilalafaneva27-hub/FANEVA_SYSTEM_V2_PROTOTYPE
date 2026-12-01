@@ -5,6 +5,8 @@ import com.example.data.local.FanevaDatabase
 import com.example.data.local.entity.PendingSyncOperationEntity
 import com.example.data.local.entity.SyncCursorEntity
 import com.example.data.security.WorkerSyncTransport
+import com.example.data.security.WorkerV1PushGateway
+import com.example.data.security.WorkerV1ReadGateway
 import com.example.data.security.WorkerV1ReadTransport
 import com.example.domain.model.UserRole
 import com.example.domain.model.UserSession
@@ -19,8 +21,8 @@ internal class WorkerV1SyncCoordinator(
     context: Context,
     private val database: FanevaDatabase,
     private val configuredBaseUrl: String,
-    private val pushTransport: WorkerSyncTransport = WorkerSyncTransport(context.applicationContext),
-    private val readTransport: WorkerV1ReadTransport = WorkerV1ReadTransport(context.applicationContext),
+    private val pushTransport: WorkerV1PushGateway = WorkerSyncTransport(context.applicationContext),
+    private val readTransport: WorkerV1ReadGateway = WorkerV1ReadTransport(context.applicationContext),
     private val applier: WorkerV1RoomApplier = WorkerV1RoomApplier(database),
 ) : WorkerV1SyncEngine {
     private val pendingDao = database.pendingSyncDao()
