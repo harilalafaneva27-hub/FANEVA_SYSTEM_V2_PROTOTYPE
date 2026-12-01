@@ -1,81 +1,65 @@
 # Android–Worker DTO and UUID Contract Audit
 
-Branch: `fix/android-worker-contract-auth-alignment`
+**Status: IMPLEMENTED IN THE PR; offline CI validated; live staging round-trip not performed.**
 
-Status: **BLOCKED — contract mapping is not safe to wire into HTTP yet.**
+Branch: `fix/android-worker-contract-auth-alignment`  
+Validated commit: `4453a7260b8c07ceca89a42e49d4cb862ed22f05`  
+PR: [#138](https://github.com/harilalafaneva27-hub/FANEVA_SYSTEM_V2_PROTOTYPE/pull/138) — OPEN / DRAFT
 
-This audit is read-only with respect to staging services. It does not change Room data, deploy the Worker, or write to D1.
+## 1. Worker v1 Push contract
 
-## 1. Worker v1 push envelope
+Android now serializes the Worker envelope:
+- `protocolVersion: 1`
+- `mutations[]` with UUID mutation/idempotency/entity identifiers, entity type, action, expected version, store scope and structured object payload.
+- Worker response rows are correlated by `idempotencyKey`, with APPLIED, REJECTED or CONFLICT outcomes.
 
-The Worker accepts:
+`WorkerV1BusinessMutationAdapter` supports SALE, TRANSFER, DEBT_PAYMENT, PRODUCT, CUSTOMER, CUSTOMER_ACCOUNT and STOCK. It whitelists Worker-approved fields, rejects invalid UUIDs/stores/actions and rejects fractional, non-finite or unsafe MGA values. SALE line prices and totals are not trusted from the client; the Worker resolves prices from its authoritative business data.
 
-```json
-{
-  "protocolVersion": 1,
-  "mutations": [
-    {
-      "mutationId": "UUID",
-      "idempotencyKey": "UUID",
-      "entityType": "SALE | TRANSFER | DEBT_PAYMENT | PRODUCT | CUSTOMER | STOCK",
-      "action": "CREATE | UPSERT | SET",
-      "entityId": "UUID",
-      "expectedVersion": 0,
-      "storeId": "A1",
-      "payload": {}
-    }
-  ]
-}
-```
+## 2. Durable UUID mapping
 
-The response is `{ "protocolVersion": 1, "results": [...] }`. Each result is correlated by `idempotencyKey`, with status `APPLIED`, `REJECTED`, or `CONFLICT`. This is not the existing Android ACK-ID response model.
+Room has a durable `remote_entity_identities` mapping between local numeric IDs and server UUIDs:
+- Bootstrap/Pull imports the exact server UUID.
+- Locally created PRODUCT/CUSTOMER rows receive a stable UUID before their outbox mutation is committed.
+- Related SALE/TRANSFER/DEBT_PAYMENT references are resolved through that mapping.
+- Missing or orphaned mappings fail closed. No identity is inferred from a product code, customer name or mutable business field.
+- Server-owned versions are stored separately and keyed by entity plus store where required.
 
-For business mutations:
-- `SALE`: `action=CREATE`, `expectedVersion=0`, UUID sale `entityId`, UUID `idempotencyKey`, `storeId`; payload contains `saleNumber`, `saleType`, UUID-or-null `customerId`, integer `paidMga`, `paymentMethod`, and `items[{productId: UUID, quantity}]`.
-- `TRANSFER`: UUID transfer `entityId`, UUID `idempotencyKey`, `storeId=fromStoreId`; payload contains UUID `productId`, `fromStoreId`, `toStoreId`, `quantity`, optional `reason`.
-- `DEBT_PAYMENT`: UUID payment `entityId`, UUID `idempotencyKey`, `storeId`; payload contains UUID `customerId`, positive integer `amountMga`, `paymentMethod`, optional `note`.
+## 3. Signed Push, Pull and Bootstrap
 
-Worker generic PRODUCT/CUSTOMER mutations also require UUID `entityId` and UUID `idempotencyKey`; PRODUCT/CUSTOMER payloads have strict server-defined field names and integer MGA values. STOCK requires a UUID product `entityId`, store scope, and `payload.productId` equal to that UUID.
+- Push and read transports require an unexpired encrypted Worker session.
+- Every request signs the exact UTF-8 body bytes with the device P-256 key and sends the device proof headers plus Bearer token.
+- HTTPS origin validation rejects embedded paths, query strings and fragments.
+- Pull/Bootstrap validate protocol version, envelope shape, store grants, cursor and high-watermark.
+- Bootstrap and each Pull page are applied transactionally in Room. UUID mapping, entity mutations, server versions and cursor are committed together.
+- Bootstrap keeps the prior event cursor open; Pull replays transaction history that is not part of the master-data snapshot.
+- Push response cursors are not used to skip Pull events.
+- Unknown/missing/duplicate push results, unsupported Pull event types, out-of-scope stores and cursor/version regressions fail closed.
 
-## 2. Current Android outbox mismatches
+## 4. Role and store privacy
 
-Inspected:
-- `app/src/main/java/com/example/data/repository/SyncRepository.kt`
-- `app/src/main/java/com/example/data/repository/FanevaRepository.kt`
-- `app/src/main/java/com/example/data/local/entity/Entities.kt`
+- The Worker filters customer/debt and transfer events from VENDEUR Pull responses and limits SALE events to the authenticated seller principal.
+- Vendor product payloads omit purchase price; Android UI-facing projections also redact cached purchase prices and restrict sales to the signed-in seller.
+- Customer accounts and debt are store-scoped by `(customerId, storeId)`.
+- Android blocks local VENDEUR transfer execution and restricts debt-payment calls to ADMIN sessions with the relevant store grant. Worker authorization remains the final authority.
 
-Current Android DTO is protocol v2 with `operations[]`, `payloadJson` string and an ACK-ID response. The Worker is protocol v1 with `mutations[]`, object `payload`, and per-result status/idempotency keys.
+## 5. Offline verification
 
-Current outbox producers:
-- SALE already creates UUID sale IDs, UUID mutation IDs and (by default) UUID idempotency keys. However the payload uses `customerId: Long?`, item `productId: Long`, and includes client totals/fields the Worker deliberately does not accept. It also omits the Worker-required envelope `entityId` and `storeId`.
-- TRANSFER creates UUID mutation IDs and UUID idempotency keys, but its payload uses a local numeric `productId` and includes local-only fields (`transferId`, `movementNumber`, `productName`, `operator`, timestamp). It omits the Worker envelope `entityId` and `storeId`.
-- DEBT_PAYMENT uses a UUID payment ID/idempotency key and UUID mutation ID, but its payload has numeric `customerId`, `amountPaid`, `newDebt`, `operator`, and receipt fields rather than the Worker contract's `customerId` UUID, `amountMga`, and `note`; envelope `entityId` and `storeId` are absent.
-- CUSTOMER and PRODUCT use Room auto-increment `Long` IDs and idempotency keys `CUST-$id` / `PRD-$id`, which are not UUIDs. Their payloads also use local field names and numeric IDs.
-- Room `ProductEntity` and `CustomerEntity` have no durable server UUID field or identity mapping table. Their primary keys are local auto-increment integers.
+On commit `4453a7260b8c07ceca89a42e49d4cb862ed22f05`:
+- [Android Build #710](https://github.com/harilalafaneva27-hub/FANEVA_SYSTEM_V2_PROTOTYPE/actions/runs/46585089814) — SUCCESS.
+- [Worker Security Tests](https://github.com/harilalafaneva27-hub/FANEVA_SYSTEM_V2_PROTOTYPE/actions/runs/46585089859) — SUCCESS.
+- [D1 Read-Only Audit Offline Validation](https://github.com/harilalafaneva27-hub/FANEVA_SYSTEM_V2_PROTOTYPE/actions/runs/46585089698) — SUCCESS.
 
-## 3. UUID decision — required before adapter can send mutations
+Tests cover DTO validation, idempotency/result correlation, store scope, seller redaction, UUID/version mapping, Bootstrap/Pull transaction behavior, replay and cursor handling, and coordinator Push→Pull flow.
 
-Do **not** manufacture a new random UUID at send time for a product/customer or related reference. It would not be stable across retries or devices and could create duplicate server entities.
+## 6. Remaining limitations and explicit exclusions
 
-The implementation needs a durable local-to-server identity mapping for products and customers, populated from the server bootstrap/pull path and retained across app restarts. New local entities need one stable UUID assigned once and persisted before their outbox mutation is committed. Existing numeric local IDs must be resolved through that mapping; if no mapping exists, the adapter must fail closed and leave the outbox item retryable/unsent.
+- These results establish offline contract and build correctness; they do not prove connectivity to the deployed staging Worker.
+- The Worker origin must be explicitly configured and verified for the target APK.
+- The disposable-D1 provisioning job was skipped. No live D1 was created, migrated or modified.
+- No Worker deployment, owner bootstrap, live Push/Pull request or staging round-trip was performed.
+- Legacy V1 APK and data remain outside this PR.
+- PR #138 remains OPEN / DRAFT and is not merged.
 
-For each business mutation, persist its UUID `mutationId`, UUID `idempotencyKey`, UUID `entityId`, and referenced product/customer server UUIDs in the durable outbox record (or an equally durable identity mapping). Reuse the exact same values on every retry. Never derive the server identity from a mutable display name, price, or timestamp.
+### Historical baseline
 
-The server bootstrap/pull adapter must preserve Worker UUIDs when materializing products/customers locally. This requires a reviewed Room schema/migration and DAO transaction design; a transient in-memory map is insufficient.
-
-## 4. Required implementation sequence
-
-1. Define and test strict Worker v1 DTOs and a pure adapter that rejects missing/invalid UUID mappings and unsupported payload fields.
-2. Design the durable UUID mapping and Room migration, including import/bootstrap behavior for existing local rows.
-3. Update all outbox producers atomically so the outbox contains the exact Worker envelope identity and canonical payload; preserve UUIDs on retry.
-4. Add Worker contract fixtures/tests for SALE, TRANSFER, DEBT_PAYMENT, PRODUCT, CUSTOMER, and STOCK, including invalid IDs and idempotent replay.
-5. Integrate the signed HTTP client only after the adapter can produce a complete valid v1 request.
-6. Validate result correlation by `idempotencyKey`; do not mark an operation synced unless its matching result is `APPLIED`. Treat `REJECTED` and `CONFLICT` as terminal/business outcomes requiring explicit handling, and keep transport/unknown outcomes retryable. Cursor advancement must follow the Worker pull contract, not a push-only ACK shortcut.
-
-## 5. Explicit exclusions
-
-- No V1/legacy application or data changes.
-- No Cloudflare Worker deployment.
-- No staging D1 writes, bootstrap, migrations, or roundtrip.
-- No Android sync request is sent while identity mappings or auth/session credentials are incomplete.
-- Keep PR #138 Draft until implementation and CI validate the full contract.
+The original sections below the current audit in earlier revisions documented the initial protocol-v2 mismatch and absent UUID/Pull integration. Those were pre-implementation findings and are superseded by the implementation status above.
