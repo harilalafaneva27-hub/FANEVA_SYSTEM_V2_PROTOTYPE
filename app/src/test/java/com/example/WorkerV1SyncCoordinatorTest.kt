@@ -160,6 +160,7 @@ class WorkerV1SyncCoordinatorTest {
         val success = result as? SyncPushResult.Success
             ?: throw AssertionError("Expected successful Worker v1 sync, got $result")
         assertEquals(5L, versionsSent[idempotencyKey])
+        assertEquals(6L, db.remoteEntityServerVersionDao().get("PRODUCT", productServerId, "")!!.serverVersion)
         assertEquals(1, success.countSynced)
         assertEquals(7L, success.updatedCursor)
         assertEquals(5L, pullAfterCursor)
