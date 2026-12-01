@@ -73,6 +73,14 @@ class WorkerV1RoomApplierTest {
         assertEquals(0.0, product.purchasePrice, 0.0)
     }
 
+    @Test fun vendor_bootstrap_clears_purchase_price_cached_by_prior_admin_session() = runBlocking {
+        bootstrap(vendor = false)
+        assertEquals(700.0, db.productDao().getProductByCode("SYNC-001")!!.purchasePrice, 0.0)
+
+        bootstrap(vendor = true)
+        assertEquals(0.0, db.productDao().getProductByCode("SYNC-001")!!.purchasePrice, 0.0)
+    }
+
     @Test fun out_of_scope_store_event_rolls_back_and_keeps_cursor() = runBlocking {
         bootstrap()
         val event = JSONObject()
