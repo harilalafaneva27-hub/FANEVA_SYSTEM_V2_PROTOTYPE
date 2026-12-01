@@ -500,7 +500,9 @@ internal class WorkerV1RoomApplier(private val database: FanevaDatabase) {
     private suspend fun versionIsNewer(type: String, id: String, store: String, incoming: Long): Boolean {
         require(incoming > 0L) { "REMOTE_SERVER_VERSION_INVALID" }
         val current = database.remoteEntityServerVersionDao().get(type, id, store)?.serverVersion ?: 0L
-        require(incoming >= current) { "REMOTE_SERVER_VERSION_REGRESSION" }
+        // Bootstrap may install a newer master-data snapshot while the event cursor
+        // intentionally remains at zero to replay historical events. Older events
+        // are valid replays: skip their projection but still commit the page cursor.
         return incoming > current
     }
 
