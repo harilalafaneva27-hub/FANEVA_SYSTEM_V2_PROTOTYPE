@@ -13,14 +13,20 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [36])
 class WorkerV1BusinessMutationAdapterTest {
-    private fun operation(type: String, payload: String, key: String = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa") =
-        PendingSyncOperationEntity(
-            mutationId = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
-            entityType = type,
-            action = "CREATE",
-            payloadJson = payload,
-            idempotencyKey = key
-        )
+    private fun operation(
+        type: String,
+        payload: String,
+        key: String = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+        action: String = "CREATE",
+        createdAt: Long = 100L,
+    ) = PendingSyncOperationEntity(
+        mutationId = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+        entityType = type,
+        action = action,
+        payloadJson = payload,
+        idempotencyKey = key,
+        createdAt = createdAt,
+    )
 
     @Test fun saleUsesWorkerFieldNamesAndDropsClientPricing() {
         val mutation = WorkerV1BusinessMutationAdapter.toMutation(operation(
@@ -60,15 +66,82 @@ class WorkerV1BusinessMutationAdapterTest {
         assertEquals(12000L, mutation.getJSONObject("payload").getLong("amountMga"))
     }
 
+    @Test fun productMapsLocalFieldsToWorkerMgaContract() {
+        val mutation = WorkerV1BusinessMutationAdapter.toMutation(operation(
+            "PRODUCT",
+            """{"productId":"cccccccc-cccc-4ccc-8ccc-cccccccccccc","code":"P-01","name":"Ciment","category":"BTP","purchasePriceMga":12000,"sellingPriceMga":15000,"isActive":true}""",
+            action = "UPSERT"
+        ))
+        assertEquals("UPSERT", mutation.getString("action"))
+        assertEquals("cccccccc-cccc-4ccc-8ccc-cccccccccccc", mutation.getString("entityId"))
+        val payload = mutation.getJSONObject("payload")
+        assertEquals("P-01", payload.getString("productCode"))
+        assertEquals(12000L, payload.getLong("purchasePriceMga"))
+        assertEquals(15000L, payload.getLong("sellingPriceMga"))
+    }
+
+    @Test fun customerAndStoreAccountUseSeparateScopedMutations() {
+        val customerId = "cccccccc-cccc-4ccc-8ccc-cccccccccccc"
+        val customer = WorkerV1BusinessMutationAdapter.toMutation(operation(
+            "CUSTOMER",
+            """{"entityId":"$customerId","displayName":"Client Test","phone":"0340000000","address":"Tana"}""",
+            action = "UPSERT"
+        ))
+        assertEquals(customerId, customer.getString("entityId"))
+        assertEquals("Client Test", customer.getJSONObject("payload").getString("displayName"))
+
+        val account = WorkerV1BusinessMutationAdapter.toMutation(operation(
+            "CUSTOMER_ACCOUNT",
+            """{"entityId":"$customerId","storeId":"A2","creditLimitMga":250000,"status":"ACTIVE"}""",
+            key = "dddddddd-dddd-4ddd-8ddd-dddddddddddd",
+            action = "UPSERT"
+        ))
+        assertEquals(customerId, account.getString("entityId"))
+        assertEquals("A2", account.getString("storeId"))
+        assertEquals(250000L, account.getJSONObject("payload").getLong("creditLimitMga"))
+        assertFalse(account.getJSONObject("payload").has("storeId"))
+    }
+
+    @Test fun stockSetUsesProductIdAndStoreScope() {
+        val productId = "cccccccc-cccc-4ccc-8ccc-cccccccccccc"
+        val mutation = WorkerV1BusinessMutationAdapter.toMutation(operation(
+            "STOCK",
+            """{"productId":"$productId","storeId":"A4","quantity":17}""",
+            action = "SET"
+        ))
+        assertEquals(productId, mutation.getString("entityId"))
+        assertEquals("A4", mutation.getString("storeId"))
+        assertEquals(productId, mutation.getJSONObject("payload").getString("productId"))
+        assertEquals(17, mutation.getJSONObject("payload").getInt("quantity"))
+    }
+
+    @Test fun pushOrdersCatalogAndStoreDependenciesBeforeBusinessTransactions() {
+        val product = operation("PRODUCT",
+            """{"productId":"cccccccc-cccc-4ccc-8ccc-cccccccccccc","code":"P","name":"P","category":"","purchasePriceMga":1,"sellingPriceMga":2}""",
+            action = "UPSERT")
+        val stock = operation("STOCK",
+            """{"productId":"cccccccc-cccc-4ccc-8ccc-cccccccccccc","storeId":"A1","quantity":2}""",
+            key = "dddddddd-dddd-4ddd-8ddd-dddddddddddd", action = "SET")
+        val sale = operation("SALE",
+            """{"saleId":"eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee","saleNumber":"VNT-1","storeId":"A1","saleType":"CASH","paidAmount":2,"paymentMethod":"CASH","customerId":null,"items":[{"productId":"cccccccc-cccc-4ccc-8ccc-cccccccccccc","qty":1}]}""",
+            key = "ffffffff-ffff-4fff-8fff-ffffffffffff")
+        val body = WorkerV1BusinessMutationAdapter.pushRequest(listOf(sale, stock, product))
+        val mutations = body.getJSONArray("mutations")
+        assertEquals("PRODUCT", mutations.getJSONObject(0).getString("entityType"))
+        assertEquals("STOCK", mutations.getJSONObject(1).getString("entityType"))
+        assertEquals("SALE", mutations.getJSONObject(2).getString("entityType"))
+    }
+
     @Test fun responseOnlyAcknowledgesExplicitAppliedAndCorrelatesByIdempotencyKey() {
         val first = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
         val second = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
         val parsed = WorkerV1PushResponseParser.parse(
-            """{"protocolVersion":1,"results":[{"idempotencyKey":"$first","status":"APPLIED"},{"idempotencyKey":"$second","status":"CONFLICT","error":"VERSION_CONFLICT"}]}""",
+            """{"protocolVersion":1,"results":[{"idempotencyKey":"$first","status":"APPLIED","serverCursor":18},{"idempotencyKey":"$second","status":"CONFLICT","error":"VERSION_CONFLICT","serverCursor":19}]}""",
             setOf(first, second)
         )
         assertEquals(setOf(first), parsed.appliedKeys)
         assertEquals("VERSION_CONFLICT", parsed.rejected[second])
+        assertEquals(19L, parsed.nextCursor)
     }
 
     @Test fun responseRejectsMissingOrUnknownMutationResult() {

@@ -13,7 +13,13 @@ internal object WorkerV1BusinessMutationAdapter {
     private val uuid = Regex("(?i)^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$")
 
     fun toMutation(operation: PendingSyncOperationEntity): JSONObject {
-        require(operation.action == "CREATE") { "BUSINESS_ACTION_UNSUPPORTED" }
+        val expectedAction = when (operation.entityType) {
+            "SALE", "TRANSFER", "DEBT_PAYMENT" -> "CREATE"
+            "PRODUCT", "CUSTOMER", "CUSTOMER_ACCOUNT" -> "UPSERT"
+            "STOCK" -> "SET"
+            else -> throw IllegalArgumentException("BUSINESS_ENTITY_UNSUPPORTED")
+        }
+        require(operation.action == expectedAction) { "BUSINESS_ACTION_UNSUPPORTED" }
         require(uuid.matches(operation.mutationId)) { "MUTATION_ID_INVALID" }
         require(uuid.matches(operation.idempotencyKey)) { "IDEMPOTENCY_KEY_INVALID" }
         val source = JSONObject(operation.payloadJson)
@@ -21,7 +27,7 @@ internal object WorkerV1BusinessMutationAdapter {
             .put("mutationId", operation.mutationId)
             .put("idempotencyKey", operation.idempotencyKey)
             .put("entityType", operation.entityType)
-            .put("action", "CREATE")
+            .put("action", expectedAction)
             .put("expectedVersion", 0)
 
         when (operation.entityType) {
@@ -103,6 +109,55 @@ internal object WorkerV1BusinessMutationAdapter {
                         .put("paymentMethod", paymentMethod)
                         .put("note", source.optString("note", "")))
             }
+            "PRODUCT" -> {
+                val productId = source.requiredString("productId")
+                require(uuid.matches(productId)) { "PRODUCT_ID_INVALID" }
+                val purchasePriceMga = source.requiredMGA("purchasePriceMga")
+                val sellingPriceMga = source.requiredMGA("sellingPriceMga")
+                val isActive = if (source.has("isActive")) source.get("isActive") as? Boolean
+                    ?: throw IllegalArgumentException("PRODUCT_ACTIVE_INVALID") else true
+                mutation.put("entityId", productId)
+                    .put("payload", JSONObject()
+                        .put("productCode", source.requiredString("code"))
+                        .put("name", source.requiredString("name"))
+                        .put("category", source.optString("category", ""))
+                        .put("purchasePriceMga", purchasePriceMga)
+                        .put("sellingPriceMga", sellingPriceMga)
+                        .put("isActive", isActive))
+            }
+            "CUSTOMER" -> {
+                val customerId = source.requiredString("entityId")
+                require(uuid.matches(customerId)) { "CUSTOMER_ID_INVALID" }
+                mutation.put("entityId", customerId)
+                    .put("payload", JSONObject()
+                        .put("displayName", source.requiredString("displayName"))
+                        .put("phone", source.optString("phone", ""))
+                        .put("address", source.optString("address", "")))
+            }
+            "CUSTOMER_ACCOUNT" -> {
+                val customerId = source.requiredString("entityId")
+                val storeId = source.requiredString("storeId")
+                require(uuid.matches(customerId)) { "CUSTOMER_ID_INVALID" }
+                require(storeId in stores) { "STORE_ID_INVALID" }
+                mutation.put("entityId", customerId)
+                    .put("storeId", storeId)
+                    .put("payload", JSONObject()
+                        .put("creditLimitMga", source.requiredMGA("creditLimitMga"))
+                        .put("status", source.optString("status", "ACTIVE")))
+            }
+            "STOCK" -> {
+                val productId = source.requiredString("productId")
+                val storeId = source.requiredString("storeId")
+                require(uuid.matches(productId)) { "PRODUCT_ID_INVALID" }
+                require(storeId in stores) { "STORE_ID_INVALID" }
+                val quantity = source.getInt("quantity")
+                require(quantity >= 0) { "STOCK_QUANTITY_INVALID" }
+                mutation.put("entityId", productId)
+                    .put("storeId", storeId)
+                    .put("payload", JSONObject()
+                        .put("productId", productId)
+                        .put("quantity", quantity))
+            }
             else -> throw IllegalArgumentException("BUSINESS_ENTITY_UNSUPPORTED")
         }
         return mutation
@@ -110,10 +165,26 @@ internal object WorkerV1BusinessMutationAdapter {
 
     fun pushRequest(operations: List<PendingSyncOperationEntity>): JSONObject {
         require(operations.isNotEmpty() && operations.size <= 50) { "SYNC_BATCH_SIZE_INVALID" }
+        val dependencyOrder = mapOf(
+            "PRODUCT" to 0,
+            "CUSTOMER" to 1,
+            "CUSTOMER_ACCOUNT" to 2,
+            "STOCK" to 3,
+            "SALE" to 4,
+            "TRANSFER" to 5,
+            "DEBT_PAYMENT" to 6,
+        )
+        val ordered = operations.withIndex().sortedWith(
+            compareBy<IndexedValue<PendingSyncOperationEntity>>(
+                { dependencyOrder[it.value.entityType] ?: Int.MAX_VALUE },
+                { it.value.createdAt },
+                { it.index },
+            )
+        ).map { it.value }
         return JSONObject()
             .put("protocolVersion", 1)
             .put("mutations", JSONArray().also { array ->
-                operations.forEach { array.put(toMutation(it)) }
+                ordered.forEach { array.put(toMutation(it)) }
             })
     }
 
@@ -159,7 +230,20 @@ internal object WorkerV1PushResponseParser {
             }
         }
         require(applied.size + rejected.size == expectedIdempotencyKeys.size) { "SYNC_RESULT_INCOMPLETE" }
-        val cursor = if (root.has("nextCursor")) root.optLong("nextCursor") else null
-        return Parsed(applied, rejected, cursor)
+        val cursors = mutableListOf<Long>()
+        if (root.has("nextCursor") && !root.isNull("nextCursor")) {
+            val value = root.optLong("nextCursor", -1L)
+            require(value >= 0L) { "SYNC_CURSOR_INVALID" }
+            cursors += value
+        }
+        for (index in 0 until results.length()) {
+            val result = results.getJSONObject(index)
+            if (result.has("serverCursor") && !result.isNull("serverCursor")) {
+                val value = result.optLong("serverCursor", -1L)
+                require(value >= 0L) { "SYNC_CURSOR_INVALID" }
+                cursors += value
+            }
+        }
+        return Parsed(applied, rejected, cursors.maxOrNull())
     }
 }

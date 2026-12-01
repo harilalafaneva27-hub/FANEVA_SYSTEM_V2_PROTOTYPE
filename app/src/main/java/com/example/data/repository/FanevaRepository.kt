@@ -819,9 +819,17 @@ class FanevaRepository(
         unit: String,
         initialStoreStocks: Map<String, Int>
     ): Long {
-        require(purchasePrice.isFinite() && purchasePrice >= 0.0) { "Prix d'achat invalide" }
-        require(sellingPrice.isFinite() && sellingPrice >= 0.0) { "Prix de vente invalide" }
-        require(minAlert >= 0 && initialStoreStocks.values.all { it >= 0 }) { "Stock initial invalide" }
+        require(purchasePrice.isFinite() && purchasePrice >= 0.0 && purchasePrice % 1.0 == 0.0) {
+            "Prix d'achat MGA invalide"
+        }
+        require(sellingPrice.isFinite() && sellingPrice >= 0.0 && sellingPrice % 1.0 == 0.0) {
+            "Prix de vente MGA invalide"
+        }
+        require(minAlert >= 0 &&
+            initialStoreStocks.keys.all { store -> StoreId.entries.any { it.code == store } } &&
+            initialStoreStocks.values.all { it >= 0 }) {
+            "Stock initial invalide"
+        }
         return database.withTransaction {
             val productId = productDao.insertProduct(
                 ProductEntity(
@@ -863,19 +871,42 @@ class FanevaRepository(
                 .put("code", code)
                 .put("name", name)
                 .put("category", category)
-                .put("sellingPrice", sellingPrice)
-                .put("timestamp", System.currentTimeMillis())
+                .put("purchasePriceMga", purchasePrice.toLong())
+                .put("sellingPriceMga", sellingPrice.toLong())
+                .put("isActive", true)
                 .toString()
             pendingSyncDao.insertOperation(
                 PendingSyncOperationEntity(
                     mutationId = productMutationId,
                     entityType = "PRODUCT",
-                    action = "CREATE",
+                    action = "UPSERT",
                     payloadJson = payload,
                     idempotencyKey = productIdempotencyKey,
                     status = "PENDING"
                 )
             )
+
+            // Initial stock is a separate store-scoped mutation. Zero stock needs
+            // no row on the Worker; an absent row is treated as quantity zero.
+            initialStoreStocks.forEach { (storeId, quantity) ->
+                if (quantity > 0) {
+                    val stockPayload = JSONObject()
+                        .put("productId", productServerId)
+                        .put("storeId", storeId)
+                        .put("quantity", quantity)
+                        .toString()
+                    pendingSyncDao.insertOperation(
+                        PendingSyncOperationEntity(
+                            mutationId = UUID.randomUUID().toString(),
+                            entityType = "STOCK",
+                            action = "SET",
+                            payloadJson = stockPayload,
+                            idempotencyKey = UUID.randomUUID().toString(),
+                            status = "PENDING"
+                        )
+                    )
+                }
+            }
             productId
         }
     }

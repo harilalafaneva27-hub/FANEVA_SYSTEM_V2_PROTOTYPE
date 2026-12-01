@@ -705,6 +705,37 @@ class ExampleRobolectricTest {
     }
 
     @Test
+    fun `new product queues Worker catalog and positive per-store initial stock mutations atomically`() = runBlocking {
+        repository.addNewProduct(
+            code = "PRD-WORKER-01",
+            name = "Ciment Worker",
+            category = "Matériaux",
+            purchasePrice = 12000.0,
+            sellingPrice = 15000.0,
+            minAlert = 3,
+            unit = "Sac",
+            initialStoreStocks = mapOf("A1" to 5, "A2" to 0, "A3" to 2)
+        )
+
+        val pending = database.pendingSyncDao().getPendingOperationsSnapshot()
+        assertEquals(3, pending.size)
+        assertEquals("PRODUCT", pending[0].entityType)
+        assertEquals("UPSERT", pending[0].action)
+        val productPayload = JSONObject(pending[0].payloadJson)
+        assertEquals(12000L, productPayload.getLong("purchasePriceMga"))
+        assertEquals(15000L, productPayload.getLong("sellingPriceMga"))
+
+        val stockMutations = pending.drop(1)
+        assertTrue(stockMutations.all { it.entityType == "STOCK" && it.action == "SET" })
+        assertEquals(setOf("A1", "A3"), stockMutations.map {
+            JSONObject(it.payloadJson).getString("storeId")
+        }.toSet())
+        assertTrue(stockMutations.all {
+            JSONObject(it.payloadJson).getInt("quantity") > 0
+        })
+    }
+
+    @Test
     fun `demo reset refuses to overwrite existing user data`() = runBlocking {
         insertProductWithWorkerIdentity(
             ProductEntity(
