@@ -48,7 +48,8 @@ class FanevaRepositoryRemoteIdentityTest {
             name = "Client test",
             phone = "+261340000001",
             address = "Antananarivo",
-            creditLimit = 250000.0
+            creditLimit = 250000.0,
+            storeId = "A1"
         )
         val mapping = database.remoteEntityIdentityDao().getByLocalId(
             RemoteEntityIdentityEntity.CUSTOMER,
@@ -157,7 +158,8 @@ class FanevaRepositoryRemoteIdentityTest {
             name = "Client dette",
             phone = "+261340000002",
             address = "Antananarivo",
-            creditLimit = 500000.0
+            creditLimit = 500000.0,
+            storeId = "A1"
         )
         val mapping = database.remoteEntityIdentityDao().getByLocalId(
             RemoteEntityIdentityEntity.CUSTOMER, customerId
@@ -165,6 +167,7 @@ class FanevaRepositoryRemoteIdentityTest {
         database.customerDao().updateDebt(customerId, 10000.0)
         val result = repository.recordDebtPayment(
             customerId = customerId,
+            storeId = "A1",
             amount = 2500.0,
             paymentMethod = PaymentMethod.ESPECES,
             note = "Test UUID",
