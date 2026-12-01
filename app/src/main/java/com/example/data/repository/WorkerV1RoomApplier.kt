@@ -445,7 +445,7 @@ internal class WorkerV1RoomApplier(private val database: FanevaDatabase) {
             require(database.remoteEntityIdentityDao().getByServerId(RemoteEntityIdentityEntity.PRODUCT, serverId) == null) { "REMOTE_PRODUCT_SERVER_ID_COLLISION" }
             val id = database.productDao().insertProduct(
                 ProductEntity(code = code, name = name, category = category,
-                    purchasePrice = if (vendor) 0.0 else purchasePriceMga.toDouble(),
+                    purchasePrice = if (vendor) existing.purchasePrice else purchasePriceMga.toDouble(),
                     sellingPrice = sellingPriceMga.toDouble(), isActive = active,
                     createdAt = updatedAt)
             )
@@ -458,7 +458,7 @@ internal class WorkerV1RoomApplier(private val database: FanevaDatabase) {
                 ?: error("REMOTE_PRODUCT_MAPPING_ORPHANED")
             database.productDao().updateProduct(existing.copy(
                 code = code, name = name, category = category,
-                purchasePrice = if (vendor) 0.0 else purchasePriceMga.toDouble(),
+                purchasePrice = purchasePriceMga.toDouble(),
                 sellingPrice = sellingPriceMga.toDouble(), isActive = active
             ))
         }
