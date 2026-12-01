@@ -325,13 +325,13 @@ internal class WorkerV1RoomApplier(private val database: FanevaDatabase) {
     }
 
     private fun JSONObject.requiredString(key: String): String =
-        optString(key).trim().also { require(it.isNotEmpty() && it != "null") { "REMOTE_$key_REQUIRED" } }
+        optString(key).trim().also { require(it.isNotEmpty() && it != "null") { "REMOTE_${key}_REQUIRED" } }
 
     private fun JSONObject.requiredLong(key: String, minimum: Long): Long {
         val raw = opt(key)
         val number = (raw as? Number)?.toDouble() ?: Double.NaN
         require(number.isFinite() && number % 1.0 == 0.0 && number >= minimum &&
-            number <= 9007199254740991.0) { "REMOTE_$key_INVALID" }
+            number <= 9007199254740991.0) { "REMOTE_${key}_INVALID" }
         return number.toLong()
     }
 }
