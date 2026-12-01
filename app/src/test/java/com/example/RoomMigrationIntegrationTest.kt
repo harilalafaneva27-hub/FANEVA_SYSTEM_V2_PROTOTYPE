@@ -11,6 +11,7 @@ import com.example.data.local.MIGRATION_3_4
 import com.example.data.local.MIGRATION_4_5
 import com.example.data.local.MIGRATION_5_6
 import com.example.data.local.MIGRATION_6_7
+import com.example.data.local.MIGRATION_7_8
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
@@ -164,6 +165,18 @@ class RoomMigrationIntegrationTest {
                 arrayOf<Any>("legacy-payment", 7L, "Legacy Customer", 20000.0,
                     "CASH", "legacy", "REC-OLD", "legacy-payment-key", 4000L)
             )
+            db.execSQL(
+                "INSERT INTO sync_cursor (id, lastCursor, stagingApiUrl, isSimulatedOnline, lastSyncTimestamp) " +
+                    "VALUES (1, 9876, 'https://legacy.example.test', 1, 5000)"
+            )
+            db.execSQL(
+                "INSERT INTO pending_sync_operations " +
+                    "(mutationId, entityType, action, payloadJson, idempotencyKey, status, retryCount, lastError, createdAt, syncedAt) " +
+                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                arrayOf<Any?>("legacy-v2-mutation", "STOCK_ADJUSTMENT", "UPDATE",
+                    """{"legacy":true,"quantity":4}""", "legacy-v2-idempotency", "PENDING",
+                    2, null, 6000L, null)
+            )
         } finally {
             helper.close()
         }
@@ -188,14 +201,15 @@ class RoomMigrationIntegrationTest {
                 MIGRATION_3_4,
                 MIGRATION_4_5,
                 MIGRATION_5_6,
-                MIGRATION_6_7
+                MIGRATION_6_7,
+                MIGRATION_7_8
             )
             .build()
 
         try {
             // Opening the database triggers Room migrations and schema validation.
             val db = roomDb.openHelper.writableDatabase
-            assertEquals("Database version", 7, db.version)
+            assertEquals("Database version", 8, db.version)
 
             val accountColumns = mutableSetOf<String>()
             db.query("PRAGMA table_info(auth_accounts)").use { cursor ->
@@ -299,6 +313,19 @@ class RoomMigrationIntegrationTest {
                 """.trimIndent()
             ).use { cursor ->
                 assertTrue("remote_entity_identities table missing", cursor.moveToFirst())
+            }
+
+            db.query("SELECT lastCursor, protocolVersion FROM sync_cursor WHERE id=1").use { cursor ->
+                assertTrue("migrated cursor missing", cursor.moveToFirst())
+                assertEquals("legacy cursor must not leak into protocol-v1", 0L, cursor.getLong(0))
+                assertEquals(1, cursor.getInt(1))
+            }
+            db.query("SELECT entityType, payloadJson, status, lastError FROM pending_sync_operations WHERE mutationId='legacy-v2-mutation'").use { cursor ->
+                assertTrue("legacy outbox record was deleted", cursor.moveToFirst())
+                assertEquals("STOCK_ADJUSTMENT", cursor.getString(0))
+                assertEquals("""{"legacy":true,"quantity":4}""", cursor.getString(1))
+                assertEquals("BLOCKED_LEGACY_V2", cursor.getString(2))
+                assertTrue(cursor.getString(3).contains("LEGACY_PROTOCOL_V2_QUARANTINED"))
             }
 
             db.query("SELECT name FROM sqlite_master WHERE type='table' AND name='remote_entity_server_versions'").use { cursor ->
