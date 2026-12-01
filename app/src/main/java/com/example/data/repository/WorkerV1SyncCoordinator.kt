@@ -8,9 +8,10 @@ import com.example.data.security.WorkerSyncTransport
 import com.example.data.security.WorkerV1ReadTransport
 import com.example.domain.model.UserRole
 import com.example.domain.model.UserSession
+import kotlinx.coroutines.CancellationException
 
 /** A sync engine that uses only authenticated, device-signed Worker protocol v1. */
-internal interface WorkerV1SyncEngine {
+interface WorkerV1SyncEngine {
     suspend fun sync(baseUrl: String, session: UserSession): SyncPushResult
 }
 
@@ -48,9 +49,11 @@ internal class WorkerV1SyncCoordinator(
             var cursor = cursorDao.getCursor() ?: SyncCursorEntity()
             var pending = pendingDao.getPendingOperationsSnapshot()
                 .filter { it.status == "PENDING" || it.status == "FAILED" }
+            val identityCount = database.remoteEntityIdentityDao().countAll()
 
             // First contact: bootstrap is the only safe way to establish server UUID mappings.
-            if (cursor.lastCursor == 0L && database.remoteEntityIdentityDao().countAll() == 0) {
+            if (identityCount == 0) {
+                require(cursor.lastCursor == 0L) { "BOOTSTRAP_REQUIRED_CURSOR_NOT_ZERO" }
                 require(pending.isEmpty()) { "BOOTSTRAP_BLOCKED_PENDING_OUTBOX" }
                 val snapshot = readTransport.bootstrap(origin)
                 require(snapshot.storeIds.toSet() == session.allowedStoreIds) {
@@ -82,6 +85,8 @@ internal class WorkerV1SyncCoordinator(
                 batch.forEach { pendingDao.updateOperation(it.copy(status = "SYNCING", lastError = null)) }
                 val outcome = try {
                     pushTransport.push(origin, batch)
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
                 } catch (error: Exception) {
                     batch.forEach { operation ->
                         pendingDao.updateOperation(operation.copy(
@@ -148,6 +153,8 @@ internal class WorkerV1SyncCoordinator(
                     "Nisy mutation nolavin'ny Worker; jereo ny antony ao amin'ny outbox."
                 )
             }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
         } catch (error: Exception) {
             SyncPushResult.PartialError(
                 acknowledgedCount,
