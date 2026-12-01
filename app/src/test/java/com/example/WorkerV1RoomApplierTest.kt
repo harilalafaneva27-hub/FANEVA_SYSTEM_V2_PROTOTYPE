@@ -38,7 +38,7 @@ class WorkerV1RoomApplierTest {
 
     @After fun close() = db.close()
 
-    private fun bootstrap(vendor: Boolean = false) = runBlocking {
+    private fun bootstrap(vendor: Boolean = false, cursor: Long = 5L) = runBlocking {
         val product = JSONObject()
             .put("product_id", productId)
             .put("product_code", "SYNC-001")
@@ -55,7 +55,22 @@ class WorkerV1RoomApplierTest {
             .put("stocks", JSONArray().put(JSONObject()
                 .put("store_id", "A1").put("product_id", productId)
                 .put("quantity", 8).put("version", 2).put("updated_at", 1800000000)))
-        applier.applyBootstrap(snapshot, 5L, listOf("A1"), setOf("A1"), vendor)
+        applier.applyBootstrap(snapshot, cursor, listOf("A1"), setOf("A1"), vendor)
+    }
+
+    @Test fun bootstrap_keeps_event_cursor_open_for_historical_pull_replay() = runBlocking {
+        bootstrap(cursor = 0L)
+        assertEquals(0L, db.syncCursorDao().getCursor()!!.lastCursor)
+
+        applier.applyPullPage(
+            events = emptyList(),
+            afterCursor = 0L,
+            nextCursor = 5L,
+            highWatermark = 5L,
+            authorizedStoreIds = setOf("A1"),
+            vendor = false
+        )
+        assertEquals(5L, db.syncCursorDao().getCursor()!!.lastCursor)
     }
 
     @Test fun bootstrap_imports_server_uuid_version_stock_and_cursor_atomically() = runBlocking {
