@@ -101,7 +101,8 @@ class WorkerV1SyncCoordinatorTest {
                 return WorkerV1PushGateway.Outcome(
                     appliedKeys = operations.map { it.idempotencyKey }.toSet(),
                     rejected = emptyMap(),
-                    nextCursor = 6L
+                    nextCursor = 6L,
+                    appliedVersions = mapOf(idempotencyKey to 6L)
                 )
             }
             override suspend fun push(
@@ -110,7 +111,8 @@ class WorkerV1SyncCoordinatorTest {
             ) = WorkerV1PushGateway.Outcome(
                 appliedKeys = operations.map { it.idempotencyKey }.toSet(),
                 rejected = emptyMap(),
-                nextCursor = 6L
+                nextCursor = 6L,
+                appliedVersions = mapOf(idempotencyKey to 6L)
             )
         }
         val read = object : WorkerV1ReadGateway {
@@ -287,7 +289,8 @@ class WorkerV1SyncCoordinatorTest {
                 sentVersions = expectedVersions
                 return WorkerV1PushGateway.Outcome(
                     appliedKeys = operations.map { it.idempotencyKey }.toSet(),
-                    rejected = emptyMap(), nextCursor = 0L
+                    rejected = emptyMap(), nextCursor = 0L,
+                    appliedVersions = mapOf(accountKey to 1L, stockKey to 1L)
                 )
             }
             override suspend fun push(
