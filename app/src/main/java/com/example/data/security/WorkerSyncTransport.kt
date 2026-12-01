@@ -24,6 +24,11 @@ internal interface WorkerV1PushGateway {
         val nextCursor: Long?,
     )
     suspend fun push(url: String, operations: List<PendingSyncOperationEntity>): Outcome
+    suspend fun pushWithVersions(
+        url: String,
+        operations: List<PendingSyncOperationEntity>,
+        expectedVersions: Map<String, Long>
+    ): Outcome = push(url, operations)
 }
 
 internal class WorkerSyncTransport(
@@ -34,15 +39,23 @@ internal class WorkerSyncTransport(
     private val sessions = WorkerSessionStore(context.applicationContext)
     private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
 
-    override suspend fun push(url: String, operations: List<PendingSyncOperationEntity>): WorkerV1PushGateway.Outcome =
-        withContext(Dispatchers.IO) {
+    override suspend fun push(
+        url: String,
+        operations: List<PendingSyncOperationEntity>
+    ): WorkerV1PushGateway.Outcome = pushWithVersions(url, operations, emptyMap())
+
+    override suspend fun pushWithVersions(
+        url: String,
+        operations: List<PendingSyncOperationEntity>,
+        expectedVersions: Map<String, Long>
+    ): WorkerV1PushGateway.Outcome = withContext(Dispatchers.IO) {
             val session = sessions.read() ?: error("WORKER_SESSION_REQUIRED")
             require(session.expiresAt > System.currentTimeMillis() / 1000L) {
                 "WORKER_SESSION_EXPIRED"
             }
             val base = validateBaseUrl(url)
             val path = "/v1/sync/push"
-            val bodyBytes = WorkerV1BusinessMutationAdapter.pushRequest(operations)
+            val bodyBytes = WorkerV1BusinessMutationAdapter.pushRequest(operations, expectedVersions)
                 .toString()
                 .toByteArray(Charsets.UTF_8)
             val proof = signer.sign("POST", path, bodyBytes)
