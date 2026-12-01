@@ -46,7 +46,7 @@ internal class WorkerV1SyncCoordinator(
         var failedCount = 0
         return try {
             pendingDao.recoverAbandonedSyncingOperations()
-            var cursor = cursorDao.getCursor() ?: SyncCursorEntity()
+            val cursor = cursorDao.getCursor() ?: SyncCursorEntity()
             var pending = pendingDao.getPendingOperationsSnapshot()
                 .filter { it.status == "PENDING" || it.status == "FAILED" }
             val identityCount = database.remoteEntityIdentityDao().countAll()
@@ -59,14 +59,18 @@ internal class WorkerV1SyncCoordinator(
                 require(snapshot.storeIds.toSet() == session.allowedStoreIds) {
                     "BOOTSTRAP_STORE_GRANTS_MISMATCH"
                 }
+                require(snapshot.cursor >= cursor.lastCursor) { "BOOTSTRAP_CURSOR_BEHIND_LOCAL" }
+                // Bootstrap is a master-data snapshot at snapshot.cursor, but it does
+                // not contain historical sales/transfers/payments. Keep the old event
+                // cursor so Pull replays those events; version guards protect the
+                // newer master-data snapshot from being overwritten by older events.
                 applier.applyBootstrap(
                     snapshot.raw.getJSONObject("snapshot"),
-                    snapshot.cursor,
+                    cursor.lastCursor,
                     snapshot.storeIds,
                     session.allowedStoreIds,
                     session.role == UserRole.VENDEUR
                 )
-                cursor = cursorDao.getCursor() ?: cursor.copy(lastCursor = snapshot.cursor)
             }
 
             val dependencyOrder = mapOf(
