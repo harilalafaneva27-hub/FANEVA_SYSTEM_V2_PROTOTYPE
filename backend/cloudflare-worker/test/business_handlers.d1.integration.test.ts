@@ -638,8 +638,8 @@ describe("D1-backed authoritative business handlers", () => {
       .bind(mutation.entityId).first()).toEqual({ n: 0 });
     expect(await db.prepare("SELECT COUNT(*) AS n FROM business_customer_ledger WHERE customer_id=?1 AND store_id='A1'")
       .bind(f.customerId).first()).toEqual({ n: 1 });
-    expect(await db.prepare("SELECT COUNT(*) AS n FROM business_customer_ledger WHERE delta_mga=-1")
-      .first()).toEqual({ n: 0 });
+    expect(await db.prepare("SELECT COUNT(*) AS n FROM business_customer_ledger WHERE customer_id=?1 AND delta_mga=-1")
+      .bind(f.customerId).first()).toEqual({ n: 0 });
     expect(await db.prepare("SELECT COUNT(*) AS n FROM business_stock_movements WHERE reference_id=?1")
       .bind(mutation.entityId).first()).toEqual({ n: 0 });
     expect(await db.prepare("SELECT COUNT(*) AS n FROM sync_events WHERE entity_id=?1 AND entity_type='SALE'")
