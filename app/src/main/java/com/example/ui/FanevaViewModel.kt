@@ -508,8 +508,11 @@ class FanevaViewModel(
         onResult: (Result<String>) -> Unit
     ) {
         viewModelScope.launch {
-            if (_currentRole.value != UserRole.ADMIN) {
-                onResult(Result.failure(IllegalStateException("Seul ADMIN peut enregistrer un règlement de dette.")))
+            val session = (_authState.value as? AuthUiState.SignedIn)?.session
+            if (session == null || session.role != UserRole.ADMIN || storeId !in session.allowedStoreIds) {
+                onResult(Result.failure(IllegalStateException(
+                    "Règlement refusé : session ADMIN et autorisation du magasin requises."
+                )))
                 return@launch
             }
             val idempotencyKey = _debtPaymentIdempotencyKey.value ?: UUID.randomUUID().toString().also { _debtPaymentIdempotencyKey.value = it }
