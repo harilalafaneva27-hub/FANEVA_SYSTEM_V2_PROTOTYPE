@@ -429,6 +429,19 @@ class FanevaViewModel(
         onResult: (TransferValidationResult) -> Unit
     ) {
         viewModelScope.launch {
+            val session = (_authState.value as? AuthUiState.SignedIn)?.session
+            if (session == null || session.role == UserRole.VENDEUR ||
+                fromStore !in session.allowedStoreIds || toStore !in session.allowedStoreIds ||
+                fromStore == toStore
+            ) {
+                onResult(
+                    TransferValidationResult(
+                        isSuccess = false,
+                        errorMessage = "Transfert refusé : rôle ou autorisations magasin insuffisants."
+                    )
+                )
+                return@launch
+            }
             val idempotencyKey = try {
                 fanevaRepository.getOrCreateTransferIdempotencyKey()
             } catch (e: CancellationException) {
