@@ -11,6 +11,9 @@ import com.example.data.repository.SyncBatchResponse
 import com.example.data.repository.SyncHttpClient
 import com.example.data.repository.SyncPushResult
 import com.example.data.repository.SyncRepositoryImpl
+import com.example.data.repository.WorkerV1SyncEngine
+import com.example.domain.model.UserRole
+import com.example.domain.model.UserSession
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -88,6 +91,82 @@ class SyncRepositoryTest {
         assertTrue(result is SyncPushResult.PartialError)
         assertEquals("FAILED", database.pendingSyncDao().getPendingOperationsSnapshot().single().status)
         assertEquals(10L, database.syncCursorDao().getCursor()!!.lastCursor)
+    }
+
+    @Test
+    fun `authenticated session routes sync only through Worker v1 engine`() = runBlocking {
+        database.syncCursorDao().saveCursor(
+            SyncCursorEntity(lastCursor = 10, stagingApiUrl = "")
+        )
+        var receivedOrigin: String? = null
+        var receivedSession: UserSession? = null
+        var legacyCalled = false
+        val session = UserSession(
+            id = "usr_0123456789abcdef0123456789abcdef",
+            name = "Admin",
+            email = "admin",
+            role = UserRole.ADMIN,
+            defaultStoreId = "A1",
+            allowedStoreIds = setOf("A1", "A2")
+        )
+        val repository = SyncRepositoryImpl(
+            database.pendingSyncDao(),
+            database.syncCursorDao(),
+            object : SyncHttpClient {
+                override suspend fun push(url: String, request: SyncBatchRequest): SyncBatchResponse {
+                    legacyCalled = true
+                    error("Unsigned protocol v2 must not be called")
+                }
+            },
+            workerV1Sync = object : WorkerV1SyncEngine {
+                override suspend fun sync(baseUrl: String, session: UserSession): SyncPushResult {
+                    receivedOrigin = baseUrl
+                    receivedSession = session
+                    return SyncPushResult.Success(0, 10)
+                }
+            },
+            workerBaseUrl = "https://faneva-v2-staging-api.example.workers.dev"
+        )
+        repository.setWorkerSession(session)
+
+        val result = repository.triggerSync()
+
+        assertTrue(result is SyncPushResult.Success)
+        assertEquals("https://faneva-v2-staging-api.example.workers.dev", receivedOrigin)
+        assertEquals(session, receivedSession)
+        assertTrue(!legacyCalled)
+    }
+
+    @Test
+    fun `Worker v1 configured without server session fails closed`() = runBlocking {
+        database.syncCursorDao().saveCursor(
+            SyncCursorEntity(stagingApiUrl = "https://worker.example.test")
+        )
+        var workerCalled = false
+        var legacyCalled = false
+        val repository = SyncRepositoryImpl(
+            database.pendingSyncDao(),
+            database.syncCursorDao(),
+            object : SyncHttpClient {
+                override suspend fun push(url: String, request: SyncBatchRequest): SyncBatchResponse {
+                    legacyCalled = true
+                    error("Legacy transport must not be used")
+                }
+            },
+            workerV1Sync = object : WorkerV1SyncEngine {
+                override suspend fun sync(baseUrl: String, session: UserSession): SyncPushResult {
+                    workerCalled = true
+                    return SyncPushResult.Success(0, 0)
+                }
+            },
+            workerBaseUrl = "https://worker.example.test"
+        )
+
+        val result = repository.triggerSync()
+
+        assertTrue(result is SyncPushResult.PartialError)
+        assertTrue(!workerCalled)
+        assertTrue(!legacyCalled)
     }
 
     @Test
