@@ -8,6 +8,9 @@ import com.example.data.local.entity.RemoteEntityIdentityEntity
 
 @Dao
 interface RemoteEntityIdentityDao {
+    @Query("SELECT COUNT(*) FROM remote_entity_identities")
+    suspend fun countAll(): Int
+
     @Query(
         "SELECT * FROM remote_entity_identities " +
             "WHERE entityType = :entityType AND localId = :localId LIMIT 1"
