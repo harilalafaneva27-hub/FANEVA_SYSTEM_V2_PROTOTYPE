@@ -88,6 +88,8 @@ jobs:
         run: npm run typecheck
       - name: Worker unit and integration tests
         run: npm test
+      - name: D1-backed business handler integration tests
+        run: npm run test:business-d1
       - name: Disposable staging runner safety tests
         run: node --test scripts/disposable-staging-d1-live-runner.test.mjs scripts/disposable-staging-roundtrip-harness.test.mjs
       - name: D1 migration tests
