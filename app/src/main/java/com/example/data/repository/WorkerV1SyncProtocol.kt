@@ -227,7 +227,7 @@ internal object WorkerV1BusinessMutationAdapter {
 
 /** Worker v1 returns per-mutation results keyed by idempotencyKey, not mutationId. */
 internal object WorkerV1PushResponseParser {
-    data class Parsed(val appliedKeys: Set<String>, val rejected: Map<String, String>, val nextCursor: Long?)
+    data class Parsed(val appliedKeys: Set<String>, val rejected: Map<String, String>, val nextCursor: Long?, val appliedVersions: Map<String, Long> = emptyMap())
 
     fun parse(body: String, expectedIdempotencyKeys: Set<String>): Parsed {
         val root = JSONObject(body)
@@ -235,13 +235,21 @@ internal object WorkerV1PushResponseParser {
         val results = root.optJSONArray("results") ?: throw IllegalArgumentException("SYNC_RESULTS_MISSING")
         val applied = linkedSetOf<String>()
         val rejected = linkedMapOf<String, String>()
+        val appliedVersions = linkedMapOf<String, Long>()
         for (index in 0 until results.length()) {
             val result = results.getJSONObject(index)
             val key = result.optString("idempotencyKey")
             require(key in expectedIdempotencyKeys) { "SYNC_RESULT_KEY_UNKNOWN" }
             require(key !in applied && key !in rejected) { "SYNC_RESULT_KEY_DUPLICATE" }
             when (result.optString("status")) {
-                "APPLIED" -> applied += key
+                "APPLIED" -> {
+                    applied += key
+                    if (result.has("version") && !result.isNull("version")) {
+                        val version = result.optLong("version", -1L)
+                        require(version > 0L) { "SYNC_SERVER_VERSION_INVALID" }
+                        appliedVersions[key] = version
+                    }
+                }
                 "REJECTED", "CONFLICT" -> rejected[key] = result.optString("error", result.optString("status"))
                 else -> throw IllegalArgumentException("SYNC_RESULT_STATUS_INVALID")
             }
@@ -261,6 +269,6 @@ internal object WorkerV1PushResponseParser {
                 cursors += value
             }
         }
-        return Parsed(applied, rejected, cursors.maxOrNull())
+        return Parsed(applied, rejected, cursors.maxOrNull(), appliedVersions)
     }
 }
