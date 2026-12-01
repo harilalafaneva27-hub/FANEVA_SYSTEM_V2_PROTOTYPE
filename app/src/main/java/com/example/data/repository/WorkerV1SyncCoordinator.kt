@@ -113,6 +113,8 @@ internal class WorkerV1SyncCoordinator(
                     break
                 }
                 val now = System.currentTimeMillis()
+                var batchAcknowledged = 0
+                var batchFailed = 0
                 try {
                     database.withTransaction {
                         for (operation in batch) {
@@ -122,7 +124,7 @@ internal class WorkerV1SyncCoordinator(
                                     pendingDao.updateOperation(operation.copy(
                                         status = "SYNCED", syncedAt = now, lastError = null
                                     ))
-                                    acknowledgedCount++
+                                    batchAcknowledged++
                                 }
                                 in outcome.rejected.keys -> {
                                     pendingDao.updateOperation(operation.copy(
@@ -130,12 +132,14 @@ internal class WorkerV1SyncCoordinator(
                                         retryCount = operation.retryCount + 1,
                                         lastError = outcome.rejected[operation.idempotencyKey]
                                     ))
-                                    failedCount++
+                                    batchFailed++
                                 }
                                 else -> error("WORKER_PUSH_RESULT_INCOMPLETE")
                             }
                         }
                     }
+                    acknowledgedCount += batchAcknowledged
+                    failedCount += batchFailed
                 } catch (cancelled: CancellationException) {
                     throw cancelled
                 } catch (error: Exception) {
