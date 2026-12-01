@@ -17,6 +17,7 @@ import com.example.data.repository.EncryptedWorkerSessionCredentials
 import com.example.data.repository.FanevaRepository
 import com.example.data.repository.SignedWorkerAuthGateway
 import com.example.data.repository.SyncRepositoryImpl
+import com.example.data.repository.WorkerV1SyncCoordinator
 import com.example.data.repository.WorkerBackedAuthRepository
 import com.example.data.security.DeviceRequestSigner
 import com.example.data.security.WorkerAuthResponseParser
@@ -34,7 +35,16 @@ class MainActivity : ComponentActivity() {
             override fun <T : ViewModel> create(modelClass: Class<T>): T {
                 val database = FanevaDatabase.getDatabase(applicationContext, lifecycleScope)
                 val fanevaRepository = FanevaRepository(database)
-                val syncRepository = SyncRepositoryImpl(database.pendingSyncDao(), database.syncCursorDao())
+                val syncRepository = SyncRepositoryImpl(
+                    database.pendingSyncDao(),
+                    database.syncCursorDao(),
+                    workerV1Sync = WorkerV1SyncCoordinator(
+                        applicationContext,
+                        database,
+                        BuildConfig.WORKER_BASE_URL
+                    ),
+                    workerBaseUrl = BuildConfig.WORKER_BASE_URL
+                )
 
                 // No default/staging URL. Invalid or empty configuration leaves auth networking disabled.
                 val workerAuth = BuildConfig.WORKER_BASE_URL.takeIf { it.isNotBlank() }?.let { origin ->
