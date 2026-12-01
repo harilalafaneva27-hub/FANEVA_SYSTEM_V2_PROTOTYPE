@@ -40,13 +40,13 @@ internal object WorkerV1BusinessMutationAdapter {
                 val saleType = source.requiredString("saleType")
                 require(saleType == "CASH" || saleType == "CREDIT") { "SALE_TYPE_INVALID" }
                 val paidMga = source.requiredMGA("paidAmount")
-                val paymentMethod = source.requiredString("paymentMethod")
-                val customerId = source.optString("customerId").takeUnless {
+                val paymentMethod = source.requiredString("paymentMethod").toWorkerPaymentMethod()
+                val sourceCustomerId = source.optString("customerId").takeUnless {
                     it.isBlank() || it == "null"
                 }
-                if (customerId != null) require(uuid.matches(customerId)) { "CUSTOMER_ID_INVALID" }
+                if (sourceCustomerId != null) require(uuid.matches(sourceCustomerId)) { "CUSTOMER_ID_INVALID" }
+                val customerId = if (saleType == "CREDIT") sourceCustomerId else null
                 if (saleType == "CREDIT") require(customerId != null) { "SALE_CUSTOMER_REQUIRED" }
-                if (saleType == "CASH") require(customerId == null) { "SALE_CASH_CUSTOMER_INVALID" }
 
                 val sourceItems = source.optJSONArray("items")
                     ?: throw IllegalArgumentException("SALE_ITEMS_REQUIRED")
@@ -98,7 +98,7 @@ internal object WorkerV1BusinessMutationAdapter {
                 require(uuid.matches(customerId)) { "CUSTOMER_ID_INVALID" }
                 require(storeId in stores) { "STORE_ID_INVALID" }
                 val amountMga = source.requiredMGA("amountMga", allowZero = false)
-                val paymentMethod = source.requiredString("paymentMethod")
+                val paymentMethod = source.requiredString("paymentMethod").toWorkerPaymentMethod()
                 // The payment producer uses the idempotency UUID as its durable payment ID.
                 mutation.put("entityId", operation.idempotencyKey)
                     .put("storeId", storeId)
@@ -192,6 +192,16 @@ internal object WorkerV1BusinessMutationAdapter {
         val value = optString(key).trim()
         require(value.isNotEmpty() && value != "null") { "${key.uppercase()}_REQUIRED" }
         return value
+    }
+
+    private fun String.toWorkerPaymentMethod(): String = when (this) {
+        "ESPECES" -> "CASH"
+        "MVOLA" -> "MVOLA"
+        "AIRTEL_MONEY" -> "AIRTEL_MONEY"
+        "ORANGE_MONEY" -> "ORANGE_MONEY"
+        "CHEQUE", "VIREMENT" -> "BANK"
+        "CASH", "BANK", "OTHER" -> this
+        else -> throw IllegalArgumentException("PAYMENT_METHOD_INVALID")
     }
 
     private fun JSONObject.requiredMGA(key: String, allowZero: Boolean = true): Long {

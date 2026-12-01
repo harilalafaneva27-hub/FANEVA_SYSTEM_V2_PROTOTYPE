@@ -208,10 +208,10 @@ interface PendingSyncDao {
     @Query("SELECT COUNT(*) FROM pending_sync_operations")
     suspend fun countAll(): Int
 
-    @Query("SELECT * FROM pending_sync_operations ORDER BY createdAt ASC")
+    @Query("SELECT * FROM pending_sync_operations ORDER BY createdAt ASC, rowid ASC")
     fun getAllPendingOperations(): Flow<List<PendingSyncOperationEntity>>
 
-    @Query("SELECT * FROM pending_sync_operations ORDER BY createdAt ASC")
+    @Query("SELECT * FROM pending_sync_operations ORDER BY createdAt ASC, rowid ASC")
     suspend fun getPendingOperationsSnapshot(): List<PendingSyncOperationEntity>
 
     @Query("SELECT COUNT(*) FROM pending_sync_operations WHERE status IN ('PENDING', 'SYNCING', 'FAILED')")
@@ -268,7 +268,7 @@ interface TransferRequestDao {
     @Query("SELECT * FROM transfer_requests WHERE idempotencyKey = :key LIMIT 1")
     suspend fun getByIdempotencyKey(key: String): TransferRequestEntity?
 
-    @Query("SELECT * FROM transfer_requests WHERE status = 'PREPARED' ORDER BY createdAt ASC")
+    @Query("SELECT * FROM transfer_requests WHERE status = 'PREPARED' ORDER BY createdAt ASC, rowid ASC")
     suspend fun getPreparedRequests(): List<TransferRequestEntity>
 
     @Insert(onConflict = OnConflictStrategy.ABORT)

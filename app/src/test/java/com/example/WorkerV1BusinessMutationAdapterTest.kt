@@ -31,12 +31,14 @@ class WorkerV1BusinessMutationAdapterTest {
     @Test fun saleUsesWorkerFieldNamesAndDropsClientPricing() {
         val mutation = WorkerV1BusinessMutationAdapter.toMutation(operation(
             "SALE",
-            """{"saleId":"cccccccc-cccc-4ccc-8ccc-cccccccccccc","saleNumber":"VNT-1","storeId":"A1","saleType":"CASH","totalAmount":5000,"paidAmount":5000,"remainingAmount":0,"paymentMethod":"CASH","customerId":null,"items":[{"productId":"dddddddd-dddd-4ddd-8ddd-dddddddddddd","code":"P1","qty":2,"price":2500}]}"""
+            """{"saleId":"cccccccc-cccc-4ccc-8ccc-cccccccccccc","saleNumber":"VNT-1","storeId":"A1","saleType":"CASH","totalAmount":5000,"paidAmount":5000,"remainingAmount":0,"paymentMethod":"ESPECES","customerId":"eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee","items":[{"productId":"dddddddd-dddd-4ddd-8ddd-dddddddddddd","code":"P1","qty":2,"price":2500}]}"""
         ))
         assertEquals("SALE", mutation.getString("entityType"))
         assertEquals(0, mutation.getInt("expectedVersion"))
         val payload = mutation.getJSONObject("payload")
         assertEquals(5000L, payload.getLong("paidMga"))
+        assertEquals("CASH", payload.getString("paymentMethod"))
+        assertTrue(payload.isNull("customerId"))
         assertFalse(payload.has("totalAmount"))
         val line = payload.getJSONArray("items").getJSONObject(0)
         assertEquals(2, line.getInt("quantity"))
@@ -58,12 +60,13 @@ class WorkerV1BusinessMutationAdapterTest {
         val key = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
         val mutation = WorkerV1BusinessMutationAdapter.toMutation(operation(
             "DEBT_PAYMENT",
-            """{"customerId":"dddddddd-dddd-4ddd-8ddd-dddddddddddd","storeId":"A3","amountMga":12000,"paymentMethod":"MVOLA","note":"receipt"}""",
+            """{"customerId":"dddddddd-dddd-4ddd-8ddd-dddddddddddd","storeId":"A3","amountMga":12000,"paymentMethod":"CHEQUE","note":"receipt"}""",
             key
         ))
         assertEquals(key, mutation.getString("entityId"))
         assertEquals("A3", mutation.getString("storeId"))
         assertEquals(12000L, mutation.getJSONObject("payload").getLong("amountMga"))
+        assertEquals("BANK", mutation.getJSONObject("payload").getString("paymentMethod"))
     }
 
     @Test fun productMapsLocalFieldsToWorkerMgaContract() {
