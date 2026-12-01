@@ -138,9 +138,10 @@ class WorkerV1SyncCoordinatorTest {
 
         val result = coordinator.sync("https://worker.example.test", session())
 
-        assertTrue(result is SyncPushResult.Success)
-        assertEquals(1, (result as SyncPushResult.Success).countSynced)
-        assertEquals(7L, result.updatedCursor)
+        val success = result as? SyncPushResult.Success
+            ?: throw AssertionError("Expected successful Worker v1 sync, got $result")
+        assertEquals(1, success.countSynced)
+        assertEquals(7L, success.updatedCursor)
         assertEquals(5L, pullAfterCursor)
         assertEquals("SYNCED", db.pendingSyncDao().getPendingOperationsSnapshot().single().status)
         assertEquals(4, db.storeStockDao().getStock(productLocalId, "A1")!!.quantity)
@@ -211,9 +212,10 @@ class WorkerV1SyncCoordinatorTest {
 
         val result = coordinator.sync("https://worker.example.test", session())
 
-        assertTrue(result is SyncPushResult.Success)
+        val success = result as? SyncPushResult.Success
+            ?: throw AssertionError("Expected successful bootstrap and pull, got $result")
         assertEquals(0L, pullAfterCursor)
-        assertEquals(5L, result.updatedCursor)
+        assertEquals(5L, success.updatedCursor)
         val importedProduct = db.productDao().getProductByCode("SERVER-1")!!
         assertEquals(productServerId, db.remoteEntityIdentityDao()
             .getByLocalId(RemoteEntityIdentityEntity.PRODUCT, importedProduct.id)?.serverId)
