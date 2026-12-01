@@ -13,6 +13,25 @@ import kotlinx.coroutines.launch
 import java.util.UUID
 
 
+val MIGRATION_7_8 = object : androidx.room.migration.Migration(7, 8) {
+    override fun migrate(database: SupportSQLiteDatabase) {
+        // Reset the legacy v2 cursor: v1 must replay from its own protocol origin.
+        // Preserve all pending legacy records in-place, but quarantine them so the
+        // v1 adapter cannot accidentally reinterpret and upload their old payloads.
+        database.execSQL(
+            "ALTER TABLE sync_cursor ADD COLUMN protocolVersion INTEGER NOT NULL DEFAULT 1"
+        )
+        database.execSQL(
+            "UPDATE sync_cursor SET lastCursor = 0, protocolVersion = 1 WHERE id = 1"
+        )
+        database.execSQL(
+            "UPDATE pending_sync_operations SET status = 'BLOCKED_LEGACY_V2', " +
+                "lastError = 'LEGACY_PROTOCOL_V2_QUARANTINED: reconcile before resubmission' " +
+                "WHERE status IN ('PENDING', 'SYNCING', 'FAILED')"
+        )
+    }
+}
+
 val MIGRATION_6_7 = object : androidx.room.migration.Migration(6, 7) {
     override fun migrate(database: SupportSQLiteDatabase) {
         database.execSQL("""
@@ -111,7 +130,7 @@ val MIGRATION_3_4 = object : androidx.room.migration.Migration(3, 4) {
         RemoteEntityIdentityEntity::class,
         RemoteEntityServerVersionEntity::class
     ],
-    version = 7,
+    version = 8,
     exportSchema = true
 )
 abstract class FanevaDatabase : RoomDatabase() {
@@ -141,7 +160,7 @@ abstract class FanevaDatabase : RoomDatabase() {
                     FanevaDatabase::class.java,
                     "faneva_v2_db"
                 )
-                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8)
                     .addCallback(FanevaDatabaseCallback(scope))
                     .build()
                 INSTANCE = instance
