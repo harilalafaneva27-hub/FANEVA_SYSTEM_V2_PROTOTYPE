@@ -13,6 +13,21 @@ import kotlinx.coroutines.launch
 import java.util.UUID
 
 
+val MIGRATION_6_7 = object : androidx.room.migration.Migration(6, 7) {
+    override fun migrate(database: SupportSQLiteDatabase) {
+        database.execSQL("""
+            CREATE TABLE IF NOT EXISTS remote_entity_server_versions (
+                entityType TEXT NOT NULL,
+                serverId TEXT NOT NULL,
+                storeId TEXT NOT NULL DEFAULT '',
+                serverVersion INTEGER NOT NULL,
+                updatedAt INTEGER NOT NULL,
+                PRIMARY KEY(entityType, serverId, storeId)
+            )
+        """.trimIndent())
+    }
+}
+
 val MIGRATION_5_6 = object : androidx.room.migration.Migration(5, 6) {
     override fun migrate(database: SupportSQLiteDatabase) {
         // Existing payments have unknown store attribution. Leave storeId NULL;
@@ -93,9 +108,10 @@ val MIGRATION_3_4 = object : androidx.room.migration.Migration(3, 4) {
         UserPreferenceEntity::class,
         AuthAccountEntity::class,
         TransferRequestEntity::class,
-        RemoteEntityIdentityEntity::class
+        RemoteEntityIdentityEntity::class,
+        RemoteEntityServerVersionEntity::class
     ],
-    version = 6,
+    version = 7,
     exportSchema = true
 )
 abstract class FanevaDatabase : RoomDatabase() {
@@ -112,6 +128,7 @@ abstract class FanevaDatabase : RoomDatabase() {
     abstract fun authDao(): AuthDao
     abstract fun transferRequestDao(): TransferRequestDao
     abstract fun remoteEntityIdentityDao(): RemoteEntityIdentityDao
+    abstract fun remoteEntityServerVersionDao(): RemoteEntityServerVersionDao
 
     companion object {
         @Volatile
@@ -124,7 +141,7 @@ abstract class FanevaDatabase : RoomDatabase() {
                     FanevaDatabase::class.java,
                     "faneva_v2_db"
                 )
-                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7)
                     .addCallback(FanevaDatabaseCallback(scope))
                     .build()
                 INSTANCE = instance
