@@ -170,10 +170,11 @@ class WorkerV1BusinessMutationAdapterTest {
         val first = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
         val second = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
         val parsed = WorkerV1PushResponseParser.parse(
-            """{"protocolVersion":1,"results":[{"idempotencyKey":"$first","status":"APPLIED","serverCursor":18},{"idempotencyKey":"$second","status":"CONFLICT","error":"VERSION_CONFLICT","serverCursor":19}]}""",
+            """{"protocolVersion":1,"results":[{"idempotencyKey":"$first","status":"APPLIED","entityId":"aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa","version":6,"serverCursor":18},{"idempotencyKey":"$second","status":"CONFLICT","error":"VERSION_CONFLICT","serverCursor":19}]}""",
             setOf(first, second)
         )
         assertEquals(setOf(first), parsed.appliedKeys)
+        assertEquals(6L, parsed.appliedVersions[first])
         assertEquals("VERSION_CONFLICT", parsed.rejected[second])
         assertEquals(19L, parsed.nextCursor)
     }
