@@ -234,14 +234,18 @@ internal class WorkerV1SyncCoordinator(
                 // can legitimately have no row yet in this particular store. Only treat
                 // that as a create when the corresponding local scoped row is also absent.
                 "STOCK" -> {
-                    require(database.storeStockDao().getStock(identity.localId, storeId) == null) {
-                        "EXPECTED_VERSION_SERVER_VERSION_MISSING"
+                    if (identity.origin != com.example.data.local.entity.RemoteEntityIdentityEntity.LOCAL_CREATED) {
+                        require(database.storeStockDao().getStock(identity.localId, storeId) == null) {
+                            "EXPECTED_VERSION_SERVER_VERSION_MISSING"
+                        }
                     }
                     0L
                 }
                 "CUSTOMER_ACCOUNT" -> {
-                    require(database.customerDao().getCustomerStoreAccountEntity(identity.localId, storeId) == null) {
-                        "EXPECTED_VERSION_SERVER_VERSION_MISSING"
+                    if (identity.origin != com.example.data.local.entity.RemoteEntityIdentityEntity.LOCAL_CREATED) {
+                        require(database.customerDao().getCustomerStoreAccountEntity(identity.localId, storeId) == null) {
+                            "EXPECTED_VERSION_SERVER_VERSION_MISSING"
+                        }
                     }
                     0L
                 }
