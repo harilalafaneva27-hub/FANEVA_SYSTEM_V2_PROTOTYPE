@@ -36,9 +36,9 @@ internal interface WorkerV1ReadGateway {
     suspend fun pull(
         baseUrl: String,
         afterCursor: Long,
-        limit: Int = 100,
-        storeId: String? = null,
-        throughCursor: Long? = null,
+        limit: Int,
+        storeId: String?,
+        throughCursor: Long?,
     ): PullPage
     suspend fun bootstrap(baseUrl: String, storeId: String? = null): BootstrapSnapshot
 }
