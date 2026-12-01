@@ -103,7 +103,8 @@ class SyncRepositoryImpl(
     private val httpClient: SyncHttpClient = OkHttpSyncHttpClient(),
     private val deviceId: String = "android-client",
     private val workerV1Sync: WorkerV1SyncEngine? = null,
-    private val workerBaseUrl: String = ""
+    private val workerBaseUrl: String = "",
+    private val workerSyncEnabled: Boolean = true
 ) : SyncRepository {
     @Volatile private var workerSession: UserSession? = null
 
@@ -122,6 +123,14 @@ class SyncRepositoryImpl(
 
     override suspend fun triggerSync(): SyncPushResult {
         val cursor = syncCursorDao.getCursor() ?: SyncCursorEntity()
+        if (!workerSyncEnabled) {
+            return SyncPushResult.ServerNotConfigured(
+                pendingSyncDao.getPendingOperationsSnapshot().count {
+                    it.status == "PENDING" || it.status == "FAILED"
+                },
+                "Worker sync disabled by build configuration; no remote request is permitted."
+            )
+        }
         // Once the production Worker v1 engine is installed, never fall back to
         // the legacy unsigned protocol-v2 client.
         if (workerV1Sync != null) {
