@@ -44,7 +44,7 @@ Validated commit: `4453a7260b8c07ceca89a42e49d4cb862ed22f05`
 - [Worker Security Tests](https://github.com/harilalafaneva27-hub/FANEVA_SYSTEM_V2_PROTOTYPE/actions/runs/46585089859) — SUCCESS.
 - [D1 Read-Only Audit Offline Validation](https://github.com/harilalafaneva27-hub/FANEVA_SYSTEM_V2_PROTOTYPE/actions/runs/46585089698) — SUCCESS.
 - [Preview Deployment Hardening](https://github.com/harilalafaneva27-hub/FANEVA_SYSTEM_V2_PROTOTYPE/actions/runs/46585089865) — SUCCESS.
-- [PBKDF2 Runtime Diagnostic](https://github.com/harilalafaneva27-hub/FANEVA_SYSTEM_V2_PROTOTYPE/actions/runs/46585089688) — SUCCESS.
+- PBKDF2 diagnostic runner syntax validation — SUCCESS; runtime-diagnostic job — SKIPPED (no runtime diagnostic was executed).
 - The disposable-D1 provisioning job was **SKIPPED**. The successful workflow validated the provisioning script only; it did not create or modify D1.
 
 The Android tests include protocol routing/fail-closed behavior, seller redaction and own-sales scope, bootstrap UUID/version mapping, Pull transaction/cursor behavior, replay, store scope, and Push→Pull orchestration.
