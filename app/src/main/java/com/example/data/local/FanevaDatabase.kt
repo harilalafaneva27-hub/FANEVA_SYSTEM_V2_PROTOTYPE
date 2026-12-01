@@ -207,10 +207,36 @@ abstract class FanevaDatabase : RoomDatabase() {
                 super.onCreate(db)
                 INSTANCE?.let { database ->
                     scope.launch(Dispatchers.IO) {
-                        populateInitialDemoData(database)
+                        if (com.example.BuildConfig.WORKER_SYNC_ENABLED) {
+                            initializeWorkerDatabase(database)
+                        } else {
+                            populateInitialDemoData(database)
+                        }
                     }
                 }
             }
+        }
+
+        suspend fun initializeWorkerDatabase(db: FanevaDatabase) {
+            // A first-install Worker database starts at cursor zero; authenticated
+            // bootstrap will atomically install the server watermark and snapshot.
+            db.userPreferenceDao().savePreferences(
+                UserPreferenceEntity(
+                    id = 1,
+                    activeRole = "ADMIN",
+                    activeStoreId = "A1",
+                    operatorName = "Harilala R. (Admin Principal)"
+                )
+            )
+            db.syncCursorDao().saveCursor(
+                SyncCursorEntity(
+                    id = 1,
+                    lastCursor = 0L,
+                    stagingApiUrl = com.example.BuildConfig.WORKER_BASE_URL,
+                    isSimulatedOnline = true,
+                    lastSyncTimestamp = 0L
+                )
+            )
         }
 
         suspend fun populateInitialDemoData(db: FanevaDatabase) {
@@ -241,7 +267,7 @@ abstract class FanevaDatabase : RoomDatabase() {
             syncCursorDao.saveCursor(
                 SyncCursorEntity(
                     id = 1,
-                    lastCursor = 1042L,
+                    lastCursor = 0L,
                     stagingApiUrl = "",
                     isSimulatedOnline = true,
                     lastSyncTimestamp = System.currentTimeMillis() - 15 * 60 * 1000

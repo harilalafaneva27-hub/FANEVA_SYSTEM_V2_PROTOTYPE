@@ -14,6 +14,11 @@ val workerBaseUrl = providers.gradleProperty("FANEVA_WORKER_BASE_URL")
   .getOrElse("")
   .trim()
 
+// Explicit opt-in: Worker-configured installs must not receive local demo records.
+val workerSyncEnabled = providers.gradleProperty("FANEVA_WORKER_SYNC_ENABLED")
+  .orElse(providers.environmentVariable("FANEVA_WORKER_SYNC_ENABLED"))
+  .map { it.equals("true", ignoreCase = true) }
+  .getOrElse(false)
 
 android {
   namespace = "com.example"
@@ -21,6 +26,7 @@ android {
 
   defaultConfig {
     buildConfigField("String", "WORKER_BASE_URL", "\"${workerBaseUrl}\"")
+    buildConfigField("boolean", "WORKER_SYNC_ENABLED", "$workerSyncEnabled")
     applicationId = "com.aistudio.fanevasystem.qxkp7z"
     minSdk = 24
     targetSdk = 36
