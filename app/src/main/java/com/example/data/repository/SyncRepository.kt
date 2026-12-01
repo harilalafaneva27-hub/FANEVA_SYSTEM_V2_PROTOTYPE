@@ -4,6 +4,7 @@ import com.example.data.local.dao.PendingSyncDao
 import com.example.data.local.dao.SyncCursorDao
 import com.example.data.local.entity.PendingSyncOperationEntity
 import com.example.data.local.entity.SyncCursorEntity
+import com.example.domain.model.UserSession
 import com.squareup.moshi.JsonClass
 import com.squareup.moshi.Moshi
 import com.squareup.moshi.kotlin.reflect.KotlinJsonAdapterFactory
@@ -93,14 +94,22 @@ interface SyncRepository {
     suspend fun purgeSyncedOperations()
     suspend fun setSimulatedNetwork(isOnline: Boolean)
     suspend fun setStagingUrl(url: String)
+    fun setWorkerSession(session: UserSession?) {}
 }
 
 class SyncRepositoryImpl(
     private val pendingSyncDao: PendingSyncDao,
     private val syncCursorDao: SyncCursorDao,
     private val httpClient: SyncHttpClient = OkHttpSyncHttpClient(),
-    private val deviceId: String = "android-client"
+    private val deviceId: String = "android-client",
+    private val workerV1Sync: WorkerV1SyncEngine? = null,
+    private val workerBaseUrl: String = ""
 ) : SyncRepository {
+    @Volatile private var workerSession: UserSession? = null
+
+    override fun setWorkerSession(session: UserSession?) {
+        workerSession = session
+    }
     override val pendingOperations: Flow<List<PendingSyncOperationEntity>> =
         pendingSyncDao.getAllPendingOperations()
 
@@ -113,6 +122,25 @@ class SyncRepositoryImpl(
 
     override suspend fun triggerSync(): SyncPushResult {
         val cursor = syncCursorDao.getCursor() ?: SyncCursorEntity()
+        // Once the production Worker v1 engine is installed, never fall back to
+        // the legacy unsigned protocol-v2 client.
+        if (workerV1Sync != null) {
+            val session = workerSession ?: return SyncPushResult.PartialError(
+                0,
+                pendingSyncDao.getPendingOperationsSnapshot().count {
+                    it.status == "PENDING" || it.status == "FAILED"
+                },
+                "WORKER_SESSION_REQUIRED"
+            )
+            val origin = cursor.stagingApiUrl.trim().ifBlank { workerBaseUrl.trim() }
+            if (origin.isBlank()) return SyncPushResult.ServerNotConfigured(
+                pendingSyncDao.getPendingOperationsSnapshot().count {
+                    it.status == "PENDING" || it.status == "FAILED"
+                },
+                "Origine HTTPS Worker non configurée."
+            )
+            return workerV1Sync.sync(origin, session)
+        }
         pendingSyncDao.recoverAbandonedSyncingOperations()
         val pending = pendingSyncDao.getPendingOperationsSnapshot()
             .filter { it.status == "PENDING" || it.status == "FAILED" }
