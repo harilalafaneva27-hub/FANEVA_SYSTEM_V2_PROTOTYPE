@@ -1,7 +1,6 @@
 package com.example.data.local.entity
 
 import androidx.room.Entity
-import androidx.room.Index
 
 /**
  * Server-owned optimistic version for each remote entity projection.
@@ -9,8 +8,7 @@ import androidx.room.Index
  */
 @Entity(
     tableName = "remote_entity_server_versions",
-    primaryKeys = ["entityType", "serverId", "storeId"],
-    indices = [Index(value = ["entityType", "serverId", "storeId"], unique = true)]
+    primaryKeys = ["entityType", "serverId", "storeId"]
 )
 data class RemoteEntityServerVersionEntity(
     val entityType: String,
