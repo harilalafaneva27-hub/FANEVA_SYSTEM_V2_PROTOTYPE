@@ -20,6 +20,16 @@ val workerSyncEnabled = providers.gradleProperty("FANEVA_WORKER_SYNC_ENABLED")
   .map { it.equals("true", ignoreCase = true) }
   .getOrElse(false)
 
+// Fail closed: an origin is usable only with explicit sync opt-in, and opt-in
+// cannot silently point at an empty/default origin.
+require(workerBaseUrl.isBlank() || workerSyncEnabled) {
+  "FANEVA_WORKER_BASE_URL is set but FANEVA_WORKER_SYNC_ENABLED is not true. " +
+    "Refusing a build that could seed demo data and upload it to Worker."
+}
+require(!workerSyncEnabled || workerBaseUrl.startsWith("https://")) {
+  "FANEVA_WORKER_SYNC_ENABLED=true requires an explicit HTTPS FANEVA_WORKER_BASE_URL."
+}
+
 android {
   namespace = "com.example"
   compileSdk { version = release(36) { minorApiLevel = 1 } }
