@@ -87,7 +87,7 @@ class WorkerV1RoomApplierTest {
     @Test fun unsupported_event_rolls_back_and_does_not_advance_cursor() = runBlocking {
         bootstrap()
         val event = JSONObject()
-            .put("cursor", 6).put("storeId", "A1").put("entityType", "SALE")
+            .put("cursor", 6).put("storeId", "A1").put("entityType", "UNKNOWN_EVENT")
             .put("entityId", UUID.randomUUID().toString()).put("payload", JSONObject())
         assertThrows(IllegalStateException::class.java) {
             runBlocking { applier.applyPullPage(listOf(event), 5, 6, 6, setOf("A1"), false) }
