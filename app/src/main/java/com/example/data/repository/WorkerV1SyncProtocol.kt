@@ -12,7 +12,8 @@ internal object WorkerV1BusinessMutationAdapter {
     private val stores = setOf("A1", "A2", "A3", "A4", "A5")
     private val uuid = Regex("(?i)^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$")
 
-    fun toMutation(operation: PendingSyncOperationEntity): JSONObject {
+    fun toMutation(operation: PendingSyncOperationEntity, expectedVersion: Long = 0L): JSONObject {
+        require(expectedVersion >= 0L) { "EXPECTED_VERSION_INVALID" }
         val expectedAction = when (operation.entityType) {
             "SALE", "TRANSFER", "DEBT_PAYMENT" -> "CREATE"
             "PRODUCT", "CUSTOMER", "CUSTOMER_ACCOUNT" -> "UPSERT"
@@ -28,7 +29,7 @@ internal object WorkerV1BusinessMutationAdapter {
             .put("idempotencyKey", operation.idempotencyKey)
             .put("entityType", operation.entityType)
             .put("action", expectedAction)
-            .put("expectedVersion", 0)
+            .put("expectedVersion", expectedVersion)
 
         when (operation.entityType) {
             "SALE" -> {
@@ -163,7 +164,10 @@ internal object WorkerV1BusinessMutationAdapter {
         return mutation
     }
 
-    fun pushRequest(operations: List<PendingSyncOperationEntity>): JSONObject {
+    fun pushRequest(
+        operations: List<PendingSyncOperationEntity>,
+        expectedVersions: Map<String, Long> = emptyMap()
+    ): JSONObject {
         require(operations.isNotEmpty() && operations.size <= 50) { "SYNC_BATCH_SIZE_INVALID" }
         val dependencyOrder = mapOf(
             "PRODUCT" to 0,
@@ -184,7 +188,10 @@ internal object WorkerV1BusinessMutationAdapter {
         return JSONObject()
             .put("protocolVersion", 1)
             .put("mutations", JSONArray().also { array ->
-                ordered.forEach { array.put(toMutation(it)) }
+                ordered.forEach { operation ->
+                    val expected = expectedVersions[operation.idempotencyKey] ?: 0L
+                    array.put(toMutation(operation, expected))
+                }
             })
     }
 
