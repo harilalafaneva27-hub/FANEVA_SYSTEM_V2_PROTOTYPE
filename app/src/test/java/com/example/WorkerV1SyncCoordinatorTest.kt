@@ -7,6 +7,7 @@ import com.example.data.local.FanevaDatabase
 import com.example.data.local.entity.PendingSyncOperationEntity
 import com.example.data.local.entity.ProductEntity
 import com.example.data.local.entity.RemoteEntityIdentityEntity
+import com.example.data.local.entity.RemoteEntityServerVersionEntity
 import com.example.data.local.entity.SyncCursorEntity
 import com.example.data.repository.WorkerV1SyncCoordinator
 import com.example.data.repository.SyncPushResult
@@ -65,6 +66,9 @@ class WorkerV1SyncCoordinatorTest {
                 RemoteEntityIdentityEntity.LOCAL_CREATED
             )
         )
+        db.remoteEntityServerVersionDao().put(
+            RemoteEntityServerVersionEntity("PRODUCT", productServerId, "", 5L)
+        )
         db.syncCursorDao().saveCursor(SyncCursorEntity(lastCursor = 5L))
         val mutationId = UUID.randomUUID().toString()
         val idempotencyKey = UUID.randomUUID().toString()
@@ -86,7 +90,20 @@ class WorkerV1SyncCoordinatorTest {
             )
         )
         var pullAfterCursor = -1L
+        var versionsSent: Map<String, Long> = emptyMap()
         val push = object : WorkerV1PushGateway {
+            override suspend fun pushWithVersions(
+                url: String,
+                operations: List<PendingSyncOperationEntity>,
+                expectedVersions: Map<String, Long>
+            ): WorkerV1PushGateway.Outcome {
+                versionsSent = expectedVersions
+                return WorkerV1PushGateway.Outcome(
+                    appliedKeys = operations.map { it.idempotencyKey }.toSet(),
+                    rejected = emptyMap(),
+                    nextCursor = 6L
+                )
+            }
             override suspend fun push(
                 url: String,
                 operations: List<PendingSyncOperationEntity>
@@ -140,6 +157,7 @@ class WorkerV1SyncCoordinatorTest {
 
         val success = result as? SyncPushResult.Success
             ?: throw AssertionError("Expected successful Worker v1 sync, got $result")
+        assertEquals(5L, versionsSent[idempotencyKey])
         assertEquals(1, success.countSynced)
         assertEquals(7L, success.updatedCursor)
         assertEquals(5L, pullAfterCursor)
