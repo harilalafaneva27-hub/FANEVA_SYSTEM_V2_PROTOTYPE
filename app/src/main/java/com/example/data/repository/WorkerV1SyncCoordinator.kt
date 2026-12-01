@@ -30,6 +30,11 @@ internal class WorkerV1SyncCoordinator(
 
     override suspend fun sync(baseUrl: String, session: UserSession): SyncPushResult {
         val initialCursor = cursorDao.getCursor() ?: SyncCursorEntity()
+        if (initialCursor.protocolVersion != 1) {
+            return SyncPushResult.PartialError(
+                0, 1, "WORKER_PROTOCOL_TRANSITION_REQUIRED; open/migrate the database before syncing."
+            )
+        }
         if (!initialCursor.isSimulatedOnline) {
             val count = pendingDao.getPendingOperationsSnapshot().count {
                 it.status == "PENDING" || it.status == "FAILED"
@@ -49,7 +54,9 @@ internal class WorkerV1SyncCoordinator(
         return try {
             pendingDao.recoverAbandonedSyncingOperations()
             val cursor = cursorDao.getCursor() ?: SyncCursorEntity()
-            var pending = pendingDao.getPendingOperationsSnapshot()
+            val outboxSnapshot = pendingDao.getPendingOperationsSnapshot()
+            val legacyBlockedCount = outboxSnapshot.count { it.status == "BLOCKED_LEGACY_V2" }
+            var pending = outboxSnapshot
                 .filter { it.status == "PENDING" || it.status == "FAILED" }
             val identityCount = database.remoteEntityIdentityDao().countAll()
 
@@ -151,7 +158,12 @@ internal class WorkerV1SyncCoordinator(
             }
             require(completedAllPages) { "WORKER_PULL_PAGE_LIMIT_REACHED" }
 
-            if (failedCount == 0) {
+            if (legacyBlockedCount > 0) {
+                SyncPushResult.PartialError(
+                    acknowledgedCount, legacyBlockedCount,
+                    "LEGACY_PROTOCOL_V2_OUTBOX_BLOCKED: old pending records are preserved; reconcile before manual resubmission."
+                )
+            } else if (failedCount == 0) {
                 SyncPushResult.Success(acknowledgedCount, pullCursor)
             } else {
                 SyncPushResult.PartialError(
