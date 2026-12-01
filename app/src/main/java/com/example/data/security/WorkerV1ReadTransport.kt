@@ -17,14 +17,7 @@ import java.net.URI
  * applying a bootstrap or event page must be coordinated with UUID mappings,
  * server versions and the cursor in one Room transaction by the sync repository.
  */
-internal class WorkerV1ReadTransport(
-    context: Context,
-    private val signer: DeviceRequestSigner = DeviceRequestSigner(),
-    private val client: OkHttpClient = OkHttpClient(),
-) {
-    private val sessions = WorkerSessionStore(context.applicationContext)
-    private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
-
+internal interface WorkerV1ReadGateway {
     data class PullPage(
         val events: List<JSONObject>,
         val nextCursor: Long,
@@ -32,7 +25,6 @@ internal class WorkerV1ReadTransport(
         val hasMore: Boolean,
         val raw: JSONObject,
     )
-
     data class BootstrapSnapshot(
         val products: List<JSONObject>,
         val customers: List<JSONObject>,
@@ -41,14 +33,31 @@ internal class WorkerV1ReadTransport(
         val storeIds: List<String>,
         val raw: JSONObject,
     )
-
     suspend fun pull(
         baseUrl: String,
         afterCursor: Long,
         limit: Int = 100,
         storeId: String? = null,
         throughCursor: Long? = null,
-    ): PullPage {
+    ): PullPage
+    suspend fun bootstrap(baseUrl: String, storeId: String? = null): BootstrapSnapshot
+}
+
+internal class WorkerV1ReadTransport(
+    context: Context,
+    private val signer: DeviceRequestSigner = DeviceRequestSigner(),
+    private val client: OkHttpClient = OkHttpClient(),
+) : WorkerV1ReadGateway {
+    private val sessions = WorkerSessionStore(context.applicationContext)
+    private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
+
+    override suspend fun pull(
+        baseUrl: String,
+        afterCursor: Long,
+        limit: Int = 100,
+        storeId: String? = null,
+        throughCursor: Long? = null,
+    ): WorkerV1ReadGateway.PullPage {
         require(afterCursor >= 0L) { "WORKER_PULL_CURSOR_INVALID" }
         require(limit in 1..200) { "WORKER_PULL_LIMIT_INVALID" }
         require(throughCursor == null || throughCursor >= afterCursor) {
@@ -74,10 +83,10 @@ internal class WorkerV1ReadTransport(
         require(response.has("hasMore") && response.opt("hasMore") is Boolean) {
             "WORKER_PULL_HAS_MORE_INVALID"
         }
-        return PullPage(events, next, high, response.getBoolean("hasMore"), response)
+        return WorkerV1ReadGateway.PullPage(events, next, high, response.getBoolean("hasMore"), response)
     }
 
-    suspend fun bootstrap(baseUrl: String, storeId: String? = null): BootstrapSnapshot {
+    override suspend fun bootstrap(baseUrl: String, storeId: String?): WorkerV1ReadGateway.BootstrapSnapshot {
         val body = JSONObject()
         if (storeId != null) body.put("storeId", storeId)
         val response = post(baseUrl, "/v1/sync/bootstrap", body)
@@ -102,7 +111,7 @@ internal class WorkerV1ReadTransport(
             } }
         }
         require(stores.isNotEmpty()) { "WORKER_BOOTSTRAP_STORES_EMPTY" }
-        return BootstrapSnapshot(
+        return WorkerV1ReadGateway.BootstrapSnapshot(
             products = rows("products"),
             customers = rows("customers"),
             stocks = rows("stocks"),
