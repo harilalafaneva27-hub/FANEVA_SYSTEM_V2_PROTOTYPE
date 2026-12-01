@@ -253,6 +253,7 @@ class FanevaViewModel(
         viewModelScope.launch {
             val result = authRepository.logoutWorker()
             if (result.isSuccess) {
+                syncRepository.setWorkerSession(null)
                 _authState.value = AuthUiState.SignedOut
                 _currentRole.value = UserRole.VENDEUR
                 _operatorName.value = ""
@@ -280,6 +281,7 @@ class FanevaViewModel(
         require(session.allowedStoreIds.isNotEmpty() && session.defaultStoreId in session.allowedStoreIds) {
             "WORKER_SESSION_STORE_GRANTS_INVALID"
         }
+        syncRepository.setWorkerSession(session)
         _authState.value = AuthUiState.SignedIn(session)
         _currentRole.value = session.role
         _activeStoreId.value = session.defaultStoreId
