@@ -5,6 +5,7 @@ import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import com.example.data.local.FanevaDatabase
 import com.example.data.local.entity.RemoteEntityIdentityEntity
+import com.example.data.local.entity.SaleEntity
 import com.example.data.repository.FanevaRepository
 import com.example.domain.model.CartItem
 import com.example.domain.model.PaymentMethod
@@ -55,7 +56,8 @@ class FanevaRepositoryRemoteIdentityTest {
             RemoteEntityIdentityEntity.CUSTOMER,
             localId
         )
-        val operation = database.pendingSyncDao().getPendingOperationsSnapshot().single()
+        val operation = database.pendingSyncDao().getPendingOperationsSnapshot()
+            .single { it.entityType == "CUSTOMER" }
         val payload = JSONObject(operation.payloadJson)
 
         assertNotNull(mapping)
@@ -164,7 +166,26 @@ class FanevaRepositoryRemoteIdentityTest {
         val mapping = database.remoteEntityIdentityDao().getByLocalId(
             RemoteEntityIdentityEntity.CUSTOMER, customerId
         )!!
-        database.customerDao().updateDebt(customerId, 10000.0)
+        // Debt is derived from completed CREDIT sales scoped to this store.
+        // Do not mutate the legacy global customers.currentDebt field in this test.
+        database.saleDao().insertSale(
+            SaleEntity(
+                id = UUID.randomUUID().toString(),
+                saleNumber = "VNT-DEBT-UUID-${UUID.randomUUID()}",
+                storeId = "A1",
+                customerId = customerId,
+                customerName = "Client dette",
+                sellerId = "seller-1",
+                sellerName = "Seller",
+                saleType = SaleType.CREDIT.name,
+                totalAmount = 10000.0,
+                paidAmount = 0.0,
+                remainingAmount = 10000.0,
+                paymentMethod = PaymentMethod.ESPECES.name,
+                status = "COMPLETED",
+                idempotencyKey = UUID.randomUUID().toString()
+            )
+        )
         val result = repository.recordDebtPayment(
             customerId = customerId,
             storeId = "A1",
