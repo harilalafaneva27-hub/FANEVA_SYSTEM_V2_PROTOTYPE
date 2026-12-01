@@ -36,9 +36,9 @@ internal interface WorkerV1ReadGateway {
     suspend fun pull(
         baseUrl: String,
         afterCursor: Long,
-        limit: Int,
-        storeId: String?,
-        throughCursor: Long?,
+        limit: Int = 100,
+        storeId: String? = null,
+        throughCursor: Long? = null,
     ): PullPage
     suspend fun bootstrap(baseUrl: String, storeId: String? = null): BootstrapSnapshot
 }
@@ -54,9 +54,9 @@ internal class WorkerV1ReadTransport(
     override suspend fun pull(
         baseUrl: String,
         afterCursor: Long,
-        limit: Int = 100,
-        storeId: String? = null,
-        throughCursor: Long? = null,
+        limit: Int,
+        storeId: String?,
+        throughCursor: Long?,
     ): WorkerV1ReadGateway.PullPage {
         require(afterCursor >= 0L) { "WORKER_PULL_CURSOR_INVALID" }
         require(limit in 1..200) { "WORKER_PULL_LIMIT_INVALID" }
