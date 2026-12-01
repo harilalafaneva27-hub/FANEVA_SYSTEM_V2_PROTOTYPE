@@ -57,7 +57,21 @@ class WorkerSessionStore(context: Context) {
     }
 
     @Synchronized
+    fun readSyncScopeFingerprint(): String? =
+        preferences.getString(KEY_SYNC_SCOPE_FINGERPRINT, null)
+
+    @Synchronized
+    fun saveSyncScopeFingerprint(fingerprint: String) {
+        require(fingerprint.matches(Regex("[a-f0-9]{64}"))) { "SYNC_SCOPE_FINGERPRINT_INVALID" }
+        check(preferences.edit().putString(KEY_SYNC_SCOPE_FINGERPRINT, fingerprint).commit()) {
+            "SYNC_SCOPE_FINGERPRINT_STORAGE_FAILED"
+        }
+    }
+
+    @Synchronized
     fun clear() {
+        // Keep the last sync-scope fingerprint across logout so a different
+        // principal/role/store grant forces a fresh bootstrap before pulling.
         preferences.edit().remove(KEY_CIPHERTEXT).remove(KEY_EXPIRES_AT).commit()
     }
 
@@ -90,6 +104,7 @@ class WorkerSessionStore(context: Context) {
         private const val PREFS = "faneva_v2_secure_session"
         private const val KEY_CIPHERTEXT = "access_token_ciphertext"
         private const val KEY_EXPIRES_AT = "access_token_expires_at"
+        private const val KEY_SYNC_SCOPE_FINGERPRINT = "sync_scope_fingerprint"
         private const val TRANSFORMATION = "AES/GCM/NoPadding"
         private const val IV_LENGTH = 12
         private const val TAG_BITS = 128
