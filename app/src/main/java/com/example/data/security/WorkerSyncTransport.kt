@@ -17,21 +17,24 @@ import java.net.URI
  * The same UTF-8 bytes are signed and sent; no request is issued without a
  * currently valid encrypted Worker session.
  */
-internal class WorkerSyncTransport(
-    context: Context,
-    private val signer: DeviceRequestSigner = DeviceRequestSigner(),
-    private val client: OkHttpClient = OkHttpClient(),
-) {
-    private val sessions = WorkerSessionStore(context.applicationContext)
-    private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
-
-    data class PushOutcome(
+internal interface WorkerV1PushGateway {
+    data class Outcome(
         val appliedKeys: Set<String>,
         val rejected: Map<String, String>,
         val nextCursor: Long?,
     )
+    suspend fun push(url: String, operations: List<PendingSyncOperationEntity>): Outcome
+}
 
-    suspend fun push(url: String, operations: List<PendingSyncOperationEntity>): PushOutcome =
+internal class WorkerSyncTransport(
+    context: Context,
+    private val signer: DeviceRequestSigner = DeviceRequestSigner(),
+    private val client: OkHttpClient = OkHttpClient(),
+) : WorkerV1PushGateway {
+    private val sessions = WorkerSessionStore(context.applicationContext)
+    private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
+
+    override suspend fun push(url: String, operations: List<PendingSyncOperationEntity>): WorkerV1PushGateway.Outcome =
         withContext(Dispatchers.IO) {
             val session = sessions.read() ?: error("WORKER_SESSION_REQUIRED")
             require(session.expiresAt > System.currentTimeMillis() / 1000L) {
@@ -62,7 +65,7 @@ internal class WorkerSyncTransport(
                 }
                 val expected = operations.map { it.idempotencyKey }.toSet()
                 val parsed = WorkerV1PushResponseParser.parse(responseBody, expected)
-                PushOutcome(parsed.appliedKeys, parsed.rejected, parsed.nextCursor)
+                WorkerV1PushGateway.Outcome(parsed.appliedKeys, parsed.rejected, parsed.nextCursor)
             }
         }
 
