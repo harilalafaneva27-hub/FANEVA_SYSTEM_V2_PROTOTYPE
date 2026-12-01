@@ -52,8 +52,17 @@ class FanevaViewModel(
     val operatorName: StateFlow<String> = _operatorName.asStateFlow()
 
     // Data streams from Room
-    val allProducts: StateFlow<List<ProductEntity>> = fanevaRepository.allProducts
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+    val allProducts: StateFlow<List<ProductEntity>> = combine(
+        fanevaRepository.allProducts,
+        authState
+    ) { rows, state ->
+        val session = (state as? AuthUiState.SignedIn)?.session
+        when {
+            session == null -> emptyList()
+            session.role == UserRole.VENDEUR -> rows.map { it.copy(purchasePrice = 0.0) }
+            else -> rows
+        }
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     val allStocks: StateFlow<List<StoreStockEntity>> = combine(
         fanevaRepository.allStocks,
@@ -83,17 +92,23 @@ class FanevaViewModel(
         fanevaRepository.allSales,
         authState
     ) { rows, state ->
-        val grants = (state as? AuthUiState.SignedIn)?.session?.allowedStoreIds.orEmpty()
-        rows.filter { it.storeId in grants }
+        val session = (state as? AuthUiState.SignedIn)?.session
+        when {
+            session == null -> emptyList()
+            session.role == UserRole.VENDEUR ->
+                rows.filter { it.storeId in session.allowedStoreIds && it.sellerId == session.id }
+            else -> rows.filter { it.storeId in session.allowedStoreIds }
+        }
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     val allMovements: StateFlow<List<StockMovementEntity>> = combine(
         fanevaRepository.allMovements,
         authState
     ) { rows, state ->
-        val grants = (state as? AuthUiState.SignedIn)?.session?.allowedStoreIds.orEmpty()
-        rows.filter { movement ->
-            listOfNotNull(movement.fromStoreId, movement.toStoreId).all { it in grants } &&
+        val session = (state as? AuthUiState.SignedIn)?.session
+        if (session == null || session.role == UserRole.VENDEUR) emptyList()
+        else rows.filter { movement ->
+            listOfNotNull(movement.fromStoreId, movement.toStoreId).all { it in session.allowedStoreIds } &&
                 (movement.fromStoreId != null || movement.toStoreId != null)
         }
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
@@ -394,6 +409,11 @@ class FanevaViewModel(
         onResult: (SaleValidationResult) -> Unit
     ) {
         viewModelScope.launch {
+            val session = (_authState.value as? AuthUiState.SignedIn)?.session
+            if (session == null) {
+                onResult(SaleValidationResult(isSuccess = false, errorMessage = "Session serveur requise."))
+                return@launch
+            }
             val idempotencyKey = _saleIdempotencyKey.value ?: UUID.randomUUID().toString().also { _saleIdempotencyKey.value = it }
             val result = fanevaRepository.processSale(
                 storeId = _activeStoreId.value,
@@ -402,8 +422,8 @@ class FanevaViewModel(
                 paymentMethod = paymentMethod,
                 customerId = customerId,
                 customerName = customerName,
-                sellerId = "USR-${_currentRole.value.code}",
-                sellerName = _operatorName.value,
+                sellerId = session.id,
+                sellerName = session.name,
                 paidAmount = paidAmount,
                 idempotencyKey = idempotencyKey
             )
