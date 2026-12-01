@@ -28,6 +28,9 @@ internal class WorkerV1RoomApplier(private val database: FanevaDatabase) {
         vendor: Boolean
     ): ApplyResult = database.withTransaction {
         require(cursor >= 0L) { "BOOTSTRAP_CURSOR_INVALID" }
+        require(database.pendingSyncDao().getPendingOperationsSnapshot().isEmpty()) {
+            "BOOTSTRAP_BLOCKED_PENDING_OUTBOX"
+        }
         validateStores(storeIds, authorizedStoreIds)
         require(storeIds.isNotEmpty()) { "BOOTSTRAP_STORES_EMPTY" }
 
@@ -182,6 +185,7 @@ internal class WorkerV1RoomApplier(private val database: FanevaDatabase) {
                         "PULL_CUSTOMER_ACCOUNT_STORE_OUT_OF_SCOPE"
                     }
                     val version = payload.requiredLong("version", 1L)
+                    require(version <= Int.MAX_VALUE.toLong()) { "PULL_CUSTOMER_ACCOUNT_VERSION_INVALID" }
                     if (versionIsNewer("CUSTOMER_ACCOUNT", serverId, store, version)) {
                         val customerId = requireLocalId(RemoteEntityIdentityEntity.CUSTOMER, serverId)
                         val limit = body.requiredLong("creditLimitMga", 0L)
@@ -253,7 +257,7 @@ internal class WorkerV1RoomApplier(private val database: FanevaDatabase) {
                 ?: error("REMOTE_PRODUCT_MAPPING_ORPHANED")
             database.productDao().updateProduct(existing.copy(
                 code = code, name = name, category = category,
-                purchasePrice = if (vendor) 0.0 else purchasePriceMga.toDouble(),
+                purchasePrice = if (vendor) existing.purchasePrice else purchasePriceMga.toDouble(),
                 sellingPrice = sellingPriceMga.toDouble(), isActive = active
             ))
         }
@@ -298,6 +302,8 @@ internal class WorkerV1RoomApplier(private val database: FanevaDatabase) {
 
     private suspend fun putVersion(type: String, id: String, store: String, version: Long) {
         require(version > 0L) { "REMOTE_SERVER_VERSION_INVALID" }
+        val current = database.remoteEntityServerVersionDao().get(type, id, store)?.serverVersion ?: 0L
+        require(version >= current) { "REMOTE_SERVER_VERSION_REGRESSION" }
         database.remoteEntityServerVersionDao().put(
             RemoteEntityServerVersionEntity(type, id, store, version)
         )
