@@ -175,7 +175,10 @@ interface StockMovementDao {
     @Query("SELECT * FROM stock_movements WHERE fromStoreId = :storeId OR toStoreId = :storeId ORDER BY createdAt DESC")
     fun getMovementsByStore(storeId: String): Flow<List<StockMovementEntity>>
 
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    @Query("SELECT * FROM stock_movements WHERE referenceId = :referenceId AND movementType = :movementType LIMIT 1")
+    suspend fun getMovementByReference(referenceId: String, movementType: String): StockMovementEntity?
+
+    @Insert(onConflict = OnConflictStrategy.ABORT)
     suspend fun insertMovement(movement: StockMovementEntity)
 }
 
@@ -195,6 +198,9 @@ interface DebtPaymentDao {
 
     @Query("SELECT * FROM debt_payments WHERE customerId=:customerId AND storeId=:storeId ORDER BY createdAt DESC")
     fun getPaymentsForCustomerInStore(customerId: Long, storeId: String): Flow<List<DebtPaymentEntity>>
+
+    @Query("SELECT * FROM debt_payments WHERE id = :id LIMIT 1")
+    suspend fun getPaymentById(id: String): DebtPaymentEntity?
 
     @Query("SELECT * FROM debt_payments WHERE idempotencyKey = :idempotencyKey LIMIT 1")
     suspend fun getPaymentByIdempotencyKey(idempotencyKey: String): DebtPaymentEntity?
