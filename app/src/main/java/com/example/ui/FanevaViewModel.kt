@@ -56,12 +56,7 @@ class FanevaViewModel(
         fanevaRepository.allProducts,
         authState
     ) { rows, state ->
-        val session = (state as? AuthUiState.SignedIn)?.session
-        when {
-            session == null -> emptyList()
-            session.role == UserRole.VENDEUR -> rows.map { it.copy(purchasePrice = 0.0) }
-            else -> rows
-        }
+        SessionDataProjection.products(rows, (state as? AuthUiState.SignedIn)?.session)
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     val allStocks: StateFlow<List<StoreStockEntity>> = combine(
@@ -92,25 +87,14 @@ class FanevaViewModel(
         fanevaRepository.allSales,
         authState
     ) { rows, state ->
-        val session = (state as? AuthUiState.SignedIn)?.session
-        when {
-            session == null -> emptyList()
-            session.role == UserRole.VENDEUR ->
-                rows.filter { it.storeId in session.allowedStoreIds && it.sellerId == session.id }
-            else -> rows.filter { it.storeId in session.allowedStoreIds }
-        }
+        SessionDataProjection.sales(rows, (state as? AuthUiState.SignedIn)?.session)
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     val allMovements: StateFlow<List<StockMovementEntity>> = combine(
         fanevaRepository.allMovements,
         authState
     ) { rows, state ->
-        val session = (state as? AuthUiState.SignedIn)?.session
-        if (session == null || session.role == UserRole.VENDEUR) emptyList()
-        else rows.filter { movement ->
-            listOfNotNull(movement.fromStoreId, movement.toStoreId).all { it in session.allowedStoreIds } &&
-                (movement.fromStoreId != null || movement.toStoreId != null)
-        }
+        SessionDataProjection.movements(rows, (state as? AuthUiState.SignedIn)?.session)
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     val pendingOperations: StateFlow<List<PendingSyncOperationEntity>> = syncRepository.pendingOperations
