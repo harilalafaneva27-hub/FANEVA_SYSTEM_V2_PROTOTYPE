@@ -245,4 +245,24 @@ class WorkerV1RoomApplierTest {
         assertEquals(5L, db.syncCursorDao().getCursor()!!.lastCursor)
     }
 
+    @Test fun historical_event_older_than_bootstrap_version_is_skipped_but_cursor_advances() = runBlocking {
+        bootstrap(cursor = 0L)
+        val oldBody = JSONObject().put("productCode", "SYNC-001")
+            .put("name", "Stale historical name").put("category", "Old")
+            .put("sellingPriceMga", 999).put("purchasePriceMga", 500).put("isActive", true)
+        val oldEvent = JSONObject().put("cursor", 1).put("storeId", "A1")
+            .put("entityType", "PRODUCT").put("entityId", productId)
+            .put("payload", JSONObject().put("entityId", productId).put("version", 1)
+                .put("payload", oldBody))
+        applier.applyPullPage(
+            events = listOf(oldEvent), afterCursor = 0L, nextCursor = 1L,
+            highWatermark = 5L, authorizedStoreIds = setOf("A1"), vendor = false
+        )
+        val product = db.productDao().getProductByCode("SYNC-001")!!
+        assertEquals("Produit serveur", product.name)
+        assertEquals(1200.0, product.sellingPrice, 0.0)
+        assertEquals(3L, db.remoteEntityServerVersionDao().get("PRODUCT", productId, "")!!.serverVersion)
+        assertEquals(1L, db.syncCursorDao().getCursor()!!.lastCursor)
+    }
+
 }
