@@ -1,5 +1,6 @@
 package com.example.data.repository
 
+import androidx.room.withTransaction
 import android.content.Context
 import com.example.data.local.FanevaDatabase
 import com.example.data.local.entity.PendingSyncOperationEntity
@@ -112,24 +113,41 @@ internal class WorkerV1SyncCoordinator(
                     break
                 }
                 val now = System.currentTimeMillis()
-                for (operation in batch) {
-                    when (operation.idempotencyKey) {
-                        in outcome.appliedKeys -> {
-                            pendingDao.updateOperation(operation.copy(
-                                status = "SYNCED", syncedAt = now, lastError = null
-                            ))
-                            acknowledgedCount++
+                try {
+                    database.withTransaction {
+                        for (operation in batch) {
+                            when (operation.idempotencyKey) {
+                                in outcome.appliedKeys -> {
+                                    persistAcknowledgedServerVersion(operation, outcome.appliedVersions[operation.idempotencyKey])
+                                    pendingDao.updateOperation(operation.copy(
+                                        status = "SYNCED", syncedAt = now, lastError = null
+                                    ))
+                                    acknowledgedCount++
+                                }
+                                in outcome.rejected.keys -> {
+                                    pendingDao.updateOperation(operation.copy(
+                                        status = "FAILED",
+                                        retryCount = operation.retryCount + 1,
+                                        lastError = outcome.rejected[operation.idempotencyKey]
+                                    ))
+                                    failedCount++
+                                }
+                                else -> error("WORKER_PUSH_RESULT_INCOMPLETE")
+                            }
                         }
-                        in outcome.rejected.keys -> {
-                            pendingDao.updateOperation(operation.copy(
-                                status = "FAILED",
-                                retryCount = operation.retryCount + 1,
-                                lastError = outcome.rejected[operation.idempotencyKey]
-                            ))
-                            failedCount++
-                        }
-                        else -> error("WORKER_PUSH_RESULT_INCOMPLETE")
                     }
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (error: Exception) {
+                    batch.forEach { operation ->
+                        pendingDao.updateOperation(operation.copy(
+                            status = "FAILED",
+                            retryCount = operation.retryCount + 1,
+                            lastError = error.message ?: "WORKER_PUSH_ACK_PERSIST_FAILED"
+                        ))
+                    }
+                    failedCount += batch.size
+                    break
                 }
             }
 
@@ -179,6 +197,43 @@ internal class WorkerV1SyncCoordinator(
                 maxOf(failedCount, 1),
                 error.message ?: "WORKER_V1_SYNC_FAILED"
             )
+        }
+    }
+
+    /**
+     * Persist the server's authoritative entity version atomically with the outbox ACK.
+     * Without this, a LOCAL_CREATED entity would keep retrying with expectedVersion=0
+     * after its first successful create and every later update would conflict.
+     */
+    private suspend fun persistAcknowledgedServerVersion(
+        operation: PendingSyncOperationEntity,
+        serverVersion: Long?
+    ) {
+        val type = operation.entityType
+        if (type !in setOf("PRODUCT", "CUSTOMER", "CUSTOMER_ACCOUNT", "STOCK")) return
+        val version = serverVersion ?: error("WORKER_PUSH_SERVER_VERSION_MISSING")
+        require(version > 0L) { "WORKER_PUSH_SERVER_VERSION_INVALID" }
+        val payload = org.json.JSONObject(operation.payloadJson)
+        val serverId = when (type) {
+            "PRODUCT", "STOCK" -> payload.optString("productId")
+            "CUSTOMER", "CUSTOMER_ACCOUNT" -> payload.optString("entityId")
+            else -> ""
+        }.trim()
+        require(serverId.isNotBlank() && serverId != "null") {
+            "WORKER_PUSH_SERVER_ID_MISSING"
+        }
+        val storeId = if (type == "CUSTOMER_ACCOUNT" || type == "STOCK") {
+            payload.optString("storeId").trim()
+        } else ""
+        val dao = database.remoteEntityServerVersionDao()
+        val current = dao.get(type, serverId, storeId)?.serverVersion ?: 0L
+        if (version > current) {
+            dao.put(com.example.data.local.entity.RemoteEntityServerVersionEntity(
+                entityType = type,
+                serverId = serverId,
+                storeId = storeId,
+                serverVersion = version
+            ))
         }
     }
 
