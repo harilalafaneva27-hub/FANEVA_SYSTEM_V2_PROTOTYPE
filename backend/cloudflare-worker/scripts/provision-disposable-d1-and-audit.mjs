@@ -61,7 +61,7 @@ function expectedSchemaDefinitions() {
   });
   if (result.error) throw result.error;
   assert.equal(result.status, 0,
-    "Could not build expected schema from the eight reviewed migrations: " + (result.stderr ?? ""));
+    "Could not build expected schema from the nine reviewed migrations: " + (result.stderr ?? ""));
   return JSON.parse(result.stdout);
 }
 
