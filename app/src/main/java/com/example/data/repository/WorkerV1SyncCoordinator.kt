@@ -90,7 +90,7 @@ internal class WorkerV1SyncCoordinator(
             for (batch in pending.chunked(50)) {
                 batch.forEach { pendingDao.updateOperation(it.copy(status = "SYNCING", lastError = null)) }
                 val outcome = try {
-                    pushTransport.push(origin, batch)
+                    pushTransport.pushWithVersions(origin, batch, resolveExpectedVersions(batch))
                 } catch (cancelled: CancellationException) {
                     throw cancelled
                 } catch (error: Exception) {
@@ -168,6 +168,51 @@ internal class WorkerV1SyncCoordinator(
                 error.message ?: "WORKER_V1_SYNC_FAILED"
             )
         }
+    }
+
+    /**
+     * Optimistic concurrency is keyed by the exact server UUID and store scope.
+     * Only LOCAL_CREATED rows without a server version may start at version 0;
+     * imported identities without a version are treated as corrupt and blocked.
+     */
+    private suspend fun resolveExpectedVersions(
+        operations: List<PendingSyncOperationEntity>
+    ): Map<String, Long> {
+        val identityDao = database.remoteEntityIdentityDao()
+        val versionDao = database.remoteEntityServerVersionDao()
+        return operations.mapNotNull { operation ->
+            val type = operation.entityType
+            if (type !in setOf("PRODUCT", "CUSTOMER", "CUSTOMER_ACCOUNT", "STOCK")) {
+                return@mapNotNull null
+            }
+            val payload = org.json.JSONObject(operation.payloadJson)
+            val serverId = when (type) {
+                "PRODUCT", "STOCK" -> payload.optString("productId")
+                "CUSTOMER", "CUSTOMER_ACCOUNT" -> payload.optString("entityId")
+                else -> ""
+            }.trim()
+            require(serverId.isNotBlank() && serverId != "null") {
+                "EXPECTED_VERSION_SERVER_ID_MISSING"
+            }
+            val identityType = if (type == "PRODUCT" || type == "STOCK") "PRODUCT" else "CUSTOMER"
+            val identity = identityDao.getByServerId(identityType, serverId)
+                ?: error("EXPECTED_VERSION_IDENTITY_MAPPING_MISSING")
+            val storeId = if (type == "CUSTOMER_ACCOUNT" || type == "STOCK") {
+                payload.optString("storeId").trim().also {
+                    require(it in setOf("A1", "A2", "A3", "A4", "A5")) {
+                        "EXPECTED_VERSION_STORE_INVALID"
+                    }
+                }
+            } else ""
+            val version = versionDao.get(type, serverId, storeId)?.serverVersion
+                ?: if (identity.origin == com.example.data.local.entity.RemoteEntityIdentityEntity.LOCAL_CREATED) {
+                    0L
+                } else {
+                    error("EXPECTED_VERSION_SERVER_VERSION_MISSING")
+                }
+            require(version >= 0L) { "EXPECTED_VERSION_INVALID" }
+            operation.idempotencyKey to version
+        }.toMap()
     }
 
     companion object {
