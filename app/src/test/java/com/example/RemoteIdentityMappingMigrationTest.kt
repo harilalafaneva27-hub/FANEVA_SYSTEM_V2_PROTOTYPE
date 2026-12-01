@@ -10,6 +10,7 @@ import com.example.data.local.FanevaDatabase
 import com.example.data.local.MIGRATION_3_4
 import com.example.data.local.MIGRATION_4_5
 import com.example.data.local.MIGRATION_5_6
+import com.example.data.local.MIGRATION_6_7
 import com.example.data.repository.RemoteIdentityMappingStore
 import com.example.data.local.entity.RemoteEntityIdentityEntity
 import org.json.JSONArray
@@ -134,12 +135,13 @@ class RemoteIdentityMappingMigrationTest {
             FanevaDatabase.MIGRATION_2_3,
             MIGRATION_3_4,
             MIGRATION_4_5,
-            MIGRATION_5_6
+            MIGRATION_5_6,
+            MIGRATION_6_7
         ).build()
 
         try {
             val db = roomDb.openHelper.writableDatabase
-            assertEquals(6, db.version)
+            assertEquals(7, db.version)
 
             db.query("SELECT id, code FROM products WHERE id = 7").use {
                 assertTrue(it.moveToFirst())
@@ -173,6 +175,10 @@ class RemoteIdentityMappingMigrationTest {
             db.query(
                 "SELECT name FROM sqlite_master WHERE type='index' AND name='index_remote_entity_identities_entityType_serverId'"
             ).use { assertTrue("UUID uniqueness index missing", it.moveToFirst()) }
+
+            db.query("SELECT name FROM sqlite_master WHERE type='table' AND name='remote_entity_server_versions'").use {
+                assertTrue("Server version table missing after 6→7", it.moveToFirst())
+            }
 
             runBlocking {
                 assertNull(
