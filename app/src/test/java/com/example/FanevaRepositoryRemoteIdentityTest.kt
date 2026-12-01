@@ -61,7 +61,7 @@ class FanevaRepositoryRemoteIdentityTest {
         val payload = JSONObject(operation.payloadJson)
 
         assertNotNull(mapping)
-        assertEquals(mapping!!.serverId, payload.getString("customerId"))
+        assertEquals(mapping!!.serverId, payload.getString("entityId"))
         assertTrue(UUID.fromString(operation.mutationId).toString() == operation.mutationId)
         assertTrue(UUID.fromString(operation.idempotencyKey).toString() == operation.idempotencyKey)
     }
