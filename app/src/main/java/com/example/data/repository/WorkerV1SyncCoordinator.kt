@@ -91,7 +91,7 @@ internal class WorkerV1SyncCoordinator(
                         ))
                     }
                     failedCount += batch.size
-                    continue
+                    break
                 }
                 val now = System.currentTimeMillis()
                 for (operation in batch) {
@@ -121,6 +121,9 @@ internal class WorkerV1SyncCoordinator(
             var completedAllPages = false
             for (pageIndex in 0 until MAX_PULL_PAGES) {
                 val page = readTransport.pull(origin, afterCursor = pullCursor, limit = PULL_PAGE_SIZE)
+                if (page.hasMore) require(page.nextCursor > pullCursor) {
+                    "WORKER_PULL_CURSOR_STALLED"
+                }
                 applier.applyPullPage(
                     events = page.events,
                     afterCursor = pullCursor,
@@ -133,9 +136,6 @@ internal class WorkerV1SyncCoordinator(
                 if (!page.hasMore) {
                     completedAllPages = true
                     break
-                }
-                require(page.nextCursor > page.highWatermark - 0L || page.events.isNotEmpty()) {
-                    "WORKER_PULL_CURSOR_STALLED"
                 }
             }
             require(completedAllPages) { "WORKER_PULL_PAGE_LIMIT_REACHED" }
