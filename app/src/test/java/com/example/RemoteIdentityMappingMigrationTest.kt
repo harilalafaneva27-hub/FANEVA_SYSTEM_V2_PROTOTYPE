@@ -11,6 +11,7 @@ import com.example.data.local.MIGRATION_3_4
 import com.example.data.local.MIGRATION_4_5
 import com.example.data.local.MIGRATION_5_6
 import com.example.data.local.MIGRATION_6_7
+import com.example.data.local.MIGRATION_7_8
 import com.example.data.repository.RemoteIdentityMappingStore
 import com.example.data.local.entity.RemoteEntityIdentityEntity
 import org.json.JSONArray
@@ -136,12 +137,13 @@ class RemoteIdentityMappingMigrationTest {
             MIGRATION_3_4,
             MIGRATION_4_5,
             MIGRATION_5_6,
-            MIGRATION_6_7
+            MIGRATION_6_7,
+            MIGRATION_7_8
         ).build()
 
         try {
             val db = roomDb.openHelper.writableDatabase
-            assertEquals(7, db.version)
+            assertEquals(8, db.version)
 
             db.query("SELECT id, code FROM products WHERE id = 7").use {
                 assertTrue(it.moveToFirst())
@@ -166,7 +168,18 @@ class RemoteIdentityMappingMigrationTest {
             ).use {
                 assertTrue(it.moveToFirst())
                 assertEquals("legacy-mutation", it.getString(0))
-                assertEquals("PENDING", it.getString(1))
+                assertEquals("BLOCKED_LEGACY_V2", it.getString(1))
+            }
+            db.query(
+                "SELECT lastError FROM pending_sync_operations WHERE mutationId = 'legacy-mutation'"
+            ).use {
+                assertTrue(it.moveToFirst())
+                assertTrue(it.getString(0).contains("LEGACY_PROTOCOL_V2_QUARANTINED"))
+            }
+            db.query("SELECT lastCursor, protocolVersion FROM sync_cursor WHERE id = 1").use {
+                assertTrue(it.moveToFirst())
+                assertEquals(0L, it.getLong(0))
+                assertEquals(1, it.getInt(1))
             }
 
             db.query(
