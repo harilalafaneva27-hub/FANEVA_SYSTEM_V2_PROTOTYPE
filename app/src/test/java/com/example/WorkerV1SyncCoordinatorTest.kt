@@ -214,7 +214,8 @@ class WorkerV1SyncCoordinatorTest {
         assertTrue(result is SyncPushResult.Success)
         assertEquals(0L, pullAfterCursor)
         assertEquals(5L, result.updatedCursor)
+        val importedProduct = db.productDao().getProductByCode("SERVER-1")!!
         assertEquals(productServerId, db.remoteEntityIdentityDao()
-            .getByLocalId(RemoteEntityIdentityEntity.PRODUCT, 1L)?.serverId)
+            .getByLocalId(RemoteEntityIdentityEntity.PRODUCT, importedProduct.id)?.serverId)
     }
 }
