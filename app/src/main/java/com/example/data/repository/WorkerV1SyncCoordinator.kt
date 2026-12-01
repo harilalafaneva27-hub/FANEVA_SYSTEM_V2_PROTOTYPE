@@ -243,8 +243,9 @@ internal class WorkerV1SyncCoordinator(
 
     /**
      * Optimistic concurrency is keyed by the exact server UUID and store scope.
-     * Only LOCAL_CREATED rows without a server version may start at version 0;
-     * imported identities without a version are treated as corrupt and blocked.
+     * Global entities may start at zero only when LOCAL_CREATED. Store-scoped rows
+     * may start at zero for LOCAL_CREATED entities or when the scoped local row is
+     * absent; imported existing scoped rows without a version are blocked.
      */
     private suspend fun resolveExpectedVersions(
         operations: List<PendingSyncOperationEntity>,
