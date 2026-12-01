@@ -89,6 +89,10 @@ class RemoteIdentityMappingMigrationTest {
                     """.trimIndent()
                 )
                 db.execSQL(
+                    "INSERT INTO sync_cursor (id, lastCursor, stagingApiUrl, isSimulatedOnline, lastSyncTimestamp) " +
+                        "VALUES (1, 9876, 'https://legacy.example.test', 1, 5000)"
+                )
+                db.execSQL(
                     """
                     INSERT INTO pending_sync_operations
                     (mutationId, entityType, action, payloadJson, idempotencyKey,
