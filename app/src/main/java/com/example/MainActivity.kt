@@ -43,11 +43,15 @@ class MainActivity : ComponentActivity() {
                         database,
                         BuildConfig.WORKER_BASE_URL
                     ),
-                    workerBaseUrl = BuildConfig.WORKER_BASE_URL
+                    workerBaseUrl = BuildConfig.WORKER_BASE_URL,
+                    workerSyncEnabled = BuildConfig.WORKER_SYNC_ENABLED
                 )
 
                 // No default/staging URL. Invalid or empty configuration leaves auth networking disabled.
-                val workerAuth = BuildConfig.WORKER_BASE_URL.takeIf { it.isNotBlank() }?.let { origin ->
+                val workerAuth = BuildConfig.WORKER_SYNC_ENABLED
+                    .takeIf { it }
+                    ?.let { BuildConfig.WORKER_BASE_URL.takeIf(String::isNotBlank) }
+                    ?.let { origin ->
                     runCatching {
                         val transport = WorkerAuthTransport(origin, DeviceRequestSigner())
                         WorkerBackedAuthRepository(
