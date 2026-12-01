@@ -608,6 +608,45 @@ describe("D1-backed authoritative business handlers", () => {
       .bind(admin.customerId).first()).toEqual({credit_limit_mga:90000});
   });
 
+  it("atomically aborts a credit sale when the in-batch credit guard detects a concurrent limit overrun", async () => {
+    const f = await fixture();
+    await db.prepare("UPDATE business_customer_store_accounts SET credit_limit_mga=2500 WHERE customer_id=?1 AND store_id='A1'")
+      .bind(f.customerId).run();
+    const mutation = saleMutation(f);
+
+    // Simulate another committed credit sale after this request's preflight
+    // balance read but immediately before its D1 batch begins.
+    const racingDb = {
+      prepare: db.prepare.bind(db),
+      batch: async (statements: D1PreparedStatement[]) => {
+        await db.prepare("INSERT INTO business_customer_ledger
+          (ledger_entry_id,customer_id,entry_type,delta_mga,actor_principal_id,created_at,store_id)
+          VALUES(?1,?2,'CREDIT_SALE',1000,?3,?4,'A1')")
+          .bind(uuid(), f.customerId, f.session.principalId, now).run();
+        return db.batch(statements);
+      }
+    } as unknown as D1Database;
+
+    // Preflight sees 0 + 1,800 <= 2,500. The batch guard sees the
+    // concurrently committed 1,000 + 1,800 > 2,500 and must fail its CHECK.
+    await expect(applyBusinessSale({ DB: racingDb }, f.session, mutation, now))
+      .rejects.toThrow("SALE_D1_BATCH_FAILED");
+
+    expect(await db.prepare("SELECT quantity,version FROM business_stock WHERE store_id='A1' AND product_id=?1")
+      .bind(f.productId).first()).toEqual({ quantity: 10, version: 1 });
+    expect(await db.prepare("SELECT COUNT(*) AS n FROM business_sales WHERE sale_id=?1")
+      .bind(mutation.entityId).first()).toEqual({ n: 0 });
+    expect(await db.prepare("SELECT COUNT(*) AS n FROM business_customer_ledger WHERE customer_id=?1 AND store_id='A1'")
+      .bind(f.customerId).first()).toEqual({ n: 1 });
+    expect(await db.prepare("SELECT COUNT(*) AS n FROM business_customer_ledger WHERE delta_mga=-1")
+      .first()).toEqual({ n: 0 });
+    expect(await db.prepare("SELECT COUNT(*) AS n FROM business_stock_movements WHERE reference_id=?1")
+      .bind(mutation.entityId).first()).toEqual({ n: 0 });
+    expect(await db.prepare("SELECT COUNT(*) AS n FROM sync_events WHERE entity_id=?1 AND entity_type='SALE'")
+      .bind(mutation.entityId).first()).toEqual({ n: 0 });
+    expect(await db.prepare("SELECT COUNT(*) AS n FROM sync_mutations WHERE idempotency_key=?1")
+      .bind(mutation.idempotencyKey).first()).toEqual({ n: 0 });
+  });
   it("isolates the same customer's credit limit and debt between A1 and A2", async () => {
     const f = await fixture();
     await db.prepare("UPDATE business_customer_store_accounts SET credit_limit_mga=3000 WHERE customer_id=?1 AND store_id='A1'")
