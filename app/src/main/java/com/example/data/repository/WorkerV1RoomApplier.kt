@@ -329,8 +329,8 @@ internal class WorkerV1RoomApplier(private val database: FanevaDatabase) {
                     require(fromStore != toStore && store in setOf(fromStore, toStore)) {
                         "PULL_TRANSFER_STORE_MISMATCH"
                     }
-                    require(fromStore in authorizedStoreIds && toStore.matches(Regex("A[1-5]"))) {
-                        "PULL_TRANSFER_SCOPE_INVALID"
+                    require(fromStore.matches(Regex("A[1-5]")) && toStore.matches(Regex("A[1-5]"))) {
+                        "PULL_TRANSFER_STORE_ID_INVALID"
                     }
                     val actor = payload.requiredString("actorPrincipalId")
                     val quantity = payload.requiredLong("quantity", 1L)
@@ -498,6 +498,7 @@ internal class WorkerV1RoomApplier(private val database: FanevaDatabase) {
     private suspend fun versionIsNewer(type: String, id: String, store: String, incoming: Long): Boolean {
         require(incoming > 0L) { "REMOTE_SERVER_VERSION_INVALID" }
         val current = database.remoteEntityServerVersionDao().get(type, id, store)?.serverVersion ?: 0L
+        require(incoming >= current) { "REMOTE_SERVER_VERSION_REGRESSION" }
         return incoming > current
     }
 
