@@ -7,6 +7,7 @@ import com.example.data.local.FanevaDatabase
 import com.example.data.local.entity.CustomerEntity
 import com.example.data.local.entity.CustomerStoreAccountEntity
 import com.example.data.local.entity.RemoteEntityIdentityEntity
+import com.example.data.local.entity.PendingSyncOperationEntity
 import com.example.data.repository.WorkerV1RoomApplier
 import kotlinx.coroutines.runBlocking
 import org.json.JSONArray
@@ -64,6 +65,21 @@ class WorkerV1RoomApplierTest {
         assertEquals(productId, mapping.serverId)
         assertEquals(3L, db.remoteEntityServerVersionDao().get("PRODUCT", productId, "")!!.serverVersion)
         assertEquals(8, db.storeStockDao().getStock(product.id, "A1")!!.quantity)
+        assertEquals(5L, db.syncCursorDao().getCursor()!!.lastCursor)
+    }
+
+    @Test fun bootstrap_ignores_already_acknowledged_outbox_history() = runBlocking {
+        db.pendingSyncDao().insertOperation(
+            PendingSyncOperationEntity(
+                mutationId = UUID.randomUUID().toString(),
+                entityType = "PRODUCT",
+                action = "UPSERT",
+                payloadJson = "{}",
+                idempotencyKey = UUID.randomUUID().toString(),
+                status = "SYNCED"
+            )
+        )
+        bootstrap()
         assertEquals(5L, db.syncCursorDao().getCursor()!!.lastCursor)
     }
 
