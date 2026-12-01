@@ -118,6 +118,37 @@ class WorkerV1BusinessMutationAdapterTest {
         assertEquals(17, mutation.getJSONObject("payload").getInt("quantity"))
     }
 
+    @Test fun pushUsesPersistedExpectedVersionForAllVersionedBusinessTypes() {
+        val product = operation("PRODUCT",
+            """{"productId":"cccccccc-cccc-4ccc-8ccc-cccccccccccc","code":"P","name":"P","category":"","purchasePriceMga":1,"sellingPriceMga":2}""",
+            action = "UPSERT")
+        val customer = operation("CUSTOMER",
+            """{"entityId":"dddddddd-dddd-4ddd-8ddd-dddddddddddd","displayName":"C","phone":"","address":""}""",
+            key = "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee", action = "UPSERT")
+        val account = operation("CUSTOMER_ACCOUNT",
+            """{"entityId":"dddddddd-dddd-4ddd-8ddd-dddddddddddd","storeId":"A2","creditLimitMga":10}""",
+            key = "ffffffff-ffff-4fff-8fff-ffffffffffff", action = "UPSERT")
+        val stock = operation("STOCK",
+            """{"productId":"cccccccc-cccc-4ccc-8ccc-cccccccccccc","storeId":"A2","quantity":9}""",
+            key = "11111111-1111-4111-8111-111111111111", action = "SET")
+        val versions = mapOf(
+            product.idempotencyKey to 3L,
+            customer.idempotencyKey to 7L,
+            account.idempotencyKey to 2L,
+            stock.idempotencyKey to 11L
+        )
+        val body = WorkerV1BusinessMutationAdapter.pushRequest(
+            listOf(product, customer, account, stock), versions
+        )
+        val mutations = body.getJSONArray("mutations")
+        val actual = (0 until mutations.length()).associate {
+            val mutation = mutations.getJSONObject(it)
+            mutation.getString("entityType") to mutation.getLong("expectedVersion")
+        }
+        assertEquals(mapOf("PRODUCT" to 3L, "CUSTOMER" to 7L,
+            "CUSTOMER_ACCOUNT" to 2L, "STOCK" to 11L), actual)
+    }
+
     @Test fun pushOrdersCatalogAndStoreDependenciesBeforeBusinessTransactions() {
         val product = operation("PRODUCT",
             """{"productId":"cccccccc-cccc-4ccc-8ccc-cccccccccccc","code":"P","name":"P","category":"","purchasePriceMga":1,"sellingPriceMga":2}""",
