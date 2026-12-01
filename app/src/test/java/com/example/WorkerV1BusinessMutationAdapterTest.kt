@@ -6,7 +6,12 @@ import com.example.data.repository.WorkerV1PushResponseParser
 import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
 
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [36])
 class WorkerV1BusinessMutationAdapterTest {
     private fun operation(type: String, payload: String, key: String = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa") =
         PendingSyncOperationEntity(
