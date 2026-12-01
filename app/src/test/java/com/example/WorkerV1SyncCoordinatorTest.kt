@@ -41,13 +41,13 @@ class WorkerV1SyncCoordinatorTest {
 
     @After fun close() = db.close()
 
-    private fun session() = UserSession(
+    private fun session(stores: Set<String> = setOf("A1")) = UserSession(
         id = "usr_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         name = "Admin",
         email = "admin",
         role = UserRole.ADMIN,
         defaultStoreId = "A1",
-        allowedStoreIds = setOf("A1")
+        allowedStoreIds = stores
     )
 
     @Test fun push_acknowledgement_is_followed_by_transactional_pull_and_cursor_update() = runBlocking {
@@ -237,5 +237,136 @@ class WorkerV1SyncCoordinatorTest {
         val importedProduct = db.productDao().getProductByCode("SERVER-1")!!
         assertEquals(productServerId, db.remoteEntityIdentityDao()
             .getByLocalId(RemoteEntityIdentityEntity.PRODUCT, importedProduct.id)?.serverId)
+    } 
+    @Test fun imported_global_identities_can_create_missing_store_scoped_rows_at_version_zero() = runBlocking {
+        val productServerId = "cccccccc-cccc-4ccc-8ccc-cccccccccccc"
+        val customerServerId = "dddddddd-dddd-4ddd-8ddd-dddddddddddd"
+        val productLocalId = db.productDao().insertProduct(
+            ProductEntity(code = "IMPORTED-1", name = "Imported product", category = "Test",
+                purchasePrice = 100.0, sellingPrice = 200.0)
+        )
+        val customerLocalId = db.customerDao().insertCustomer(
+            com.example.data.local.entity.CustomerEntity(name = "Imported customer",
+                phone = "", address = "", creditLimit = 0.0)
+        )
+        db.remoteEntityIdentityDao().insertIfAbsent(
+            RemoteEntityIdentityEntity(RemoteEntityIdentityEntity.PRODUCT, productLocalId,
+                productServerId, RemoteEntityIdentityEntity.SERVER_IMPORTED)
+        )
+        db.remoteEntityIdentityDao().insertIfAbsent(
+            RemoteEntityIdentityEntity(RemoteEntityIdentityEntity.CUSTOMER, customerLocalId,
+                customerServerId, RemoteEntityIdentityEntity.SERVER_IMPORTED)
+        )
+        val accountKey = UUID.randomUUID().toString()
+        val stockKey = UUID.randomUUID().toString()
+        val operations = listOf(
+            PendingSyncOperationEntity(
+                mutationId = UUID.randomUUID().toString(), entityType = "CUSTOMER_ACCOUNT",
+                action = "UPSERT",
+                payloadJson = JSONObject().put("entityId", customerServerId)
+                    .put("storeId", "A2").put("creditLimitMga", 500).put("status", "ACTIVE").toString(),
+                idempotencyKey = accountKey
+            ),
+            PendingSyncOperationEntity(
+                mutationId = UUID.randomUUID().toString(), entityType = "STOCK",
+                action = "SET",
+                payloadJson = JSONObject().put("productId", productServerId)
+                    .put("storeId", "A2").put("quantity", 8).toString(),
+                idempotencyKey = stockKey
+            )
+        )
+        operations.forEach { db.pendingSyncDao().insertOperation(it) }
+        var sentVersions: Map<String, Long> = emptyMap()
+        var pushCalled = false
+        val push = object : WorkerV1PushGateway {
+            override suspend fun pushWithVersions(
+                url: String, operations: List<PendingSyncOperationEntity>,
+                expectedVersions: Map<String, Long>
+            ): WorkerV1PushGateway.Outcome {
+                pushCalled = true
+                sentVersions = expectedVersions
+                return WorkerV1PushGateway.Outcome(
+                    appliedKeys = operations.map { it.idempotencyKey }.toSet(),
+                    rejected = emptyMap(), nextCursor = 0L
+                )
+            }
+            override suspend fun push(
+                url: String, operations: List<PendingSyncOperationEntity>
+            ) = error("Expected version-aware push")
+        }
+        val read = object : WorkerV1ReadGateway {
+            override suspend fun pull(
+                baseUrl: String, afterCursor: Long, limit: Int, storeId: String?, throughCursor: Long?
+            ) = WorkerV1ReadGateway.PullPage(
+                events = emptyList(), nextCursor = afterCursor, highWatermark = afterCursor,
+                hasMore = false, raw = JSONObject()
+            )
+            override suspend fun bootstrap(baseUrl: String, storeId: String?) =
+                error("Unexpected bootstrap")
+        }
+        val coordinator = WorkerV1SyncCoordinator(
+            context = ApplicationProvider.getApplicationContext(), database = db,
+            configuredBaseUrl = "https://worker.example.test", pushTransport = push, readTransport = read
+        )
+
+        val result = coordinator.sync("https://worker.example.test", session(setOf("A1", "A2")))
+
+        assertTrue("Expected push to run for new scoped rows", pushCalled)
+        assertEquals(0L, sentVersions[accountKey])
+        assertEquals(0L, sentVersions[stockKey])
+        assertTrue(result is SyncPushResult.Success)
     }
+
+    @Test fun existing_store_scoped_rows_without_server_versions_fail_closed() = runBlocking {
+        val productServerId = "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee"
+        val productLocalId = db.productDao().insertProduct(
+            ProductEntity(code = "IMPORTED-2", name = "Imported product 2", category = "Test",
+                purchasePrice = 100.0, sellingPrice = 200.0)
+        )
+        db.remoteEntityIdentityDao().insertIfAbsent(
+            RemoteEntityIdentityEntity(RemoteEntityIdentityEntity.PRODUCT, productLocalId,
+                productServerId, RemoteEntityIdentityEntity.SERVER_IMPORTED)
+        )
+        db.storeStockDao().insertOrUpdateStock(
+            com.example.data.local.entity.StoreStockEntity("A2", productLocalId, 3)
+        )
+        val key = UUID.randomUUID().toString()
+        db.pendingSyncDao().insertOperation(PendingSyncOperationEntity(
+            mutationId = UUID.randomUUID().toString(), entityType = "STOCK", action = "SET",
+            payloadJson = JSONObject().put("productId", productServerId)
+                .put("storeId", "A2").put("quantity", 4).toString(),
+            idempotencyKey = key
+        ))
+        var pushCalled = false
+        val push = object : WorkerV1PushGateway {
+            override suspend fun pushWithVersions(
+                url: String, operations: List<PendingSyncOperationEntity>,
+                expectedVersions: Map<String, Long>
+            ): WorkerV1PushGateway.Outcome {
+                pushCalled = true
+                return WorkerV1PushGateway.Outcome(operations.map { it.idempotencyKey }.toSet(),
+                    emptyMap(), 0L)
+            }
+            override suspend fun push(url: String, operations: List<PendingSyncOperationEntity>) =
+                error("Expected version-aware push")
+        }
+        val read = object : WorkerV1ReadGateway {
+            override suspend fun pull(
+                baseUrl: String, afterCursor: Long, limit: Int, storeId: String?, throughCursor: Long?
+            ) = WorkerV1ReadGateway.PullPage(emptyList(), afterCursor, afterCursor, false, JSONObject())
+            override suspend fun bootstrap(baseUrl: String, storeId: String?) =
+                error("Unexpected bootstrap")
+        }
+        val coordinator = WorkerV1SyncCoordinator(
+            context = ApplicationProvider.getApplicationContext(), database = db,
+            configuredBaseUrl = "https://worker.example.test", pushTransport = push, readTransport = read
+        )
+
+        val result = coordinator.sync("https://worker.example.test", session(setOf("A1", "A2")))
+
+        assertTrue("Existing scoped row with missing version must not be pushed", !pushCalled)
+        assertTrue(result is SyncPushResult.PartialError)
+        assertEquals("FAILED", db.pendingSyncDao().getPendingOperationsSnapshot().single().status)
+    }
+
 }
