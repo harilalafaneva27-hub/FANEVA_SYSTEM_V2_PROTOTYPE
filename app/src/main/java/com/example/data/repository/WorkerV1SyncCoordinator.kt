@@ -97,7 +97,7 @@ internal class WorkerV1SyncCoordinator(
             for (batch in pending.chunked(50)) {
                 batch.forEach { pendingDao.updateOperation(it.copy(status = "SYNCING", lastError = null)) }
                 val outcome = try {
-                    pushTransport.pushWithVersions(origin, batch, resolveExpectedVersions(batch))
+                    pushTransport.pushWithVersions(origin, batch, resolveExpectedVersions(batch, session.allowedStoreIds))
                 } catch (cancelled: CancellationException) {
                     throw cancelled
                 } catch (error: Exception) {
@@ -188,7 +188,8 @@ internal class WorkerV1SyncCoordinator(
      * imported identities without a version are treated as corrupt and blocked.
      */
     private suspend fun resolveExpectedVersions(
-        operations: List<PendingSyncOperationEntity>
+        operations: List<PendingSyncOperationEntity>,
+        authorizedStoreIds: Set<String>
     ): Map<String, Long> {
         val identityDao = database.remoteEntityIdentityDao()
         val versionDao = database.remoteEntityServerVersionDao()
@@ -214,14 +215,38 @@ internal class WorkerV1SyncCoordinator(
                     require(it in setOf("A1", "A2", "A3", "A4", "A5")) {
                         "EXPECTED_VERSION_STORE_INVALID"
                     }
+                    require(it in authorizedStoreIds) {
+                        "EXPECTED_VERSION_STORE_OUT_OF_SCOPE"
+                    }
                 }
             } else ""
-            val version = versionDao.get(type, serverId, storeId)?.serverVersion
-                ?: if (identity.origin == com.example.data.local.entity.RemoteEntityIdentityEntity.LOCAL_CREATED) {
-                    0L
-                } else {
-                    error("EXPECTED_VERSION_SERVER_VERSION_MISSING")
+            val persistedVersion = versionDao.get(type, serverId, storeId)?.serverVersion
+            val version = persistedVersion ?: when (type) {
+                // These entities have global identity and global server versions.
+                "PRODUCT", "CUSTOMER" -> {
+                    if (identity.origin == com.example.data.local.entity.RemoteEntityIdentityEntity.LOCAL_CREATED) {
+                        0L
+                    } else {
+                        error("EXPECTED_VERSION_SERVER_VERSION_MISSING")
+                    }
                 }
+                // These entities are scoped by store. A globally imported product/customer
+                // can legitimately have no row yet in this particular store. Only treat
+                // that as a create when the corresponding local scoped row is also absent.
+                "STOCK" -> {
+                    require(database.storeStockDao().getStock(identity.localId, storeId) == null) {
+                        "EXPECTED_VERSION_SERVER_VERSION_MISSING"
+                    }
+                    0L
+                }
+                "CUSTOMER_ACCOUNT" -> {
+                    require(database.customerDao().getCustomerStoreAccountEntity(identity.localId, storeId) == null) {
+                        "EXPECTED_VERSION_SERVER_VERSION_MISSING"
+                    }
+                    0L
+                }
+                else -> error("EXPECTED_VERSION_ENTITY_UNSUPPORTED")
+            }
             require(version >= 0L) { "EXPECTED_VERSION_INVALID" }
             operation.idempotencyKey to version
         }.toMap()
