@@ -619,9 +619,9 @@ describe("D1-backed authoritative business handlers", () => {
     const racingDb = {
       prepare: db.prepare.bind(db),
       batch: async (statements: D1PreparedStatement[]) => {
-        await db.prepare("INSERT INTO business_customer_ledger
+        await db.prepare(`INSERT INTO business_customer_ledger
           (ledger_entry_id,customer_id,entry_type,delta_mga,actor_principal_id,created_at,store_id)
-          VALUES(?1,?2,'CREDIT_SALE',1000,?3,?4,'A1')")
+          VALUES(?1,?2,'CREDIT_SALE',1000,?3,?4,'A1')`)
           .bind(uuid(), f.customerId, f.session.principalId, now).run();
         return db.batch(statements);
       }
