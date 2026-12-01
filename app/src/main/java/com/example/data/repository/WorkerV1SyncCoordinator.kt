@@ -119,7 +119,7 @@ internal class WorkerV1SyncCoordinator(
             // resulting server event and its cursor in the same Room transaction.
             var pullCursor = cursorDao.getCursor()?.lastCursor ?: 0L
             var completedAllPages = false
-            repeat(MAX_PULL_PAGES) {
+            for (pageIndex in 0 until MAX_PULL_PAGES) {
                 val page = readTransport.pull(origin, afterCursor = pullCursor, limit = PULL_PAGE_SIZE)
                 applier.applyPullPage(
                     events = page.events,
@@ -132,7 +132,10 @@ internal class WorkerV1SyncCoordinator(
                 pullCursor = page.nextCursor
                 if (!page.hasMore) {
                     completedAllPages = true
-                    return@repeat
+                    break
+                }
+                require(page.nextCursor > page.highWatermark - 0L || page.events.isNotEmpty()) {
+                    "WORKER_PULL_CURSOR_STALLED"
                 }
             }
             require(completedAllPages) { "WORKER_PULL_PAGE_LIMIT_REACHED" }
