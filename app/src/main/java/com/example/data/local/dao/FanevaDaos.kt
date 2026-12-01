@@ -73,6 +73,54 @@ interface CustomerDao {
     @Query("SELECT * FROM customers WHERE id = :id LIMIT 1")
     suspend fun getCustomerById(id: Long): CustomerEntity?
 
+    @Query("""
+        SELECT c.id AS id, c.name AS name, c.phone AS phone, c.address AS address,
+               CAST(COALESCE(a.creditLimitMga, 0) AS REAL) AS creditLimit,
+               CASE WHEN a.customerId IS NULL THEN 0.0 ELSE
+                   COALESCE((SELECT SUM(s.remainingAmount) FROM sales s
+                             WHERE s.customerId=c.id AND s.storeId=:storeId
+                               AND s.saleType='CREDIT' AND s.status='COMPLETED'), 0.0)
+                   - COALESCE((SELECT SUM(p.amountPaid) FROM debt_payments p
+                               WHERE p.customerId=c.id AND p.storeId=:storeId), 0.0)
+               END AS currentDebt,
+               CASE WHEN a.customerId IS NULL THEN c.currentDebt ELSE 0.0 END AS unassignedLegacyDebt,
+               c.createdAt AS createdAt, a.storeId AS storeId
+        FROM customers c
+        LEFT JOIN customer_store_accounts a
+          ON a.customerId=c.id AND a.storeId=:storeId AND a.status='ACTIVE'
+        WHERE a.customerId IS NOT NULL
+           OR (:includeUnassigned=1 AND NOT EXISTS(
+                SELECT 1 FROM customer_store_accounts x WHERE x.customerId=c.id))
+        ORDER BY c.name ASC
+    """)
+    fun getCustomersForStore(
+        storeId: String,
+        includeUnassigned: Boolean
+    ): Flow<List<CustomerStoreAccountView>>
+
+    @Query("""
+        SELECT c.id AS id, c.name AS name, c.phone AS phone, c.address AS address,
+               CAST(a.creditLimitMga AS REAL) AS creditLimit,
+               COALESCE((SELECT SUM(s.remainingAmount) FROM sales s
+                         WHERE s.customerId=c.id AND s.storeId=:storeId
+                           AND s.saleType='CREDIT' AND s.status='COMPLETED'), 0.0)
+               - COALESCE((SELECT SUM(p.amountPaid) FROM debt_payments p
+                           WHERE p.customerId=c.id AND p.storeId=:storeId), 0.0) AS currentDebt,
+               0.0 AS unassignedLegacyDebt,
+               c.createdAt AS createdAt, a.storeId AS storeId
+        FROM customers c
+        JOIN customer_store_accounts a ON a.customerId=c.id
+        WHERE c.id=:customerId AND a.storeId=:storeId AND a.status='ACTIVE'
+        LIMIT 1
+    """)
+    suspend fun getCustomerStoreAccount(customerId: Long, storeId: String): CustomerStoreAccountView?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertCustomerStoreAccount(account: CustomerStoreAccountEntity)
+
+    @Query("SELECT * FROM customer_store_accounts WHERE customerId=:customerId AND storeId=:storeId LIMIT 1")
+    suspend fun getCustomerStoreAccountEntity(customerId: Long, storeId: String): CustomerStoreAccountEntity?
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertCustomer(customer: CustomerEntity): Long
 
@@ -127,7 +175,10 @@ interface StockMovementDao {
     @Query("SELECT * FROM stock_movements WHERE fromStoreId = :storeId OR toStoreId = :storeId ORDER BY createdAt DESC")
     fun getMovementsByStore(storeId: String): Flow<List<StockMovementEntity>>
 
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    @Query("SELECT * FROM stock_movements WHERE referenceId = :referenceId AND movementType = :movementType LIMIT 1")
+    suspend fun getMovementByReference(referenceId: String, movementType: String): StockMovementEntity?
+
+    @Insert(onConflict = OnConflictStrategy.ABORT)
     suspend fun insertMovement(movement: StockMovementEntity)
 }
 
@@ -145,6 +196,12 @@ interface DebtPaymentDao {
     @Query("SELECT * FROM debt_payments WHERE customerId = :customerId ORDER BY createdAt DESC")
     fun getPaymentsForCustomer(customerId: Long): Flow<List<DebtPaymentEntity>>
 
+    @Query("SELECT * FROM debt_payments WHERE customerId=:customerId AND storeId=:storeId ORDER BY createdAt DESC")
+    fun getPaymentsForCustomerInStore(customerId: Long, storeId: String): Flow<List<DebtPaymentEntity>>
+
+    @Query("SELECT * FROM debt_payments WHERE id = :id LIMIT 1")
+    suspend fun getPaymentById(id: String): DebtPaymentEntity?
+
     @Query("SELECT * FROM debt_payments WHERE idempotencyKey = :idempotencyKey LIMIT 1")
     suspend fun getPaymentByIdempotencyKey(idempotencyKey: String): DebtPaymentEntity?
 
@@ -157,10 +214,10 @@ interface PendingSyncDao {
     @Query("SELECT COUNT(*) FROM pending_sync_operations")
     suspend fun countAll(): Int
 
-    @Query("SELECT * FROM pending_sync_operations ORDER BY createdAt ASC")
+    @Query("SELECT * FROM pending_sync_operations ORDER BY createdAt ASC, rowid ASC")
     fun getAllPendingOperations(): Flow<List<PendingSyncOperationEntity>>
 
-    @Query("SELECT * FROM pending_sync_operations ORDER BY createdAt ASC")
+    @Query("SELECT * FROM pending_sync_operations ORDER BY createdAt ASC, rowid ASC")
     suspend fun getPendingOperationsSnapshot(): List<PendingSyncOperationEntity>
 
     @Query("SELECT COUNT(*) FROM pending_sync_operations WHERE status IN ('PENDING', 'SYNCING', 'FAILED')")
@@ -217,7 +274,7 @@ interface TransferRequestDao {
     @Query("SELECT * FROM transfer_requests WHERE idempotencyKey = :key LIMIT 1")
     suspend fun getByIdempotencyKey(key: String): TransferRequestEntity?
 
-    @Query("SELECT * FROM transfer_requests WHERE status = 'PREPARED' ORDER BY createdAt ASC")
+    @Query("SELECT * FROM transfer_requests WHERE status = 'PREPARED' ORDER BY createdAt ASC, rowid ASC")
     suspend fun getPreparedRequests(): List<TransferRequestEntity>
 
     @Insert(onConflict = OnConflictStrategy.ABORT)

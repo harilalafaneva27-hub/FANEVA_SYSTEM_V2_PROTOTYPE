@@ -33,7 +33,7 @@ enum class UserRole(
         code = "VENDEUR",
         title = "Vendeur / Caissier",
         description = "Vente comptant et crédit, consultation du prix public uniquement",
-        canViewCostAndMargin = false, // RÈGLE CRITIQUE : Jamais de prix d'achat ni de marge visible pour le vendeur
+        canViewCostAndMargin = false,
         canManageInventory = false,
         canTransferStock = false,
         canConfigureSettings = false
@@ -45,7 +45,9 @@ data class UserSession(
     val name: String,
     val email: String,
     val role: UserRole,
-    val defaultStoreId: String = "A1"
+    val defaultStoreId: String = "A1",
+    /** Exact store grants returned by the authenticated Worker principal. */
+    val allowedStoreIds: Set<String> = setOf(defaultStoreId)
 )
 
 enum class StoreId(val code: String, val displayName: String, val location: String) {
@@ -103,8 +105,8 @@ data class TransferValidationResult(
 data class AIInsight(
     val id: String = UUID.randomUUID().toString(),
     val title: String,
-    val category: String, // "RUPTURE", "TRANSFERT", "CREDIT", "OPPORTUNITE"
-    val severity: String, // "URGENT", "WARNING", "INFO"
+    val category: String,
+    val severity: String,
     val summary: String,
     val recommendation: String,
     val targetStore: String? = null

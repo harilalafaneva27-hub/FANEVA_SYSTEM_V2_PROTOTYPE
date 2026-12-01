@@ -13,6 +13,7 @@ const MIGRATIONS = [
   "0005_store_attributed_customer_ledger.sql",
   "0006_security_audit_chain.sql",
   "0007_auth_password_hash_iterations.sql",
+  "0008_customer_store_accounts.sql",
 ];
 
 function required(name) {
@@ -60,7 +61,7 @@ function expectedSchemaDefinitions() {
   });
   if (result.error) throw result.error;
   assert.equal(result.status, 0,
-    "Could not build expected schema from the seven reviewed migrations: " + (result.stderr ?? ""));
+    "Could not build expected schema from the nine reviewed migrations: " + (result.stderr ?? ""));
   return JSON.parse(result.stdout);
 }
 
@@ -178,7 +179,7 @@ async function main() {
   const history = await d1Select(accountId, databaseId,
     "SELECT name FROM d1_migrations ORDER BY id");
   assert.deepEqual(history.map(row => row.name), MIGRATIONS,
-    "Applied migration history must match all seven reviewed files in order");
+    "Applied migration history must match all eight reviewed files in order");
 
   const actual = await d1Select(accountId, databaseId,
     "SELECT type,name,tbl_name,sql FROM sqlite_master WHERE name NOT LIKE 'sqlite_%' AND name NOT LIKE '_cf_%' AND name <> 'd1_migrations' ORDER BY type,name,tbl_name");
@@ -186,7 +187,7 @@ async function main() {
   const schemaAudit = assertSchemaDefinitionsMatch(actual, expected);
 
   console.log("AUDIT_TARGET_IDENTITY=PASS");
-  console.log("AUDIT_MIGRATION_COUNT=6");
+  console.log("AUDIT_MIGRATION_COUNT=" + MIGRATIONS.length);
   console.log("AUDIT_MIGRATION_HISTORY=PASS");
   console.log("AUDIT_SCHEMA_OBJECTS=PASS");
   console.log("AUDIT_SCHEMA_OBJECT_COUNT=" + schemaAudit.schemaObjectCount);

@@ -37,12 +37,18 @@ enum class FanevaScreen(
 @Composable
 fun FanevaApp(viewModel: FanevaViewModel, modifier: Modifier = Modifier) {
     val authState by viewModel.authState.collectAsStateWithLifecycle()
+    val authMessage by viewModel.authMessage.collectAsStateWithLifecycle()
+    val enrolledDeviceId by viewModel.enrolledDeviceId.collectAsStateWithLifecycle()
     when (val state = authState) {
         AuthUiState.Loading -> CircularProgressIndicator(modifier = modifier.testTag("auth_loading"))
         AuthUiState.SignedOut -> LoginScreen(
-            onAdminLogin = { code, callback -> viewModel.authenticateAdmin(code, callback) },
-            onSellerLogin = { username, password, callback -> viewModel.authenticateSeller(username, password, callback) },
-            modifier = modifier.testTag("login_screen")
+            modifier = modifier.testTag("login_screen"),
+            workerConfigured = viewModel.workerConfigured,
+            authMessage = authMessage,
+            enrolledDeviceId = enrolledDeviceId,
+            onLogin = viewModel::authenticateWorker,
+            onEnrollDevice = viewModel::enrollCurrentDevice,
+            onBootstrapFirstOwner = viewModel::bootstrapFirstOwner,
         )
         is AuthUiState.SignedIn -> AuthenticatedFanevaApp(viewModel, modifier)
     }
@@ -51,12 +57,18 @@ fun FanevaApp(viewModel: FanevaViewModel, modifier: Modifier = Modifier) {
 @Composable
 private fun AuthenticatedFanevaApp(viewModel: FanevaViewModel, modifier: Modifier) {
     var currentScreen by remember { mutableStateOf(FanevaScreen.DASHBOARD) }
+    val authMessage by viewModel.authMessage.collectAsStateWithLifecycle()
+    val snackbarHostState = remember { SnackbarHostState() }
+    LaunchedEffect(authMessage) {
+        authMessage?.takeIf { it.isNotBlank() }?.let { snackbarHostState.showSnackbar(it) }
+    }
 
     if (currentScreen != FanevaScreen.DASHBOARD) {
         BackHandler { currentScreen = FanevaScreen.DASHBOARD }
     }
 
     Scaffold(
+        snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
         bottomBar = {
             NavigationBar(modifier = Modifier.testTag("faneva_bottom_nav")) {
                 FanevaScreen.entries.filter { it.isBottomNav }.forEach { screen ->

@@ -1,5 +1,6 @@
 package com.example.data.local.entity
 
+import androidx.room.ColumnInfo
 import androidx.room.Entity
 import androidx.room.Index
 import androidx.room.PrimaryKey
@@ -32,6 +33,35 @@ data class StoreStockEntity(
     val productId: Long,
     val quantity: Int, // Règle stricte: doit toujours être >= 0
     val lastUpdated: Long = System.currentTimeMillis()
+)
+
+
+@Entity(
+    tableName = "customer_store_accounts",
+    primaryKeys = ["customerId", "storeId"],
+    indices = [Index(value = ["storeId", "status"])]
+)
+data class CustomerStoreAccountEntity(
+    val customerId: Long,
+    val storeId: String,
+    val creditLimitMga: Long,
+    @ColumnInfo(defaultValue = "'ACTIVE'") val status: String = "ACTIVE",
+    @ColumnInfo(defaultValue = "1") val version: Int = 1,
+    val createdAt: Long = System.currentTimeMillis(),
+    val updatedAt: Long = System.currentTimeMillis()
+)
+
+/** Read model: one global customer projected into one authorized store account. */
+data class CustomerStoreAccountView(
+    val id: Long,
+    val name: String,
+    val phone: String,
+    val address: String,
+    val creditLimit: Double,
+    val currentDebt: Double,
+    val unassignedLegacyDebt: Double,
+    val createdAt: Long,
+    val storeId: String?
 )
 
 @Entity(tableName = "customers")
@@ -108,7 +138,7 @@ data class StockMovementEntity(
 
 @Entity(
     tableName = "debt_payments",
-    indices = [Index(value = ["customerId"]), Index(value = ["idempotencyKey"], unique = true)]
+    indices = [Index(value = ["customerId"]), Index(value = ["idempotencyKey"], unique = true), Index(value = ["storeId", "customerId", "createdAt"])]
 )
 data class DebtPaymentEntity(
     @PrimaryKey val id: String,
@@ -119,7 +149,9 @@ data class DebtPaymentEntity(
     val note: String,
     val receiptNumber: String,
     val idempotencyKey: String,
-    val createdAt: Long = System.currentTimeMillis()
+    val createdAt: Long = System.currentTimeMillis(),
+    /** NULL only for legacy payments whose store attribution is unknown. */
+    val storeId: String? = null
 )
 
 @Entity(
@@ -128,8 +160,8 @@ data class DebtPaymentEntity(
 )
 data class PendingSyncOperationEntity(
     @PrimaryKey val mutationId: String,
-    val entityType: String, // "SALE", "TRANSFER", "CUSTOMER", "DEBT_PAYMENT", "STOCK_ADJUSTMENT"
-    val action: String, // "CREATE", "UPDATE"
+    val entityType: String, // "SALE", "TRANSFER", "CUSTOMER", "CUSTOMER_ACCOUNT", "DEBT_PAYMENT", "STOCK_ADJUSTMENT"
+    val action: String, // "CREATE", "UPDATE", "UPSERT", "SET"
     val payloadJson: String,
     val idempotencyKey: String,
     val status: String = "PENDING", // "PENDING", "SYNCING", "SYNCED", "FAILED"
@@ -145,7 +177,8 @@ data class SyncCursorEntity(
     val lastCursor: Long = 0L,
     val stagingApiUrl: String = "",
     val isSimulatedOnline: Boolean = true,
-    val lastSyncTimestamp: Long = 0L
+    val lastSyncTimestamp: Long = 0L,
+    @ColumnInfo(defaultValue = "1") val protocolVersion: Int = 1
 )
 
 @Entity(tableName = "user_preferences")

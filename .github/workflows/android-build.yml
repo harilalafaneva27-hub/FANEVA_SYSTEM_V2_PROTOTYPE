@@ -9,6 +9,7 @@ on:
   pull_request:
     branches:
       - main
+      - feature/product-edit-delete
 
 permissions:
   contents: read
@@ -110,6 +111,17 @@ jobs:
 
       - name: Run debug unit tests
         run: ./gradlew --no-daemon --console=plain :app:testDebugUnitTest
+
+      - name: Upload unit-test diagnostic reports
+        if: always() && !cancelled()
+        uses: actions/upload-artifact@v4
+        with:
+          name: faneva-v2-unit-test-diagnostics
+          path: |
+            app/build/test-results/testDebugUnitTest/**
+            app/build/reports/tests/testDebugUnitTest/**
+          if-no-files-found: warn
+          retention-days: 7
 
       - name: Build debug APK
         id: apk

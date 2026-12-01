@@ -22,7 +22,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import com.example.data.local.entity.CustomerEntity
+import com.example.data.local.entity.CustomerStoreAccountView
 import com.example.domain.model.PaymentMethod
 import com.example.ui.FanevaViewModel
 import com.example.ui.components.RoleBadge
@@ -38,7 +38,7 @@ fun CustomersDebtScreen(
     val allCustomers by viewModel.allCustomers.collectAsStateWithLifecycle()
 
     var searchQuery by remember { mutableStateOf("") }
-    var selectedCustomerForPayment by remember { mutableStateOf<CustomerEntity?>(null) }
+    var selectedCustomerForPayment by remember { mutableStateOf<CustomerStoreAccountView?>(null) }
     var showAddCustomerDialog by remember { mutableStateOf(false) }
 
     val filteredCustomers = remember(allCustomers, searchQuery) {
@@ -67,13 +67,15 @@ fun CustomersDebtScreen(
             )
         },
         floatingActionButton = {
-            FloatingActionButton(
-                onClick = { showAddCustomerDialog = true },
-                containerColor = MaterialTheme.colorScheme.primary,
-                contentColor = MaterialTheme.colorScheme.onPrimary,
-                modifier = Modifier.testTag("add_customer_fab")
-            ) {
-                Icon(Icons.Default.PersonAdd, contentDescription = "Nouveau Client")
+            if (currentRole.name == "ADMIN") {
+                FloatingActionButton(
+                    onClick = { showAddCustomerDialog = true },
+                    containerColor = MaterialTheme.colorScheme.primary,
+                    contentColor = MaterialTheme.colorScheme.onPrimary,
+                    modifier = Modifier.testTag("add_customer_fab")
+                ) {
+                    Icon(Icons.Default.PersonAdd, contentDescription = "Nouveau Client")
+                }
             }
         },
         modifier = modifier
@@ -170,10 +172,14 @@ fun CustomersDebtScreen(
                                     color = if (customer.currentDebt > 0) FanevaRed.copy(alpha = 0.1f) else FanevaEmerald.copy(alpha = 0.1f)
                                 ) {
                                     Text(
-                                        text = if (customer.currentDebt > 0) "Dette : ${String.format("%,.0f", customer.currentDebt)} Ar" else "À jour (0 Ar)",
+                                        text = when {
+                                            customer.storeId == null && customer.unassignedLegacyDebt > 0 -> "Dette historique non attribuée"
+                                            customer.currentDebt > 0 -> "Dette : ${String.format("%,.0f", customer.currentDebt)} Ar"
+                                            else -> "À jour (0 Ar)"
+                                        },
                                         fontWeight = FontWeight.Bold,
                                         fontSize = 12.sp,
-                                        color = if (customer.currentDebt > 0) FanevaRed else FanevaEmeraldDark,
+                                        color = if (customer.currentDebt > 0 || customer.unassignedLegacyDebt > 0) FanevaRed else FanevaEmeraldDark,
                                         modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
                                     )
                                 }
@@ -186,8 +192,21 @@ fun CustomersDebtScreen(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.SpaceBetween
                             ) {
-                                Text("Plafond autorisé : ${String.format("%,.0f", customer.creditLimit)} Ar", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                Text(
+                                    if (customer.storeId == null) "Compte magasin non attribué"
+                                    else "Plafond autorisé : ${String.format("%,.0f", customer.creditLimit)} Ar",
+                                    fontSize = 11.sp,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
                                 Text("${(ratio * 100).toInt()}% utilisé", fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = if (isHighRisk) FanevaRed else MaterialTheme.colorScheme.onSurface)
+                            }
+                            if (customer.storeId == null && customer.unassignedLegacyDebt > 0.0) {
+                                Text(
+                                    "Dette historique non attribuée : ${String.format("%,.0f", customer.unassignedLegacyDebt)} Ar",
+                                    color = FanevaRed,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.SemiBold
+                                )
                             }
 
                             Spacer(modifier = Modifier.height(4.dp))
@@ -210,7 +229,7 @@ fun CustomersDebtScreen(
                             ) {
                                 OutlinedButton(
                                     onClick = { selectedCustomerForPayment = customer },
-                                    enabled = customer.currentDebt > 0,
+                                    enabled = customer.storeId != null && customer.currentDebt > 0 && currentRole.name == "ADMIN",
                                     shape = RoundedCornerShape(8.dp),
                                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
                                 ) {
@@ -295,6 +314,7 @@ fun CustomersDebtScreen(
                         isProcessing = true
                         viewModel.recordDebtPayment(
                             customerId = customer.id,
+                            storeId = customer.storeId!!,
                             amount = amount,
                             method = paymentMethod,
                             note = note,

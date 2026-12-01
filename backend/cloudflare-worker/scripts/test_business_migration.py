@@ -15,6 +15,10 @@ def main() -> None:
     assert "store_id" in payment_columns
     assert "store_id" in ledger_columns
 
+    account_columns = {row[1] for row in db.execute("PRAGMA table_info(business_customer_store_accounts)")}
+    assert {"customer_id", "store_id", "credit_limit_mga", "status", "version"} <= account_columns
+    assert db.execute("SELECT COUNT(*) FROM business_customer_store_accounts").fetchone() == (0,)
+
     # Legacy rows must remain explicitly unattributed; never silently assign A1.
     db.execute("PRAGMA foreign_keys = OFF")
     db.execute("""INSERT INTO business_debt_payments

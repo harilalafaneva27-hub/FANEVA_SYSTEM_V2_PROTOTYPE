@@ -12,6 +12,94 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import java.util.UUID
 
+
+val MIGRATION_7_8 = object : androidx.room.migration.Migration(7, 8) {
+    override fun migrate(database: SupportSQLiteDatabase) {
+        // Reset the legacy v2 cursor: v1 must replay from its own protocol origin.
+        // Preserve all pending legacy records in-place, but quarantine them so the
+        // v1 adapter cannot accidentally reinterpret and upload their old payloads.
+        database.execSQL(
+            "ALTER TABLE sync_cursor ADD COLUMN protocolVersion INTEGER NOT NULL DEFAULT 1"
+        )
+        database.execSQL(
+            "UPDATE sync_cursor SET lastCursor = 0, protocolVersion = 1 WHERE id = 1"
+        )
+        database.execSQL(
+            "UPDATE pending_sync_operations SET status = 'BLOCKED_LEGACY_V2', " +
+                "lastError = 'LEGACY_PROTOCOL_V2_QUARANTINED: reconcile before resubmission' " +
+                "WHERE status IN ('PENDING', 'SYNCING', 'FAILED')"
+        )
+    }
+}
+
+val MIGRATION_6_7 = object : androidx.room.migration.Migration(6, 7) {
+    override fun migrate(database: SupportSQLiteDatabase) {
+        database.execSQL("""
+            CREATE TABLE IF NOT EXISTS remote_entity_server_versions (
+                entityType TEXT NOT NULL,
+                serverId TEXT NOT NULL,
+                storeId TEXT NOT NULL DEFAULT '',
+                serverVersion INTEGER NOT NULL,
+                updatedAt INTEGER NOT NULL,
+                PRIMARY KEY(entityType, serverId, storeId)
+            )
+        """.trimIndent())
+    }
+}
+
+val MIGRATION_5_6 = object : androidx.room.migration.Migration(5, 6) {
+    override fun migrate(database: SupportSQLiteDatabase) {
+        // Existing payments have unknown store attribution. Leave storeId NULL;
+        // never infer a store from the customer or the currently selected store.
+        database.execSQL("ALTER TABLE debt_payments ADD COLUMN storeId TEXT")
+        database.execSQL(
+            "CREATE INDEX IF NOT EXISTS index_debt_payments_storeId_customerId_createdAt " +
+                "ON debt_payments(storeId, customerId, createdAt)"
+        )
+        database.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS customer_store_accounts (
+                customerId INTEGER NOT NULL,
+                storeId TEXT NOT NULL,
+                creditLimitMga INTEGER NOT NULL,
+                status TEXT NOT NULL DEFAULT 'ACTIVE',
+                version INTEGER NOT NULL DEFAULT 1,
+                createdAt INTEGER NOT NULL,
+                updatedAt INTEGER NOT NULL,
+                PRIMARY KEY(customerId, storeId)
+            )
+            """.trimIndent()
+        )
+        database.execSQL(
+            "CREATE INDEX IF NOT EXISTS index_customer_store_accounts_storeId_status " +
+                "ON customer_store_accounts(storeId, status)"
+        )
+        // No customer account rows are backfilled: old global limits/debts
+        // cannot safely be assigned to A1 or any other store.
+    }
+}
+
+val MIGRATION_4_5 = object : androidx.room.migration.Migration(4, 5) {
+    override fun migrate(database: SupportSQLiteDatabase) {
+        database.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS remote_entity_identities (
+                entityType TEXT NOT NULL,
+                localId INTEGER NOT NULL,
+                serverId TEXT NOT NULL,
+                origin TEXT NOT NULL,
+                createdAt INTEGER NOT NULL,
+                PRIMARY KEY(entityType, localId)
+            )
+            """.trimIndent()
+        )
+        database.execSQL(
+            "CREATE UNIQUE INDEX IF NOT EXISTS index_remote_entity_identities_entityType_serverId " +
+                "ON remote_entity_identities(entityType, serverId)"
+        )
+    }
+}
+
 val MIGRATION_3_4 = object : androidx.room.migration.Migration(3, 4) {
     override fun migrate(database: SupportSQLiteDatabase) {
         database.execSQL("ALTER TABLE auth_accounts ADD COLUMN accountStatus TEXT NOT NULL DEFAULT 'ACTIVE'")
@@ -29,6 +117,7 @@ val MIGRATION_3_4 = object : androidx.room.migration.Migration(3, 4) {
         ProductEntity::class,
         StoreStockEntity::class,
         CustomerEntity::class,
+        CustomerStoreAccountEntity::class,
         SaleEntity::class,
         SaleItemEntity::class,
         StockMovementEntity::class,
@@ -37,9 +126,11 @@ val MIGRATION_3_4 = object : androidx.room.migration.Migration(3, 4) {
         SyncCursorEntity::class,
         UserPreferenceEntity::class,
         AuthAccountEntity::class,
-        TransferRequestEntity::class
+        TransferRequestEntity::class,
+        RemoteEntityIdentityEntity::class,
+        RemoteEntityServerVersionEntity::class
     ],
-    version = 4,
+    version = 8,
     exportSchema = true
 )
 abstract class FanevaDatabase : RoomDatabase() {
@@ -55,6 +146,8 @@ abstract class FanevaDatabase : RoomDatabase() {
     abstract fun userPreferenceDao(): UserPreferenceDao
     abstract fun authDao(): AuthDao
     abstract fun transferRequestDao(): TransferRequestDao
+    abstract fun remoteEntityIdentityDao(): RemoteEntityIdentityDao
+    abstract fun remoteEntityServerVersionDao(): RemoteEntityServerVersionDao
 
     companion object {
         @Volatile
@@ -67,7 +160,7 @@ abstract class FanevaDatabase : RoomDatabase() {
                     FanevaDatabase::class.java,
                     "faneva_v2_db"
                 )
-                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8)
                     .addCallback(FanevaDatabaseCallback(scope))
                     .build()
                 INSTANCE = instance
@@ -133,10 +226,36 @@ abstract class FanevaDatabase : RoomDatabase() {
                 super.onCreate(db)
                 INSTANCE?.let { database ->
                     scope.launch(Dispatchers.IO) {
-                        populateInitialDemoData(database)
+                        if (com.example.BuildConfig.WORKER_SYNC_ENABLED) {
+                            initializeWorkerDatabase(database)
+                        } else {
+                            populateInitialDemoData(database)
+                        }
                     }
                 }
             }
+        }
+
+        suspend fun initializeWorkerDatabase(db: FanevaDatabase) {
+            // A first-install Worker database starts at cursor zero; authenticated
+            // bootstrap will atomically install the server watermark and snapshot.
+            db.userPreferenceDao().savePreferences(
+                UserPreferenceEntity(
+                    id = 1,
+                    activeRole = "ADMIN",
+                    activeStoreId = "A1",
+                    operatorName = "Harilala R. (Admin Principal)"
+                )
+            )
+            db.syncCursorDao().saveCursor(
+                SyncCursorEntity(
+                    id = 1,
+                    lastCursor = 0L,
+                    stagingApiUrl = com.example.BuildConfig.WORKER_BASE_URL,
+                    isSimulatedOnline = true,
+                    lastSyncTimestamp = 0L
+                )
+            )
         }
 
         suspend fun populateInitialDemoData(db: FanevaDatabase) {
@@ -167,7 +286,7 @@ abstract class FanevaDatabase : RoomDatabase() {
             syncCursorDao.saveCursor(
                 SyncCursorEntity(
                     id = 1,
-                    lastCursor = 1042L,
+                    lastCursor = 0L,
                     stagingApiUrl = "",
                     isSimulatedOnline = true,
                     lastSyncTimestamp = System.currentTimeMillis() - 15 * 60 * 1000
@@ -364,6 +483,17 @@ abstract class FanevaDatabase : RoomDatabase() {
                 )
             )
             customerDao.insertAll(sampleCustomers)
+            // Demo accounts are explicitly assigned to A1 only for a brand-new demo database.
+            // Existing migrated customers are never auto-attributed by MIGRATION_5_6.
+            sampleCustomers.forEach { customer ->
+                customerDao.upsertCustomerStoreAccount(
+                    CustomerStoreAccountEntity(
+                        customerId = customer.id,
+                        storeId = "A1",
+                        creditLimitMga = customer.creditLimit.toLong()
+                    )
+                )
+            }
 
             // 5. Initial Sample Completed Sale
             val saleDao = db.saleDao()

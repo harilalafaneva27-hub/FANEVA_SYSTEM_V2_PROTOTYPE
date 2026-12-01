@@ -5,7 +5,10 @@ import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import com.example.data.local.FanevaDatabase
 import com.example.data.local.entity.CustomerEntity
+import com.example.data.local.entity.CustomerStoreAccountEntity
+import com.example.data.local.entity.SaleEntity
 import com.example.data.local.entity.ProductEntity
+import com.example.data.local.entity.RemoteEntityIdentityEntity
 import com.example.data.local.entity.TransferRequestEntity
 import com.example.data.local.entity.UserPreferenceEntity
 import com.example.data.local.entity.StoreStockEntity
@@ -46,6 +49,35 @@ class ExampleRobolectricTest {
         database.close()
     }
 
+    private suspend fun insertProductWithWorkerIdentity(product: ProductEntity): Long {
+        val localId = database.productDao().insertProduct(product)
+        database.remoteEntityIdentityDao().insertIfAbsent(
+            RemoteEntityIdentityEntity(
+                entityType = RemoteEntityIdentityEntity.PRODUCT,
+                localId = localId,
+                serverId = UUID.randomUUID().toString(),
+                origin = RemoteEntityIdentityEntity.LOCAL_CREATED
+            )
+        )
+        return localId
+    }
+
+    private suspend fun insertCustomerWithWorkerIdentity(customer: CustomerEntity): Long {
+        val localId = database.customerDao().insertCustomer(customer)
+        database.remoteEntityIdentityDao().insertIfAbsent(
+            RemoteEntityIdentityEntity(
+                entityType = RemoteEntityIdentityEntity.CUSTOMER,
+                localId = localId,
+                serverId = UUID.randomUUID().toString(),
+                origin = RemoteEntityIdentityEntity.LOCAL_CREATED
+            )
+        )
+        database.customerDao().upsertCustomerStoreAccount(
+            CustomerStoreAccountEntity(localId, "A1", customer.creditLimit.toLong())
+        )
+        return localId
+    }
+
     @Test
     fun `verify app name resource matches FANEVA SYSTEM V2`() {
         val appName = context.getString(R.string.app_name)
@@ -55,7 +87,7 @@ class ExampleRobolectricTest {
     @Test
     fun `reliability rule - prevent negative stock on sale attempt`() = runBlocking {
         // Seed 1 product with stock = 5 in A1
-        val productId = database.productDao().insertProduct(
+        val productId = insertProductWithWorkerIdentity(
             ProductEntity(
                 code = "PRD-TEST-01",
                 name = "Fer 10mm",
@@ -108,7 +140,7 @@ class ExampleRobolectricTest {
 
     @Test
     fun `sale execution decrements stock accurately and generates outbox mutation`() = runBlocking {
-        val productId = database.productDao().insertProduct(
+        val productId = insertProductWithWorkerIdentity(
             ProductEntity(
                 code = "PRD-TEST-02",
                 name = "Ciment CPJ",
@@ -164,7 +196,7 @@ class ExampleRobolectricTest {
 
     @Test
     fun `idempotency check prevents duplicate sales on retry`() = runBlocking {
-        val productId = database.productDao().insertProduct(
+        val productId = insertProductWithWorkerIdentity(
             ProductEntity(
                 code = "PRD-TEST-03",
                 name = "Tuyau PVC",
@@ -192,7 +224,7 @@ class ExampleRobolectricTest {
             )
         )
 
-        val fixedIdempotencyKey = "IDEMP-KEY-TEST-12345"
+        val fixedIdempotencyKey = "10000000-0000-4000-8000-000000000001"
 
         // 1st attempt
         val firstResult = repository.processSale(
@@ -234,17 +266,17 @@ class ExampleRobolectricTest {
 
     @Test
     fun `credit sale increases customer debt atomically`() = runBlocking {
-        val customerId = database.customerDao().insertCustomer(
+        val customerId = insertCustomerWithWorkerIdentity(
             CustomerEntity(
                 name = "Entreprise Test BTP",
                 phone = "+261 34 00 111 22",
                 address = "Tanjombato",
                 creditLimit = 1000000.0,
-                currentDebt = 100000.0
+                currentDebt = 0.0
             )
         )
 
-        val productId = database.productDao().insertProduct(
+        val productId = insertProductWithWorkerIdentity(
             ProductEntity(
                 code = "PRD-TEST-04",
                 name = "Peinture Blanche 5L",
@@ -288,14 +320,15 @@ class ExampleRobolectricTest {
         assertTrue(result.isSuccess)
 
         // Initial debt 100 000 + new remaining 100 000 = 200 000 Ar
-        val updatedCustomer = database.customerDao().getCustomerById(customerId)
-        assertNotNull(updatedCustomer)
-        assertEquals(200000.0, updatedCustomer!!.currentDebt, 0.01)
+        val updatedAccount = database.customerDao().getCustomerStoreAccount(customerId, "A1")
+        assertNotNull(updatedAccount)
+        assertEquals(100000.0, updatedAccount!!.currentDebt, 0.01)
+        assertEquals(0.0, database.customerDao().getCustomerById(customerId)!!.currentDebt, 0.0)
     }
 
     @Test
     fun `inter-store transfer updates source and destination stocks atomically`() = runBlocking {
-        val productId = database.productDao().insertProduct(
+        val productId = insertProductWithWorkerIdentity(
             ProductEntity(
                 code = "PRD-TEST-05",
                 name = "Vis Bois 4x50",
@@ -330,7 +363,7 @@ class ExampleRobolectricTest {
 
     @Test
     fun `transfer retry with same key does not duplicate stock movement or outbox`() = runBlocking {
-        val productId = database.productDao().insertProduct(
+        val productId = insertProductWithWorkerIdentity(
             ProductEntity(
                 code = "PRD-IDEMP-01",
                 name = "Produit canonique",
@@ -350,7 +383,7 @@ class ExampleRobolectricTest {
             quantity = 3,
             operatorName = "Test",
             reason = "Retry test",
-            idempotencyKey = "TRANSFER-IDEMP-01"
+            idempotencyKey = "10000000-0000-4000-8000-000000000002"
         )
         val retry = repository.transferStock(
             productId = productId,
@@ -360,7 +393,7 @@ class ExampleRobolectricTest {
             quantity = 3,
             operatorName = "Test",
             reason = "Retry test",
-            idempotencyKey = "TRANSFER-IDEMP-01"
+            idempotencyKey = "10000000-0000-4000-8000-000000000002"
         )
 
         assertTrue(first.isSuccess)
@@ -371,18 +404,18 @@ class ExampleRobolectricTest {
         assertEquals(1, database.pendingSyncDao().countAll())
 
         val request = database.transferRequestDao()
-            .getByIdempotencyKey("TRANSFER-IDEMP-01")
+            .getByIdempotencyKey("10000000-0000-4000-8000-000000000002")
         assertEquals("COMPLETED", request?.status)
         assertEquals("Produit canonique", request?.productName)
 
         val payload = database.pendingSyncDao()
-            .getByIdempotencyKey("TRANSFER-IDEMP-01")!!.payloadJson
+            .getByIdempotencyKey("10000000-0000-4000-8000-000000000002")!!.payloadJson
         assertEquals("Produit canonique", JSONObject(payload).getString("productName"))
     }
 
     @Test
     fun `transfer idempotency key reused with different payload is rejected without mutation`() = runBlocking {
-        val productId = database.productDao().insertProduct(
+        val productId = insertProductWithWorkerIdentity(
             ProductEntity(
                 code = "PRD-IDEMP-02",
                 name = "Produit conflit",
@@ -396,11 +429,11 @@ class ExampleRobolectricTest {
 
         val first = repository.transferStock(
             productId, "Produit conflit", "A2", "A1", 3,
-            "Test", "Demande initiale", "TRANSFER-CONFLICT-01"
+            "Test", "Demande initiale", "10000000-0000-4000-8000-000000000003"
         )
         val conflict = repository.transferStock(
             productId, "Produit conflit", "A2", "A1", 4,
-            "Test", "Demande initiale", "TRANSFER-CONFLICT-01"
+            "Test", "Demande initiale", "10000000-0000-4000-8000-000000000003"
         )
 
         assertTrue(first.isSuccess)
@@ -413,7 +446,7 @@ class ExampleRobolectricTest {
 
     @Test
     fun `clearing active transfer key preserves it while request is prepared`() = runBlocking {
-        val productId = database.productDao().insertProduct(
+        val productId = insertProductWithWorkerIdentity(
             ProductEntity(
                 code = "PRD-KEYGUARD-01",
                 name = "Produit keyguard",
@@ -423,7 +456,7 @@ class ExampleRobolectricTest {
             )
         )
 
-        val key = "TRANSFER-KEYGUARD-01"
+        val key = "10000000-0000-4000-8000-000000000004"
 
         database.userPreferenceDao().savePreferences(
             UserPreferenceEntity(activeTransferIdempotencyKey = key)
@@ -460,7 +493,7 @@ class ExampleRobolectricTest {
 
     @Test
     fun `prepared transfer recovery completes once and clears active key`() = runBlocking {
-        val productId = database.productDao().insertProduct(
+        val productId = insertProductWithWorkerIdentity(
             ProductEntity(
                 code = "PRD-RECOVERY-01",
                 name = "Produit recovery",
@@ -472,7 +505,7 @@ class ExampleRobolectricTest {
         database.storeStockDao().insertOrUpdateStock(StoreStockEntity("A2", productId, 9))
         database.storeStockDao().insertOrUpdateStock(StoreStockEntity("A1", productId, 1))
 
-        val key = "TRANSFER-RECOVERY-01"
+        val key = "10000000-0000-4000-8000-000000000005"
         database.userPreferenceDao().savePreferences(
             UserPreferenceEntity(activeTransferIdempotencyKey = key)
         )
@@ -513,7 +546,7 @@ class ExampleRobolectricTest {
 
     @Test
     fun `prepared transfer recovery rejects insufficient stock without mutation`() = runBlocking {
-        val productId = database.productDao().insertProduct(
+        val productId = insertProductWithWorkerIdentity(
             ProductEntity(
                 code = "PRD-RECOVERY-02",
                 name = "Produit stock limité",
@@ -525,7 +558,7 @@ class ExampleRobolectricTest {
         database.storeStockDao().insertOrUpdateStock(StoreStockEntity("A2", productId, 2))
         database.storeStockDao().insertOrUpdateStock(StoreStockEntity("A1", productId, 1))
 
-        val key = "TRANSFER-RECOVERY-02"
+        val key = "10000000-0000-4000-8000-000000000006"
         database.userPreferenceDao().savePreferences(
             UserPreferenceEntity(activeTransferIdempotencyKey = key)
         )
@@ -562,7 +595,7 @@ class ExampleRobolectricTest {
 
     @Test
     fun `updating user preferences preserves active transfer key`() = runBlocking {
-        val key = "TRANSFER-PREFERENCE-01"
+        val key = "10000000-0000-4000-8000-000000000007"
         database.userPreferenceDao().savePreferences(
             UserPreferenceEntity(
                 activeRole = "ADMIN",
@@ -587,32 +620,51 @@ class ExampleRobolectricTest {
 
     @Test
     fun `payment above remaining debt is rejected without debt journal or outbox mutation`() = runBlocking {
-        val customerId = database.customerDao().insertCustomer(
+        val customerId = insertCustomerWithWorkerIdentity(
             CustomerEntity(
                 name = "Client Dette",
                 phone = "0340000000",
                 address = "Antananarivo",
                 creditLimit = 500000.0,
-                currentDebt = 100000.0
+                currentDebt = 0.0
+            )
+        )
+        database.saleDao().insertSale(
+            SaleEntity(
+                id = "legacy-store-credit-sale",
+                saleNumber = "VNT-A1-LEGACY",
+                storeId = "A1",
+                customerId = customerId,
+                customerName = "Client Dette",
+                sellerId = "TEST",
+                sellerName = "Test",
+                saleType = "CREDIT",
+                totalAmount = 100000.0,
+                paidAmount = 0.0,
+                remainingAmount = 100000.0,
+                paymentMethod = "CASH",
+                idempotencyKey = "IDEMP-A1-LEGACY"
             )
         )
         val result = repository.recordDebtPayment(
             customerId = customerId,
+            storeId = "A1",
             amount = 150000.0,
             paymentMethod = PaymentMethod.ESPECES,
             note = "Test dépassement",
             operatorName = "Test",
-            idempotencyKey = "PAYMENT-OVER-100K"
+            idempotencyKey = "10000000-0000-4000-8000-000000000008"
         )
         assertTrue(result.isFailure)
-        assertEquals(100000.0, database.customerDao().getCustomerById(customerId)!!.currentDebt, 0.01)
+        assertEquals(100000.0, database.customerDao().getCustomerStoreAccount(customerId, "A1")!!.currentDebt, 0.01)
+        assertEquals(0.0, database.customerDao().getCustomerById(customerId)!!.currentDebt, 0.0)
         assertTrue(database.debtPaymentDao().getAllPaymentsSnapshot().isEmpty())
         assertTrue(database.pendingSyncDao().getPendingOperationsSnapshot().isEmpty())
     }
 
     @Test
     fun `sale outbox payload is valid JSON and preserves special characters`() = runBlocking {
-        val productId = database.productDao().insertProduct(
+        val productId = insertProductWithWorkerIdentity(
             ProductEntity(
                 code = "PRD-JSON",
                 name = "Produit \"spécial\"",
@@ -643,7 +695,7 @@ class ExampleRobolectricTest {
             sellerId = "TEST",
             sellerName = "Opérateur \\ test",
             paidAmount = 20.0,
-            idempotencyKey = "SALE-JSON-1"
+            idempotencyKey = "10000000-0000-4000-8000-000000000009"
         )
         assertTrue(result.isSuccess)
         val payload = database.pendingSyncDao().getPendingOperationsSnapshot().single().payloadJson
@@ -653,8 +705,39 @@ class ExampleRobolectricTest {
     }
 
     @Test
+    fun `new product queues Worker catalog and positive per-store initial stock mutations atomically`() = runBlocking {
+        repository.addNewProduct(
+            code = "PRD-WORKER-01",
+            name = "Ciment Worker",
+            category = "Matériaux",
+            purchasePrice = 12000.0,
+            sellingPrice = 15000.0,
+            minAlert = 3,
+            unit = "Sac",
+            initialStoreStocks = mapOf("A1" to 5, "A2" to 0, "A3" to 2)
+        )
+
+        val pending = database.pendingSyncDao().getPendingOperationsSnapshot()
+        assertEquals(3, pending.size)
+        assertEquals("PRODUCT", pending[0].entityType)
+        assertEquals("UPSERT", pending[0].action)
+        val productPayload = JSONObject(pending[0].payloadJson)
+        assertEquals(12000L, productPayload.getLong("purchasePriceMga"))
+        assertEquals(15000L, productPayload.getLong("sellingPriceMga"))
+
+        val stockMutations = pending.drop(1)
+        assertTrue(stockMutations.all { it.entityType == "STOCK" && it.action == "SET" })
+        assertEquals(setOf("A1", "A3"), stockMutations.map {
+            JSONObject(it.payloadJson).getString("storeId")
+        }.toSet())
+        assertTrue(stockMutations.all {
+            JSONObject(it.payloadJson).getInt("quantity") > 0
+        })
+    }
+
+    @Test
     fun `demo reset refuses to overwrite existing user data`() = runBlocking {
-        database.productDao().insertProduct(
+        insertProductWithWorkerIdentity(
             ProductEntity(
                 code = "USER-PRODUCT",
                 name = "Produit utilisateur",

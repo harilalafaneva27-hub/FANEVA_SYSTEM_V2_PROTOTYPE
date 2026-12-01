@@ -22,15 +22,15 @@ export function isMGA(value: unknown, allowZero = true): value is number {
 }
 function text(value: unknown, max: number): value is string { return typeof value === "string" && value.trim().length > 0 && value.length <= max; }
 function id(prefix: string): string { return prefix + crypto.randomUUID().replace(/-/g, ""); }
-interface Mutation { mutationId?: string; idempotencyKey: string; entityType: "PRODUCT" | "CUSTOMER" | "STOCK"; action: "UPSERT" | "SET"; entityId: string; expectedVersion: number; storeId?: string; payload: JsonObject }
+interface Mutation { mutationId?: string; idempotencyKey: string; entityType: "PRODUCT" | "CUSTOMER" | "CUSTOMER_ACCOUNT" | "STOCK"; action: "UPSERT" | "SET"; entityId: string; expectedVersion: number; storeId?: string; payload: JsonObject }
 export function parseMutation(value: unknown): Mutation | null {
   if (!object(value) || typeof value.idempotencyKey !== "string" || !UUID.test(value.idempotencyKey) ||
-      !["PRODUCT", "CUSTOMER", "STOCK"].includes(String(value.entityType)) ||
+      !["PRODUCT", "CUSTOMER", "CUSTOMER_ACCOUNT", "STOCK"].includes(String(value.entityType)) ||
       !["UPSERT", "SET"].includes(String(value.action)) || typeof value.entityId !== "string" ||
       !UUID.test(value.entityId) || !Number.isSafeInteger(value.expectedVersion) || Number(value.expectedVersion) < 0 || Number(value.expectedVersion) >= Number.MAX_SAFE_INTEGER || !object(value.payload)) return null;
   if (value.mutationId !== undefined && (typeof value.mutationId !== "string" || !UUID.test(value.mutationId))) return null;
-  if (value.entityType === "STOCK" && (typeof value.storeId !== "string" || !STORE_IDS.has(value.storeId))) return null;
-  if (value.entityType !== "STOCK" && value.storeId !== undefined) return null;
+  if ((value.entityType === "STOCK" || value.entityType === "CUSTOMER_ACCOUNT") && (typeof value.storeId !== "string" || !STORE_IDS.has(value.storeId))) return null;
+  if (value.entityType !== "STOCK" && value.entityType !== "CUSTOMER_ACCOUNT" && value.storeId !== undefined) return null;
   return value as unknown as Mutation;
 }
 function isResponse(value: SessionContext | Response): value is Response { return value instanceof Response; }
@@ -104,16 +104,35 @@ async function buildWrite(env: SyncEnv, m: Mutation, s: SessionContext, now: num
   }
   if (m.entityType === "CUSTOMER") {
     if (s.role === "VENDEUR") return { error: "PERMISSION_DENIED", status: 403 };
-    if (m.action !== "UPSERT" || !text(p.displayName,160) || !isMGA(p.creditLimitMga) ||
-        (p.phone !== undefined && typeof p.phone !== "string") || (p.address !== undefined && typeof p.address !== "string")) return { error: "CUSTOMER_PAYLOAD_INVALID", status: 400 };
+    if (m.action !== "UPSERT" || !text(p.displayName,160) ||
+        (p.phone !== undefined && typeof p.phone !== "string") || (p.address !== undefined && typeof p.address !== "string") ||
+        Object.keys(p).some(key => !["displayName","phone","address"].includes(key))) return { error: "CUSTOMER_PAYLOAD_INVALID", status: 400 };
     const write = m.expectedVersion === 0
       ? env.DB.prepare(`INSERT INTO business_customers(customer_id,display_name,phone,address,credit_limit_mga,version,created_at,updated_at)
-          VALUES(?1,?2,?3,?4,?5,1,?6,?6)`)
-        .bind(m.entityId,p.displayName,(p.phone as string | undefined) ?? "",(p.address as string | undefined) ?? "",p.creditLimitMga,now)
-      : env.DB.prepare(`UPDATE business_customers SET display_name=?1,phone=?2,address=?3,credit_limit_mga=?4,version=?5,updated_at=?6
-          WHERE customer_id=?7 AND version=?8`)
-        .bind(p.displayName,(p.phone as string | undefined) ?? "",(p.address as string | undefined) ?? "",p.creditLimitMga,nextVersion,now,m.entityId,m.expectedVersion);
+          VALUES(?1,?2,?3,?4,0,1,?5,?5)`)
+        .bind(m.entityId,p.displayName,(p.phone as string | undefined) ?? "",(p.address as string | undefined) ?? "",now)
+      : env.DB.prepare(`UPDATE business_customers SET display_name=?1,phone=?2,address=?3,version=?4,updated_at=?5
+          WHERE customer_id=?6 AND version=?7`)
+        .bind(p.displayName,(p.phone as string | undefined) ?? "",(p.address as string | undefined) ?? "",nextVersion,now,m.entityId,m.expectedVersion);
     return { write, storeIds: s.storeIds, version: nextVersion, entityType: "CUSTOMER", entityId: m.entityId };
+  }
+  if (m.entityType === "CUSTOMER_ACCOUNT") {
+    const store = m.storeId!;
+    if (s.role !== "ADMIN") return { error: "PERMISSION_DENIED", status: 403 };
+    if (!s.storeIds.includes(store)) return { error: "STORE_ACCESS_DENIED", status: 403 };
+    if (m.action !== "UPSERT" || !isMGA(p.creditLimitMga) ||
+        (p.status !== undefined && !["ACTIVE","INACTIVE"].includes(String(p.status))) ||
+        Object.keys(p).some(key => !["creditLimitMga","status"].includes(key))) return { error: "CUSTOMER_ACCOUNT_PAYLOAD_INVALID", status: 400 };
+    const customer = await env.DB.prepare("SELECT customer_id FROM business_customers WHERE customer_id=?1")
+      .bind(m.entityId).first<{customer_id:string}>();
+    if (!customer) return { error: "CUSTOMER_NOT_FOUND", status: 404 };
+    const status = (p.status as string | undefined) ?? "ACTIVE";
+    const write = m.expectedVersion === 0
+      ? env.DB.prepare(`INSERT INTO business_customer_store_accounts(customer_id,store_id,credit_limit_mga,status,version,created_at,updated_at)
+          VALUES(?1,?2,?3,?4,1,?5,?5)`).bind(m.entityId,store,p.creditLimitMga,status,now)
+      : env.DB.prepare(`UPDATE business_customer_store_accounts SET credit_limit_mga=?1,status=?2,version=?3,updated_at=?4
+          WHERE customer_id=?5 AND store_id=?6 AND version=?7`).bind(p.creditLimitMga,status,nextVersion,now,m.entityId,store,m.expectedVersion);
+    return { write, storeIds: [store], version: nextVersion, entityType: "CUSTOMER_ACCOUNT", entityId: m.entityId };
   }
   const store = m.storeId!;
   if (s.role === "VENDEUR") return { error: "PERMISSION_DENIED", status: 403 };
@@ -183,8 +202,10 @@ export async function syncPush(request: Request, env: SyncEnv): Promise<Response
       const eventPayload = m.entityType === "PRODUCT"
         ? {productCode:m.payload.productCode,name:m.payload.name,category:m.payload.category ?? "",purchasePriceMga:m.payload.purchasePriceMga,sellingPriceMga:m.payload.sellingPriceMga,isActive:m.payload.isActive ?? true}
         : m.entityType === "CUSTOMER"
-          ? {displayName:m.payload.displayName,phone:m.payload.phone ?? "",address:m.payload.address ?? "",creditLimitMga:m.payload.creditLimitMga}
-          : m.payload;
+          ? {displayName:m.payload.displayName,phone:m.payload.phone ?? "",address:m.payload.address ?? ""}
+          : m.entityType === "CUSTOMER_ACCOUNT"
+            ? {customerId:m.entityId,storeId:m.storeId,creditLimitMga:m.payload.creditLimitMga,status:m.payload.status ?? "ACTIVE"}
+            : m.payload;
       const payload = {
         entityId:built.entityId,version:built.version,actorPrincipalId:session.principalId,
         mutationId:m.mutationId ?? m.idempotencyKey,idempotencyKey:m.idempotencyKey,payload:eventPayload
@@ -213,7 +234,9 @@ export async function syncPush(request: Request, env: SyncEnv): Promise<Response
         const result: JsonObject = {idempotencyKey:m.idempotencyKey,status:"CONFLICT",error:"VERSION_CONFLICT"};
         const versionRow = m.entityType==="STOCK"
           ? await env.DB.prepare("SELECT version FROM business_stock WHERE store_id=?1 AND product_id=?2").bind(m.storeId,m.entityId).first<{version:number}>()
-          : await env.DB.prepare(m.entityType==="PRODUCT"?"SELECT version FROM business_products WHERE product_id=?1":"SELECT version FROM business_customers WHERE customer_id=?1").bind(m.entityId).first<{version:number}>();
+          : m.entityType==="CUSTOMER_ACCOUNT"
+            ? await env.DB.prepare("SELECT version FROM business_customer_store_accounts WHERE customer_id=?1 AND store_id=?2").bind(m.entityId,m.storeId).first<{version:number}>()
+            : await env.DB.prepare(m.entityType==="PRODUCT"?"SELECT version FROM business_products WHERE product_id=?1":"SELECT version FROM business_customers WHERE customer_id=?1").bind(m.entityId).first<{version:number}>();
         const serverVersion = versionRow?.version ?? 0;
         if (serverVersion === m.expectedVersion) {
           throw new Error("SYNC_D1_WRITE_NOT_APPLIED");
@@ -230,7 +253,9 @@ export async function syncPush(request: Request, env: SyncEnv): Promise<Response
       } else {
         const versionRow = m.entityType==="STOCK"
           ? await env.DB.prepare("SELECT version FROM business_stock WHERE store_id=?1 AND product_id=?2").bind(m.storeId,m.entityId).first<{version:number}>()
-          : await env.DB.prepare(m.entityType==="PRODUCT"?"SELECT version FROM business_products WHERE product_id=?1":"SELECT version FROM business_customers WHERE customer_id=?1").bind(m.entityId).first<{version:number}>();
+          : m.entityType==="CUSTOMER_ACCOUNT"
+            ? await env.DB.prepare("SELECT version FROM business_customer_store_accounts WHERE customer_id=?1 AND store_id=?2").bind(m.entityId,m.storeId).first<{version:number}>()
+            : await env.DB.prepare(m.entityType==="PRODUCT"?"SELECT version FROM business_products WHERE product_id=?1":"SELECT version FROM business_customers WHERE customer_id=?1").bind(m.entityId).first<{version:number}>();
         const serverVersion = versionRow?.version ?? 0;
         if (serverVersion === m.expectedVersion) {
           // Infrastructure/constraint failures with unchanged optimistic version
@@ -261,13 +286,15 @@ export async function syncPull(request: Request, env: SyncEnv): Promise<Response
     return json({error:"PULL_WATERMARK_INVALID",serverCursor:currentHigh},409);
   }
   const vendorClause=session.role==="VENDEUR"
-    ? " AND entity_type NOT IN ('CUSTOMER','DEBT_PAYMENT','TRANSFER') AND (entity_type <> 'SALE' OR json_extract(payload_json,'$.actorPrincipalId')=? )"
+    ? " AND entity_type NOT IN ('CUSTOMER','CUSTOMER_ACCOUNT','DEBT_PAYMENT','TRANSFER') AND (entity_type <> 'SALE' OR json_extract(payload_json,'$.actorPrincipalId')=? )"
     : "";
+  const customerScopeClause=session.role==="ADMIN" ? "" : " AND (entity_type <> ? OR EXISTS (SELECT 1 FROM business_customer_store_accounts a WHERE a.customer_id=sync_events.entity_id AND a.store_id=sync_events.store_id))";
   const bindings: unknown[]=[Number(after),Number(through),...stores];
   if(session.role==="VENDEUR") bindings.push(session.principalId);
+  if(session.role!=="ADMIN") bindings.push("CUSTOMER");
   bindings.push(Number(limit));
   const page=await env.DB.prepare(`SELECT cursor,event_id,store_id,entity_type,entity_id,event_type,payload_json,created_at
-    FROM sync_events WHERE cursor>? AND cursor<=? AND store_id IN (${stores.map(()=>"?").join(",")})${vendorClause}
+    FROM sync_events WHERE cursor>? AND cursor<=? AND store_id IN (${stores.map(()=>"?").join(",")})${vendorClause}${customerScopeClause}
     ORDER BY cursor ASC LIMIT ?`).bind(...bindings).all<{
       cursor:number;event_id:string;store_id:string;entity_type:string;entity_id:string;event_type:string;payload_json:string;created_at:number;
     }>();
@@ -295,11 +322,8 @@ export async function readBootstrapSnapshot(env: SyncEnv, role: SessionContext["
     ? env.DB.prepare("SELECT product_id,product_code,name,category,selling_price_mga,is_active,version,updated_at FROM business_products ORDER BY product_code")
     : env.DB.prepare("SELECT product_id,product_code,name,category,purchase_price_mga,selling_price_mga,is_active,version,updated_at FROM business_products ORDER BY product_code");
   const customerQuery = role==="VENDEUR"
-    ? env.DB.prepare("SELECT customer_id,display_name,phone,address,credit_limit_mga,version,updated_at,0 AS current_debt_mga FROM business_customers WHERE 1=0")
-    : env.DB.prepare(`SELECT c.customer_id,c.display_name,c.phone,c.address,c.credit_limit_mga,c.version,c.updated_at,
-        COALESCE(b.current_debt_mga,0) AS current_debt_mga
-      FROM business_customers c LEFT JOIN business_customer_balances b ON b.customer_id=c.customer_id
-      ORDER BY c.display_name`);
+    ? env.DB.prepare("SELECT customer_id,display_name,phone,address,0 AS credit_limit_mga,version,updated_at,0 AS current_debt_mga,NULL AS store_id FROM business_customers WHERE 1=0")
+    : env.DB.prepare("SELECT c.customer_id,c.display_name,c.phone,c.address,COALESCE(a.credit_limit_mga,0) AS credit_limit_mga,c.version,c.updated_at,COALESCE(b.current_debt_mga,0) AS current_debt_mga,a.store_id,a.status AS account_status,a.version AS account_version FROM business_customers c LEFT JOIN business_customer_store_accounts a ON a.customer_id=c.customer_id AND a.store_id IN (" + stores.map(()=>"?").join(",") + ") LEFT JOIN business_customer_store_balances b ON b.customer_id=a.customer_id AND b.store_id=a.store_id WHERE (a.status=? OR ?=?) OR (?=? AND a.customer_id IS NULL) ORDER BY a.store_id,c.display_name").bind(...stores,"ACTIVE",role,"ADMIN",role,"ADMIN");
   const stockQuery = env.DB.prepare(`SELECT store_id,product_id,quantity,version,updated_at FROM business_stock
     WHERE store_id IN (${stores.map(()=>"?").join(",")}) ORDER BY store_id,product_id`).bind(...stores);
   const [highResult, productResult, customerResult, stockResult] = await env.DB.batch([

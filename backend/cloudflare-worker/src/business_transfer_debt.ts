@@ -185,16 +185,16 @@ export async function applyBusinessDebtPayment(
   const p = parsed.payload;
   if (p.kind !== "DEBT_PAYMENT") return persistOutcome(env,session,mutation,hash,
     {idempotencyKey:mutation.idempotencyKey,status:"REJECTED",error:"ENTITY_TYPE_UNSUPPORTED"},"REJECTED",now);
-  const customer = await env.DB.prepare("SELECT customer_id FROM business_customers WHERE customer_id=?1")
-    .bind(p.customerId).first<{customer_id:string}>();
+  const customer = await env.DB.prepare("SELECT customer_id FROM business_customer_store_accounts WHERE customer_id=?1 AND store_id=?2 AND status='ACTIVE'")
+    .bind(p.customerId,mutation.storeId).first<{customer_id:string}>();
   if (!customer) return persistOutcome(env,session,mutation,hash,
     {idempotencyKey:mutation.idempotencyKey,status:"REJECTED",error:"CUSTOMER_NOT_FOUND"},"REJECTED",now);
   const existing = await env.DB.prepare("SELECT payment_id FROM business_debt_payments WHERE payment_id=?1")
     .bind(mutation.entityId).first<{payment_id:string}>();
   if (existing) return persistOutcome(env,session,mutation,hash,
     {idempotencyKey:mutation.idempotencyKey,status:"CONFLICT",error:"VERSION_CONFLICT",serverVersion:1},"CONFLICT",now);
-  const balance = await env.DB.prepare("SELECT COALESCE(SUM(delta_mga),0) AS debt FROM business_customer_ledger WHERE customer_id=?1")
-    .bind(p.customerId).first<{debt:number}>();
+  const balance = await env.DB.prepare("SELECT COALESCE(SUM(delta_mga),0) AS debt FROM business_customer_ledger WHERE customer_id=?1 AND store_id=?2")
+    .bind(p.customerId,mutation.storeId).first<{debt:number}>();
   const debt = Number(balance?.debt ?? 0);
   if (!Number.isSafeInteger(debt) || debt < 0) return persistOutcome(env,session,mutation,hash,
     {idempotencyKey:mutation.idempotencyKey,status:"CONFLICT",error:"CUSTOMER_LEDGER_INVALID"},"CONFLICT",now);
@@ -208,7 +208,8 @@ export async function applyBusinessDebtPayment(
     env.DB.prepare(`INSERT INTO business_customer_ledger
       (ledger_entry_id,customer_id,payment_id,entry_type,delta_mga,actor_principal_id,created_at,store_id)
       SELECT ?1,?2,?3,'DEBT_PAYMENT',1,?4,?5,?6
-      WHERE (SELECT COALESCE(SUM(delta_mga),0) FROM business_customer_ledger WHERE customer_id=?2) < ?7`)
+      WHERE NOT EXISTS (SELECT 1 FROM business_customer_store_accounts WHERE customer_id=?2 AND store_id=?6 AND status='ACTIVE')
+         OR (SELECT COALESCE(SUM(delta_mga),0) FROM business_customer_ledger WHERE customer_id=?2 AND store_id=?6) < ?7`)
       .bind(opaqueId("debt_guard_"),p.customerId,paymentId,session.principalId,now,mutation.storeId,p.amountMga),
     env.DB.prepare(`INSERT INTO business_debt_payments(payment_id,customer_id,amount_mga,payment_method,note,actor_principal_id,created_at,store_id)
       VALUES(?1,?2,?3,?4,?5,?6,?7,?8)`)
@@ -246,8 +247,8 @@ export async function applyBusinessDebtPayment(
   } catch {
     const raced = await priorResult(env,session,mutation,hash);
     if (raced) return raced;
-    const latest = await env.DB.prepare("SELECT COALESCE(SUM(delta_mga),0) AS debt FROM business_customer_ledger WHERE customer_id=?1")
-      .bind(p.customerId).first<{debt:number}>();
+    const latest = await env.DB.prepare("SELECT COALESCE(SUM(delta_mga),0) AS debt FROM business_customer_ledger WHERE customer_id=?1 AND store_id=?2")
+      .bind(p.customerId,mutation.storeId).first<{debt:number}>();
     const latestDebt = Number(latest?.debt ?? 0);
     if (Number.isSafeInteger(latestDebt) && latestDebt < p.amountMga) {
       return persistOutcome(env,session,mutation,hash,

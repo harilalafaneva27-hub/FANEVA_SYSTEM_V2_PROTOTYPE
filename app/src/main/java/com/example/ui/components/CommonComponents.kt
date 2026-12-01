@@ -29,6 +29,7 @@ import com.example.ui.theme.*
 fun StoreSelectorChipRow(
     selectedStoreId: String,
     onStoreSelected: (String) -> Unit,
+    allowedStoreIds: Set<String> = setOf(selectedStoreId),
     modifier: Modifier = Modifier
 ) {
     Row(
@@ -38,7 +39,7 @@ fun StoreSelectorChipRow(
             .padding(horizontal = 16.dp, vertical = 6.dp),
         horizontalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        StoreId.entries.forEach { store ->
+        StoreId.entries.filter { it.code in allowedStoreIds }.forEach { store ->
             val isSelected = store.code == selectedStoreId
             FilterChip(
                 selected = isSelected,

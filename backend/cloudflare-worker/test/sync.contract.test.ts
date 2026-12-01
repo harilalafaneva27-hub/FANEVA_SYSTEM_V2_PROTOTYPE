@@ -34,6 +34,16 @@ describe("authoritative sync contract validation", () => {
     expect(isMGA(1.25)).toBe(false);
   });
 
+  it("requires CUSTOMER_ACCOUNT to carry an explicit store scope", () => {
+    const account = {
+      idempotencyKey: key, entityType: "CUSTOMER_ACCOUNT", action: "UPSERT", entityId: uuid,
+      expectedVersion: 0, storeId: "A1", payload: { creditLimitMga: 25000, status: "ACTIVE" },
+    };
+    expect(parseMutation(account)).not.toBeNull();
+    expect(parseMutation({ ...account, storeId: undefined })).toBeNull();
+    expect(parseMutation({ ...account, storeId: "A6" })).toBeNull();
+  });
+
   it("requires explicit whole MGA values for product and customer mutations", () => {
     const product = {
       idempotencyKey: key, entityType: "PRODUCT", action: "UPSERT", entityId: uuid,
@@ -133,6 +143,8 @@ describe("atomic bootstrap snapshot reader", () => {
       stocks: rows[3].results,
     });
     expect(batchSql[0]).toContain("MAX(cursor)");
+    expect(batchSql[2]).toContain("business_customer_store_accounts");
+    expect(batchSql[2]).toContain("a.store_id IN (?)");
     expect(batchSql[3]).toContain("store_id IN (?)");
   });
 

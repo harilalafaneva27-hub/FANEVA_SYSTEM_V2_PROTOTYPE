@@ -27,6 +27,9 @@ class FanevaRepository(
     // Flows
     val allProducts: Flow<List<ProductEntity>> = productDao.getAllProducts()
     val allCustomers: Flow<List<CustomerEntity>> = customerDao.getAllCustomers()
+
+    fun getCustomersForStore(storeId: String, includeUnassigned: Boolean): Flow<List<CustomerStoreAccountView>> =
+        customerDao.getCustomersForStore(storeId, includeUnassigned)
     val allSales: Flow<List<SaleEntity>> = saleDao.getAllSales()
     val allStocks: Flow<List<StoreStockEntity>> = stockDao.getAllStocks()
     val allMovements: Flow<List<StockMovementEntity>> = movementDao.getAllMovements()
@@ -95,6 +98,28 @@ class FanevaRepository(
                 )
             }
 
+            // Resolve stable Worker UUIDs before any stock/debt mutation.
+            val productServerIds = mutableMapOf<Long, String>()
+            for (item in cartItems.distinctBy { it.productId }) {
+                val mapping = database.remoteEntityIdentityDao().getByLocalId(
+                    RemoteEntityIdentityEntity.PRODUCT,
+                    item.productId
+                ) ?: return@withTransaction SaleValidationResult(
+                    isSuccess = false,
+                    errorMessage = "UUID Worker absent pour le produit ${item.productId}; vente non enregistrée."
+                )
+                productServerIds[item.productId] = mapping.serverId
+            }
+            val customerServerId = if (customerId == null) null else {
+                database.remoteEntityIdentityDao().getByLocalId(
+                    RemoteEntityIdentityEntity.CUSTOMER,
+                    customerId
+                )?.serverId ?: return@withTransaction SaleValidationResult(
+                    isSuccess = false,
+                    errorMessage = "UUID Worker absent pour le client $customerId; vente non enregistrée."
+                )
+            }
+
             // 2. Vérification stricte des stocks disponibles dans le magasin actif
             for (item in cartItems) {
                 val currentStock = stockDao.getStock(item.productId, storeId)?.quantity ?: 0
@@ -141,22 +166,19 @@ class FanevaRepository(
                         errorMessage = "Une vente à crédit exige obligatoirement la sélection d'un client"
                     )
                 }
-                val customer = customerDao.getCustomerById(customerId)
+                val customerAccount = customerDao.getCustomerStoreAccount(customerId, storeId)
                     ?: return@withTransaction SaleValidationResult(
                         isSuccess = false,
-                        errorMessage = "Client introuvable dans la base"
+                        errorMessage = "Ce client n'a pas de compte actif dans le magasin $storeId."
                     )
 
-                if (customer.currentDebt + remaining > customer.creditLimit) {
-                    val excess = (customer.currentDebt + remaining) - customer.creditLimit
+                if (customerAccount.currentDebt + remaining > customerAccount.creditLimit) {
+                    val excess = (customerAccount.currentDebt + remaining) - customerAccount.creditLimit
                     return@withTransaction SaleValidationResult(
                         isSuccess = false,
-                        errorMessage = "Plafond de crédit dépassé de ${String.format("%,.0f", excess)} Ar pour ${customer.name}. Plafond max: ${String.format("%,.0f", customer.creditLimit)} Ar"
+                        errorMessage = "Plafond de crédit dépassé de ${String.format("%,.0f", excess)} Ar pour ${customerAccount.name}. Plafond max: ${String.format("%,.0f", customerAccount.creditLimit)} Ar"
                     )
                 }
-
-                // Mise à jour cohérente de la dette client
-                customerDao.updateDebt(customerId, customer.currentDebt + remaining)
             }
 
             val saleId = UUID.randomUUID().toString()
@@ -234,6 +256,7 @@ class FanevaRepository(
             cartItems.forEach { item ->
                 itemsJson.put(
                     JSONObject()
+                        .put("productId", productServerIds.getValue(item.productId))
                         .put("code", item.productCode)
                         .put("qty", item.quantity)
                         .put("price", item.unitPrice)
@@ -249,7 +272,7 @@ class FanevaRepository(
                 .put("paidAmount", actualPaid)
                 .put("remainingAmount", remaining)
                 .put("paymentMethod", paymentMethod.name)
-                .put("customerId", customerId ?: JSONObject.NULL)
+                .put("customerId", customerServerId ?: JSONObject.NULL)
                 .put("idempotencyKey", idempotencyKey)
                 .put("items", itemsJson)
                 .put("timestamp", System.currentTimeMillis())
@@ -483,6 +506,13 @@ class FanevaRepository(
             if (productDao.getProductById(stored.productId) == null) {
                 return@withTransaction rejectPreparedTransfer(stored, "Produit introuvable.")
             }
+            val productServerId = database.remoteEntityIdentityDao().getByLocalId(
+                RemoteEntityIdentityEntity.PRODUCT,
+                stored.productId
+            )?.serverId ?: return@withTransaction TransferValidationResult(
+                isSuccess = false,
+                errorMessage = "UUID Worker absent pour le produit ${stored.productId}; transfert conservé en attente."
+            )
 
             val fromStockEntity = stockDao.getStock(
                 stored.productId,
@@ -557,7 +587,7 @@ class FanevaRepository(
             val payload = JSONObject()
                 .put("transferId", stored.idempotencyKey)
                 .put("movementNumber", movementNumber)
-                .put("productId", stored.productId)
+                .put("productId", productServerId)
                 .put("productName", stored.productName)
                 .put("fromStoreId", stored.fromStoreId)
                 .put("toStoreId", stored.toStoreId)
@@ -625,56 +655,60 @@ class FanevaRepository(
      */
     suspend fun recordDebtPayment(
         customerId: Long,
+        storeId: String,
         amount: Double,
         paymentMethod: PaymentMethod,
         note: String,
         operatorName: String,
         idempotencyKey: String = UUID.randomUUID().toString()
     ): Result<String> {
-        if (!amount.isFinite() || amount <= 0) {
-            return Result.failure(IllegalArgumentException("Le montant du règlement doit être fini et supérieur à zéro"))
+        if (!amount.isFinite() || amount <= 0 || amount % 1.0 != 0.0) {
+            return Result.failure(
+                IllegalArgumentException("Le montant du règlement doit être un entier MGA strictement positif")
+            )
         }
 
         return database.withTransaction {
-            val customer = customerDao.getCustomerById(customerId)
-                ?: return@withTransaction Result.failure(IllegalArgumentException("Client introuvable"))
+            val customerAccount = customerDao.getCustomerStoreAccount(customerId, storeId)
+                ?: return@withTransaction Result.failure(IllegalArgumentException("Client sans compte actif dans $storeId"))
+            val customerServerId = database.remoteEntityIdentityDao().getByLocalId(
+                RemoteEntityIdentityEntity.CUSTOMER,
+                customerId
+            )?.serverId ?: return@withTransaction Result.failure(
+                IllegalStateException("UUID Worker absent pour le client ${customerId}; règlement non enregistré.")
+            )
             val existingPayment = debtPaymentDao.getPaymentByIdempotencyKey(idempotencyKey)
             if (existingPayment != null) return@withTransaction Result.success(existingPayment.receiptNumber)
-            if (amount > customer.currentDebt) {
+            if (amount > customerAccount.currentDebt) {
                 return@withTransaction Result.failure(
                     IllegalArgumentException("Le paiement ne peut pas dépasser le solde restant de la dette")
                 )
             }
 
-            val newDebt = customer.currentDebt - amount
+            val newDebt = customerAccount.currentDebt - amount
             check(newDebt >= 0.0) { "Le solde de dette ne peut pas être négatif" }
-            customerDao.updateDebt(customerId, newDebt)
-
             val receiptNumber = "REC-${System.currentTimeMillis().toString().takeLast(6)}"
             val paymentId = idempotencyKey
 
             val paymentEntity = DebtPaymentEntity(
                 id = paymentId,
                 customerId = customerId,
-                customerName = customer.name,
+                customerName = customerAccount.name,
                 amountPaid = amount,
                 paymentMethod = paymentMethod.name,
                 note = note,
                 receiptNumber = receiptNumber,
-                idempotencyKey = paymentId
+                idempotencyKey = paymentId,
+                storeId = storeId
             )
             debtPaymentDao.insertPayment(paymentEntity)
 
             val payload = JSONObject()
-                .put("paymentId", paymentId)
-                .put("receiptNumber", receiptNumber)
-                .put("customerId", customerId)
-                .put("amountPaid", amount)
-                .put("newDebt", newDebt)
+                .put("customerId", customerServerId)
+                .put("storeId", storeId)
+                .put("amountMga", amount.toLong())
                 .put("paymentMethod", paymentMethod.name)
-                .put("operator", operatorName)
-                .put("idempotencyKey", idempotencyKey)
-                .put("timestamp", System.currentTimeMillis())
+                .put("note", note)
                 .toString()
 
             pendingSyncDao.insertOperation(
@@ -696,34 +730,78 @@ class FanevaRepository(
         name: String,
         phone: String,
         address: String,
-        creditLimit: Double
+        creditLimit: Double,
+        storeId: String
     ): Long {
-        require(creditLimit.isFinite() && creditLimit >= 0.0) { "Plafond de crédit invalide" }
+        require(creditLimit.isFinite() && creditLimit >= 0.0 && creditLimit % 1.0 == 0.0) { "Plafond de crédit MGA invalide" }
+        require(storeId in setOf("A1", "A2", "A3", "A4", "A5")) { "Magasin invalide" }
         return database.withTransaction {
             val id = customerDao.insertCustomer(
                 CustomerEntity(
                     name = name,
                     phone = phone,
                     address = address,
-                    creditLimit = creditLimit,
+                    creditLimit = 0.0,
                     currentDebt = 0.0
                 )
             )
+            customerDao.upsertCustomerStoreAccount(
+                CustomerStoreAccountEntity(
+                    customerId = id,
+                    storeId = storeId,
+                    creditLimitMga = creditLimit.toLong()
+                )
+            )
+            val customerServerId = UUID.randomUUID().toString()
+            val customerIdentityDao = database.remoteEntityIdentityDao()
+            customerIdentityDao.insertIfAbsent(
+                RemoteEntityIdentityEntity(
+                    entityType = RemoteEntityIdentityEntity.CUSTOMER,
+                    localId = id,
+                    serverId = customerServerId,
+                    origin = RemoteEntityIdentityEntity.LOCAL_CREATED
+                )
+            )
+            val persistedCustomerIdentity = customerIdentityDao.getByLocalId(
+                RemoteEntityIdentityEntity.CUSTOMER,
+                id
+            ) ?: error("UUID distant du client non enregistré.")
+            check(persistedCustomerIdentity.serverId == customerServerId) {
+                "Conflit d'identité distante du client."
+            }
+            val customerMutationId = UUID.randomUUID().toString()
+            val customerIdempotencyKey = UUID.randomUUID().toString()
             val payload = JSONObject()
-                .put("customerId", id)
-                .put("name", name)
+                .put("entityId", customerServerId)
+                .put("displayName", name)
                 .put("phone", phone)
                 .put("address", address)
-                .put("creditLimit", creditLimit)
-                .put("timestamp", System.currentTimeMillis())
                 .toString()
             pendingSyncDao.insertOperation(
                 PendingSyncOperationEntity(
-                    mutationId = UUID.randomUUID().toString(),
+                    mutationId = customerMutationId,
                     entityType = "CUSTOMER",
-                    action = "CREATE",
+                    action = "UPSERT",
                     payloadJson = payload,
-                    idempotencyKey = "CUST-$id",
+                    idempotencyKey = customerIdempotencyKey,
+                    status = "PENDING"
+                )
+            )
+            val accountMutationId = UUID.randomUUID().toString()
+            val accountIdempotencyKey = UUID.randomUUID().toString()
+            val accountPayload = JSONObject()
+                .put("entityId", customerServerId)
+                .put("storeId", storeId)
+                .put("creditLimitMga", creditLimit.toLong())
+                .put("status", "ACTIVE")
+                .toString()
+            pendingSyncDao.insertOperation(
+                PendingSyncOperationEntity(
+                    mutationId = accountMutationId,
+                    entityType = "CUSTOMER_ACCOUNT",
+                    action = "UPSERT",
+                    payloadJson = accountPayload,
+                    idempotencyKey = accountIdempotencyKey,
                     status = "PENDING"
                 )
             )
@@ -741,9 +819,17 @@ class FanevaRepository(
         unit: String,
         initialStoreStocks: Map<String, Int>
     ): Long {
-        require(purchasePrice.isFinite() && purchasePrice >= 0.0) { "Prix d'achat invalide" }
-        require(sellingPrice.isFinite() && sellingPrice >= 0.0) { "Prix de vente invalide" }
-        require(minAlert >= 0 && initialStoreStocks.values.all { it >= 0 }) { "Stock initial invalide" }
+        require(purchasePrice.isFinite() && purchasePrice >= 0.0 && purchasePrice % 1.0 == 0.0) {
+            "Prix d'achat MGA invalide"
+        }
+        require(sellingPrice.isFinite() && sellingPrice >= 0.0 && sellingPrice % 1.0 == 0.0) {
+            "Prix de vente MGA invalide"
+        }
+        require(minAlert >= 0 &&
+            initialStoreStocks.keys.all { store -> StoreId.entries.any { it.code == store } } &&
+            initialStoreStocks.values.all { it >= 0 }) {
+            "Stock initial invalide"
+        }
         return database.withTransaction {
             val productId = productDao.insertProduct(
                 ProductEntity(
@@ -761,24 +847,66 @@ class FanevaRepository(
                     StoreStockEntity(store.code, productId, initialStoreStocks[store.code] ?: 0)
                 )
             }
+            val productServerId = UUID.randomUUID().toString()
+            val productIdentityDao = database.remoteEntityIdentityDao()
+            productIdentityDao.insertIfAbsent(
+                RemoteEntityIdentityEntity(
+                    entityType = RemoteEntityIdentityEntity.PRODUCT,
+                    localId = productId,
+                    serverId = productServerId,
+                    origin = RemoteEntityIdentityEntity.LOCAL_CREATED
+                )
+            )
+            val persistedProductIdentity = productIdentityDao.getByLocalId(
+                RemoteEntityIdentityEntity.PRODUCT,
+                productId
+            ) ?: error("UUID distant du produit non enregistré.")
+            check(persistedProductIdentity.serverId == productServerId) {
+                "Conflit d'identité distante du produit."
+            }
+            val productMutationId = UUID.randomUUID().toString()
+            val productIdempotencyKey = UUID.randomUUID().toString()
             val payload = JSONObject()
-                .put("productId", productId)
+                .put("productId", productServerId)
                 .put("code", code)
                 .put("name", name)
                 .put("category", category)
-                .put("sellingPrice", sellingPrice)
-                .put("timestamp", System.currentTimeMillis())
+                .put("purchasePriceMga", purchasePrice.toLong())
+                .put("sellingPriceMga", sellingPrice.toLong())
+                .put("isActive", true)
                 .toString()
             pendingSyncDao.insertOperation(
                 PendingSyncOperationEntity(
-                    mutationId = UUID.randomUUID().toString(),
+                    mutationId = productMutationId,
                     entityType = "PRODUCT",
-                    action = "CREATE",
+                    action = "UPSERT",
                     payloadJson = payload,
-                    idempotencyKey = "PRD-$productId",
+                    idempotencyKey = productIdempotencyKey,
                     status = "PENDING"
                 )
             )
+
+            // Initial stock is a separate store-scoped mutation. Zero stock needs
+            // no row on the Worker; an absent row is treated as quantity zero.
+            initialStoreStocks.forEach { (storeId, quantity) ->
+                if (quantity > 0) {
+                    val stockPayload = JSONObject()
+                        .put("productId", productServerId)
+                        .put("storeId", storeId)
+                        .put("quantity", quantity)
+                        .toString()
+                    pendingSyncDao.insertOperation(
+                        PendingSyncOperationEntity(
+                            mutationId = UUID.randomUUID().toString(),
+                            entityType = "STOCK",
+                            action = "SET",
+                            payloadJson = stockPayload,
+                            idempotencyKey = UUID.randomUUID().toString(),
+                            status = "PENDING"
+                        )
+                    )
+                }
+            }
             productId
         }
     }

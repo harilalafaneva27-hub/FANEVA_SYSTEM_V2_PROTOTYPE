@@ -34,35 +34,68 @@ class FanevaViewModel(
 
     private val _authState = MutableStateFlow<AuthUiState>(AuthUiState.Loading)
     val authState: StateFlow<AuthUiState> = _authState.asStateFlow()
+    val workerConfigured: Boolean get() = authRepository.isWorkerConfigured
+    val allowedStoreIds: Set<String> get() =
+        (_authState.value as? AuthUiState.SignedIn)?.session?.allowedStoreIds.orEmpty()
 
     val sellerAccounts: StateFlow<List<SellerAccountSummary>> = authRepository.sellers
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     // User preferences & role
-    private val _currentRole = MutableStateFlow(UserRole.ADMIN)
+    private val _currentRole = MutableStateFlow(UserRole.VENDEUR)
     val currentRole: StateFlow<UserRole> = _currentRole.asStateFlow()
 
     private val _activeStoreId = MutableStateFlow("A1")
     val activeStoreId: StateFlow<String> = _activeStoreId.asStateFlow()
 
-    private val _operatorName = MutableStateFlow("Harilala R. (Admin)")
+    private val _operatorName = MutableStateFlow("")
     val operatorName: StateFlow<String> = _operatorName.asStateFlow()
 
     // Data streams from Room
-    val allProducts: StateFlow<List<ProductEntity>> = fanevaRepository.allProducts
+    val allProducts: StateFlow<List<ProductEntity>> = combine(
+        fanevaRepository.allProducts,
+        authState
+    ) { rows, state ->
+        SessionDataProjection.products(rows, (state as? AuthUiState.SignedIn)?.session)
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val allStocks: StateFlow<List<StoreStockEntity>> = combine(
+        fanevaRepository.allStocks,
+        authState
+    ) { rows, state ->
+        val grants = (state as? AuthUiState.SignedIn)?.session?.allowedStoreIds.orEmpty()
+        rows.filter { it.storeId in grants }
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val allCustomers: StateFlow<List<CustomerStoreAccountView>> = combine(
+        activeStoreId,
+        authState
+    ) { storeId, state -> storeId to (state as? AuthUiState.SignedIn)?.session }
+        .flatMapLatest { (storeId, session) ->
+            if (session == null || session.role == UserRole.VENDEUR || storeId !in session.allowedStoreIds) {
+                flowOf(emptyList())
+            } else {
+                fanevaRepository.getCustomersForStore(
+                    storeId = storeId,
+                    includeUnassigned = session.role == UserRole.ADMIN
+                )
+            }
+        }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
-    val allStocks: StateFlow<List<StoreStockEntity>> = fanevaRepository.allStocks
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+    val allSales: StateFlow<List<SaleEntity>> = combine(
+        fanevaRepository.allSales,
+        authState
+    ) { rows, state ->
+        SessionDataProjection.sales(rows, (state as? AuthUiState.SignedIn)?.session)
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
-    val allCustomers: StateFlow<List<CustomerEntity>> = fanevaRepository.allCustomers
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
-
-    val allSales: StateFlow<List<SaleEntity>> = fanevaRepository.allSales
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
-
-    val allMovements: StateFlow<List<StockMovementEntity>> = fanevaRepository.allMovements
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+    val allMovements: StateFlow<List<StockMovementEntity>> = combine(
+        fanevaRepository.allMovements,
+        authState
+    ) { rows, state ->
+        SessionDataProjection.movements(rows, (state as? AuthUiState.SignedIn)?.session)
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     val pendingOperations: StateFlow<List<PendingSyncOperationEntity>> = syncRepository.pendingOperations
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
@@ -116,64 +149,120 @@ class FanevaViewModel(
     val transferRecoveryMessage: StateFlow<String?> =
         _transferRecoveryMessage.asStateFlow()
 
+    private val _authMessage = MutableStateFlow<String?>(null)
+    val authMessage: StateFlow<String?> = _authMessage.asStateFlow()
+
+    private val _enrolledDeviceId = MutableStateFlow<String?>(null)
+    val enrolledDeviceId: StateFlow<String?> = _enrolledDeviceId.asStateFlow()
+
     init {
+        // Startup restoration is server-authoritative. No local preference can create a session.
         viewModelScope.launch {
-            authRepository.ensureInitialAdmin()
-            _authState.value = AuthUiState.SignedOut
-        }
-        // Recover durable transfers left in PREPARED after interruption.
-        viewModelScope.launch {
-            try {
-                val recoveryResults = fanevaRepository.recoverPreparedTransfers()
-                val failedResult = recoveryResults.firstOrNull { !it.isSuccess }
-                _transferRecoveryMessage.value = failedResult?.errorMessage
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                // The failed DB transaction leaves the request PREPARED for retry.
-                _transferRecoveryMessage.value =
-                    e.message ?: "La reprise des transferts en attente a échoué."
+            if (!authRepository.isWorkerConfigured) {
+                _authState.value = AuthUiState.SignedOut
+                _authMessage.value = AuthRepository.WORKER_ORIGIN_REQUIRED
+            } else {
+                when (val result = authRepository.restoreWorkerSession()) {
+                    is AuthResult.Success -> applySession(result.session)
+                    is AuthResult.Failure -> {
+                        _authState.value = AuthUiState.SignedOut
+                        _authMessage.value = result.message
+                    }
+                }
             }
         }
-
-        // Preferences are convenience settings only, never authentication evidence.
+        // Preferences may select a store only after the Worker session grants it.
         viewModelScope.launch {
             fanevaRepository.userPreferences.collect { pref ->
-                if (pref != null) {
+                val session = (_authState.value as? AuthUiState.SignedIn)?.session
+                if (pref != null && session != null && pref.activeStoreId in session.allowedStoreIds) {
                     _activeStoreId.value = pref.activeStoreId
                 }
             }
         }
     }
 
-    fun authenticateAdmin(code: String, onResult: (String?) -> Unit) {
+    fun authenticateWorker(username: String, password: String, onResult: (String?) -> Unit) {
         viewModelScope.launch {
-            when (val result = authRepository.authenticateAdmin(code.toCharArray())) {
+            _authMessage.value = null
+            when (val result = authRepository.loginWithWorker(username, password.toCharArray())) {
                 is AuthResult.Success -> {
                     applySession(result.session)
                     onResult(null)
                 }
-                is AuthResult.Failure -> onResult(result.message)
+                is AuthResult.Failure -> {
+                    _authMessage.value = result.message
+                    onResult(result.message)
+                }
             }
         }
     }
 
-    fun authenticateSeller(username: String, password: String, onResult: (String?) -> Unit) {
+    /** Explicit user action; never called automatically during startup or login. */
+    fun enrollCurrentDevice(onResult: (String?) -> Unit) {
         viewModelScope.launch {
-            when (val result = authRepository.authenticateSeller(username, password.toCharArray())) {
+            _authMessage.value = null
+            val result = authRepository.enrollDevice()
+            if (result.isSuccess) {
+                val deviceId = result.getOrThrow()
+                _enrolledDeviceId.value = deviceId
+                onResult(deviceId)
+            } else {
+                val message = result.exceptionOrNull()?.message ?: "Enrôlement impossible."
+                _authMessage.value = message
+                onResult(null)
+            }
+        }
+    }
+
+    /** Separate explicit first-owner action; requires a confirmed pending enrollment. */
+    fun bootstrapFirstOwner(
+        bootstrapCode: String,
+        username: String,
+        password: String,
+        displayName: String,
+        onResult: (String?) -> Unit,
+    ) {
+        if (_enrolledDeviceId.value == null) {
+            onResult("Enrôlez explicitement cet appareil avant l'initialisation du premier ADMIN.")
+            return
+        }
+        viewModelScope.launch {
+            _authMessage.value = null
+            when (val result = authRepository.bootstrapFirstOwner(
+                bootstrapCode.toCharArray(),
+                username,
+                password.toCharArray(),
+                displayName,
+            )) {
                 is AuthResult.Success -> {
+                    _enrolledDeviceId.value = null
                     applySession(result.session)
                     onResult(null)
                 }
-                is AuthResult.Failure -> onResult(result.message)
+                is AuthResult.Failure -> {
+                    _authMessage.value = result.message
+                    onResult(result.message)
+                }
             }
         }
     }
 
     fun logout() {
-        _authState.value = AuthUiState.SignedOut
-        _currentRole.value = UserRole.VENDEUR
-        _operatorName.value = ""
+        viewModelScope.launch {
+            val result = authRepository.logoutWorker()
+            if (result.isSuccess) {
+                syncRepository.setWorkerSession(null)
+                _authState.value = AuthUiState.SignedOut
+                _currentRole.value = UserRole.VENDEUR
+                _operatorName.value = ""
+                _authMessage.value = null
+            } else {
+                // Keep the authenticated UI and encrypted credential if server revocation failed.
+                _authMessage.value = result.exceptionOrNull()?.message
+                    ?: "Déconnexion serveur non confirmée."
+            }
+        }
     }
 
     fun createSeller(username: String, displayName: String, password: String, onResult: (String?) -> Unit) {
@@ -188,12 +277,26 @@ class FanevaViewModel(
     }
 
     private fun applySession(session: UserSession) {
+        require(session.allowedStoreIds.isNotEmpty() && session.defaultStoreId in session.allowedStoreIds) {
+            "WORKER_SESSION_STORE_GRANTS_INVALID"
+        }
+        syncRepository.setWorkerSession(session)
         _authState.value = AuthUiState.SignedIn(session)
         _currentRole.value = session.role
         _activeStoreId.value = session.defaultStoreId
         _operatorName.value = session.name
         viewModelScope.launch {
             fanevaRepository.updateUserPreference(session.role.code, session.defaultStoreId, session.name)
+            try {
+                val recoveryResults = fanevaRepository.recoverPreparedTransfers()
+                _transferRecoveryMessage.value =
+                    recoveryResults.firstOrNull { !it.isSuccess }?.errorMessage
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _transferRecoveryMessage.value =
+                    e.message ?: "La reprise des transferts en attente a échoué."
+            }
         }
     }
 
@@ -208,6 +311,8 @@ class FanevaViewModel(
 
     // Active store switcher (A1..A5)
     fun switchActiveStore(storeId: String) {
+        val session = (_authState.value as? AuthUiState.SignedIn)?.session ?: return
+        if (storeId !in session.allowedStoreIds) return
         _activeStoreId.value = storeId
         // Update cart items availability in the newly selected store
         _cartItems.update { items ->
@@ -288,6 +393,11 @@ class FanevaViewModel(
         onResult: (SaleValidationResult) -> Unit
     ) {
         viewModelScope.launch {
+            val session = (_authState.value as? AuthUiState.SignedIn)?.session
+            if (session == null) {
+                onResult(SaleValidationResult(isSuccess = false, errorMessage = "Session serveur requise."))
+                return@launch
+            }
             val idempotencyKey = _saleIdempotencyKey.value ?: UUID.randomUUID().toString().also { _saleIdempotencyKey.value = it }
             val result = fanevaRepository.processSale(
                 storeId = _activeStoreId.value,
@@ -296,8 +406,8 @@ class FanevaViewModel(
                 paymentMethod = paymentMethod,
                 customerId = customerId,
                 customerName = customerName,
-                sellerId = "USR-${_currentRole.value.code}",
-                sellerName = _operatorName.value,
+                sellerId = session.id,
+                sellerName = session.name,
                 paidAmount = paidAmount,
                 idempotencyKey = idempotencyKey
             )
@@ -319,6 +429,19 @@ class FanevaViewModel(
         onResult: (TransferValidationResult) -> Unit
     ) {
         viewModelScope.launch {
+            val session = (_authState.value as? AuthUiState.SignedIn)?.session
+            if (session == null || session.role == UserRole.VENDEUR ||
+                fromStore !in session.allowedStoreIds || toStore !in session.allowedStoreIds ||
+                fromStore == toStore
+            ) {
+                onResult(
+                    TransferValidationResult(
+                        isSuccess = false,
+                        errorMessage = "Transfert refusé : rôle ou autorisations magasin insuffisants."
+                    )
+                )
+                return@launch
+            }
             val idempotencyKey = try {
                 fanevaRepository.getOrCreateTransferIdempotencyKey()
             } catch (e: CancellationException) {
@@ -378,15 +501,24 @@ class FanevaViewModel(
     // Customer Debt Settlement
     fun recordDebtPayment(
         customerId: Long,
+        storeId: String,
         amount: Double,
         method: PaymentMethod,
         note: String,
         onResult: (Result<String>) -> Unit
     ) {
         viewModelScope.launch {
+            val session = (_authState.value as? AuthUiState.SignedIn)?.session
+            if (session == null || session.role != UserRole.ADMIN || storeId !in session.allowedStoreIds) {
+                onResult(Result.failure(IllegalStateException(
+                    "Règlement refusé : session ADMIN et autorisation du magasin requises."
+                )))
+                return@launch
+            }
             val idempotencyKey = _debtPaymentIdempotencyKey.value ?: UUID.randomUUID().toString().also { _debtPaymentIdempotencyKey.value = it }
             val result = fanevaRepository.recordDebtPayment(
                 customerId = customerId,
+                storeId = storeId,
                 amount = amount,
                 paymentMethod = method,
                 note = note,
@@ -407,7 +539,7 @@ class FanevaViewModel(
         onComplete: (Long) -> Unit
     ) {
         viewModelScope.launch {
-            val id = fanevaRepository.addNewCustomer(name, phone, address, creditLimit)
+            val id = fanevaRepository.addNewCustomer(name, phone, address, creditLimit, _activeStoreId.value)
             onComplete(id)
         }
     }

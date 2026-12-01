@@ -106,7 +106,8 @@ fun DashboardScreen(
             item {
                 StoreSelectorChipRow(
                     selectedStoreId = activeStoreId,
-                    onStoreSelected = { viewModel.switchActiveStore(it) }
+                    onStoreSelected = { viewModel.switchActiveStore(it) },
+                    allowedStoreIds = viewModel.allowedStoreIds
                 )
             }
 

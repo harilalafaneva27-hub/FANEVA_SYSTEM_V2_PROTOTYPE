@@ -109,7 +109,8 @@ fun InventoryScreen(
             // Store selector
             StoreSelectorChipRow(
                 selectedStoreId = activeStoreId,
-                onStoreSelected = { viewModel.switchActiveStore(it) }
+                onStoreSelected = { viewModel.switchActiveStore(it) },
+                    allowedStoreIds = viewModel.allowedStoreIds
             )
 
             // Search input
@@ -277,7 +278,7 @@ fun InventoryScreen(
                                         modifier = Modifier.fillMaxWidth(),
                                         horizontalArrangement = Arrangement.SpaceBetween
                                     ) {
-                                        StoreId.entries.forEach { store ->
+                                        StoreId.entries.filter { it.code in viewModel.allowedStoreIds }.forEach { store ->
                                             val qty = pws.stocksByStore[store.code] ?: 0
                                             val isCurrent = store.code == activeStoreId
                                             Surface(

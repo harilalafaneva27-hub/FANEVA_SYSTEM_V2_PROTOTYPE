@@ -8,11 +8,35 @@ plugins {
   alias(libs.plugins.google.services)
 }
 
+// No Worker origin is supplied by default; callers must opt in through Gradle property or environment.
+val workerBaseUrl = providers.gradleProperty("FANEVA_WORKER_BASE_URL")
+  .orElse(providers.environmentVariable("FANEVA_WORKER_BASE_URL"))
+  .getOrElse("")
+  .trim()
+
+// Explicit opt-in: Worker-configured installs must not receive local demo records.
+val workerSyncEnabled = providers.gradleProperty("FANEVA_WORKER_SYNC_ENABLED")
+  .orElse(providers.environmentVariable("FANEVA_WORKER_SYNC_ENABLED"))
+  .map { it.equals("true", ignoreCase = true) }
+  .getOrElse(false)
+
+// Fail closed: an origin is usable only with explicit sync opt-in, and opt-in
+// cannot silently point at an empty/default origin.
+require(workerBaseUrl.isBlank() || workerSyncEnabled) {
+  "FANEVA_WORKER_BASE_URL is set but FANEVA_WORKER_SYNC_ENABLED is not true. " +
+    "Refusing a build that could seed demo data and upload it to Worker."
+}
+require(!workerSyncEnabled || workerBaseUrl.startsWith("https://")) {
+  "FANEVA_WORKER_SYNC_ENABLED=true requires an explicit HTTPS FANEVA_WORKER_BASE_URL."
+}
+
 android {
   namespace = "com.example"
   compileSdk { version = release(36) { minorApiLevel = 1 } }
 
   defaultConfig {
+    buildConfigField("String", "WORKER_BASE_URL", "\"${workerBaseUrl}\"")
+    buildConfigField("boolean", "WORKER_SYNC_ENABLED", "$workerSyncEnabled")
     applicationId = "com.aistudio.fanevasystem.qxkp7z"
     minSdk = 24
     targetSdk = 36

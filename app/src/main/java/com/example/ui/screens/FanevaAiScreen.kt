@@ -109,7 +109,8 @@ fun FanevaAiScreen(
             item {
                 StoreSelectorChipRow(
                     selectedStoreId = activeStoreId,
-                    onStoreSelected = { viewModel.switchActiveStore(it) }
+                    onStoreSelected = { viewModel.switchActiveStore(it) },
+                    allowedStoreIds = viewModel.allowedStoreIds
                 )
             }
 

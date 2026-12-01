@@ -44,6 +44,10 @@ async function fixture(options: { role?: BusinessSession["role"]; stores?: strin
   await db.prepare(`INSERT INTO business_customers
     (customer_id,display_name,phone,address,credit_limit_mga,version,created_at,updated_at)
     VALUES(?1,'Customer D1','','',100000,1,?2,?2)`).bind(customerId, now).run();
+  await db.prepare(`INSERT INTO business_customer_store_accounts
+    (customer_id,store_id,credit_limit_mga,status,version,created_at,updated_at)
+    VALUES(?1,'A1',100000,'ACTIVE',1,?2,?2),(?1,'A2',100000,'ACTIVE',1,?2,?2)`)
+    .bind(customerId, now).run();
 
   for (const [id, code, name, price] of [
     [productId, "D1-" + uuid().slice(0, 8), "D1 Product One", 1000],
@@ -341,7 +345,12 @@ describe("D1-backed authoritative business handlers", () => {
       {
         mutationId: uuid(), idempotencyKey: uuid(), entityType: "CUSTOMER", action: "UPSERT",
         entityId: customerId, expectedVersion: 0,
-        payload: { displayName: "Sync Customer", phone: "0340000000", address: "A1", creditLimitMga: 25000 }
+        payload: { displayName: "Sync Customer", phone: "0340000000", address: "A1" }
+      },
+      {
+        mutationId: uuid(), idempotencyKey: uuid(), entityType: "CUSTOMER_ACCOUNT", action: "UPSERT",
+        entityId: customerId, expectedVersion: 0, storeId: "A1",
+        payload: { creditLimitMga: 25000, status: "ACTIVE" }
       },
       {
         mutationId: uuid(), idempotencyKey: uuid(), entityType: "STOCK", action: "SET",
@@ -354,7 +363,7 @@ describe("D1-backed authoritative business handlers", () => {
     });
     expect(pushed.status).toBe(200);
     const pushBody = await pushed.json() as { results: Array<Record<string, unknown>> };
-    expect(pushBody.results.map(row => row.status)).toEqual(["APPLIED", "APPLIED", "APPLIED"]);
+    expect(pushBody.results.map(row => row.status)).toEqual(["APPLIED", "APPLIED", "APPLIED", "APPLIED"]);
     expect(await db.prepare("SELECT quantity,version FROM business_stock WHERE store_id='A1' AND product_id=?1")
       .bind(productId).first()).toEqual({ quantity: 7, version: 1 });
     expect(await db.prepare("SELECT COUNT(*) AS n FROM sync_events WHERE entity_id=?1")
@@ -382,6 +391,15 @@ describe("D1-backed authoritative business handlers", () => {
     expect(bootstrapBody.snapshot.products.some(row => row.product_id === productId && row.purchase_price_mga === 500)).toBe(true);
     expect(bootstrapBody.snapshot.customers.some(row => row.customer_id === customerId)).toBe(true);
     expect(bootstrapBody.snapshot.stocks.some(row => row.store_id === "A1" && row.product_id === productId)).toBe(true);
+
+    expect(bootstrapBody.snapshot.customers.every(row => ["A1","A2"].includes(String(row.store_id)))).toBe(true);
+    const managerA2 = await fixture({role:"GERANT",stores:["A2"]});
+    const managerA2Token = await registerSession(managerA2.session.principalId,managerA2.deviceId,["A2"]);
+    const managerA2Pull = await syncPull(syncRequest("/v1/sync/pull", {afterCursor:0,limit:200}, {
+      deviceId:managerA2.deviceId,token:managerA2Token
+    }), {DB:db,FANEVA_ENVIRONMENT:"staging"});
+    const managerA2Events = (await managerA2Pull.json() as {events:Array<{entityType:string;entityId:string}>}).events;
+    expect(managerA2Events.some(event => event.entityId === customerId && (event.entityType === "CUSTOMER" || event.entityType === "CUSTOMER_ACCOUNT"))).toBe(false);
     expect(bootstrapBody.cursor).toBe(pullBody.highWatermark);
 
     const vendor = await fixture({ role: "VENDEUR", stores: ["A1"] });
@@ -392,7 +410,7 @@ describe("D1-backed authoritative business handlers", () => {
     });
     expect(vendorPull.status).toBe(200);
     const vendorEvents = (await vendorPull.json() as { events: Array<{ entityType: string; payload: Record<string, unknown> }> }).events;
-    expect(vendorEvents.some(event => event.entityType === "CUSTOMER" || event.entityType === "DEBT_PAYMENT")).toBe(false);
+    expect(vendorEvents.some(event => event.entityType === "CUSTOMER" || event.entityType === "CUSTOMER_ACCOUNT" || event.entityType === "DEBT_PAYMENT")).toBe(false);
     const vendorProduct = vendorEvents.find(event => event.entityType === "PRODUCT" && event.payload.entityId === productId);
     expect(vendorProduct).toBeDefined();
     const nestedProduct = vendorProduct?.payload.payload as Record<string, unknown>;
@@ -557,6 +575,113 @@ describe("D1-backed authoritative business handlers", () => {
     expect(result).toMatchObject({ status: "REJECTED", error: "STORE_ACCESS_DENIED" });
     expect(await db.prepare("SELECT COUNT(*) AS n FROM business_transfers WHERE transfer_id=?1")
       .bind(mutation.entityId).first()).toEqual({ n: 0 });
+  });
+
+  it("allows only ADMIN to create or update a customer-store credit account", async () => {
+    const admin = await fixture();
+    const mutation = {
+      mutationId: uuid(), idempotencyKey: uuid(), entityType: "CUSTOMER_ACCOUNT", action: "UPSERT",
+      entityId: admin.customerId, expectedVersion: 1, storeId: "A1",
+      payload: { creditLimitMga: 90000, status: "ACTIVE" }
+    };
+    const applied = await syncPush(syncRequest("/v1/sync/push", {protocolVersion:1,mutations:[mutation]}), {
+      DB: db, FANEVA_ENVIRONMENT: "staging"
+    });
+    expect(applied.status).toBe(200);
+    expect(await applied.json()).toMatchObject({results:[{status:"APPLIED"}]});
+    expect(await db.prepare("SELECT credit_limit_mga FROM business_customer_store_accounts WHERE customer_id=?1 AND store_id='A1'")
+      .bind(admin.customerId).first()).toEqual({credit_limit_mga:90000});
+    const staleCreate = await syncPush(syncRequest("/v1/sync/push", {
+      protocolVersion:1,mutations:[{...mutation,mutationId:uuid(),idempotencyKey:uuid(),expectedVersion:0,
+        payload:{creditLimitMga:80000,status:"ACTIVE"}}]
+    }), {DB:db,FANEVA_ENVIRONMENT:"staging"});
+    expect(await staleCreate.json()).toMatchObject({results:[{status:"CONFLICT",serverVersion:2}]});
+
+    const manager = await fixture({role:"GERANT",stores:["A1"]});
+    const managerToken = await registerSession(manager.session.principalId,manager.deviceId,["A1"]);
+    const denied = await syncPush(syncRequest("/v1/sync/push", {
+      protocolVersion:1,mutations:[{...mutation,mutationId:uuid(),idempotencyKey:uuid(),expectedVersion:1,
+        payload:{creditLimitMga:1}}]
+    },{deviceId:manager.deviceId,token:managerToken}), {DB:db,FANEVA_ENVIRONMENT:"staging"});
+    expect(await denied.json()).toMatchObject({results:[{status:"REJECTED",error:"PERMISSION_DENIED"}]});
+    expect(await db.prepare("SELECT credit_limit_mga FROM business_customer_store_accounts WHERE customer_id=?1 AND store_id='A1'")
+      .bind(admin.customerId).first()).toEqual({credit_limit_mga:90000});
+  });
+
+  it("atomically aborts a credit sale when the in-batch credit guard detects a concurrent limit overrun", async () => {
+    const f = await fixture();
+    await db.prepare("UPDATE business_customer_store_accounts SET credit_limit_mga=2500 WHERE customer_id=?1 AND store_id='A1'")
+      .bind(f.customerId).run();
+    const mutation = saleMutation(f);
+
+    // Simulate another committed credit sale after this request's preflight
+    // balance read but immediately before its D1 batch begins.
+    const racingDb = {
+      prepare: db.prepare.bind(db),
+      batch: async (statements: D1PreparedStatement[]) => {
+        await db.prepare(`INSERT INTO business_customer_ledger
+          (ledger_entry_id,customer_id,entry_type,delta_mga,actor_principal_id,created_at,store_id)
+          VALUES(?1,?2,'CREDIT_SALE',1000,?3,?4,'A1')`)
+          .bind(uuid(), f.customerId, f.session.principalId, now).run();
+        return db.batch(statements);
+      }
+    } as unknown as D1Database;
+
+    // Preflight sees 0 + 1,800 <= 2,500. The batch guard sees the
+    // concurrently committed 1,000 + 1,800 > 2,500 and must fail its CHECK.
+    await expect(applyBusinessSale({ DB: racingDb }, f.session, mutation, now))
+      .rejects.toThrow("SALE_D1_BATCH_FAILED");
+
+    expect(await db.prepare("SELECT quantity,version FROM business_stock WHERE store_id='A1' AND product_id=?1")
+      .bind(f.productId).first()).toEqual({ quantity: 10, version: 1 });
+    expect(await db.prepare("SELECT COUNT(*) AS n FROM business_sales WHERE sale_id=?1")
+      .bind(mutation.entityId).first()).toEqual({ n: 0 });
+    expect(await db.prepare("SELECT COUNT(*) AS n FROM business_customer_ledger WHERE customer_id=?1 AND store_id='A1'")
+      .bind(f.customerId).first()).toEqual({ n: 1 });
+    expect(await db.prepare("SELECT COUNT(*) AS n FROM business_customer_ledger WHERE customer_id=?1 AND delta_mga=-1")
+      .bind(f.customerId).first()).toEqual({ n: 0 });
+    expect(await db.prepare("SELECT COUNT(*) AS n FROM business_stock_movements WHERE reference_id=?1")
+      .bind(mutation.entityId).first()).toEqual({ n: 0 });
+    expect(await db.prepare("SELECT COUNT(*) AS n FROM sync_events WHERE entity_id=?1 AND entity_type='SALE'")
+      .bind(mutation.entityId).first()).toEqual({ n: 0 });
+    expect(await db.prepare("SELECT COUNT(*) AS n FROM sync_mutations WHERE idempotency_key=?1")
+      .bind(mutation.idempotencyKey).first()).toEqual({ n: 0 });
+  });
+  it("isolates the same customer's credit limit and debt between A1 and A2", async () => {
+    const f = await fixture();
+    await db.prepare("UPDATE business_customer_store_accounts SET credit_limit_mga=3000 WHERE customer_id=?1 AND store_id='A1'")
+      .bind(f.customerId).run();
+    await db.prepare(`INSERT INTO business_customer_ledger
+      (ledger_entry_id,customer_id,entry_type,delta_mga,actor_principal_id,created_at,store_id)
+      VALUES(?1,?2,'CREDIT_SALE',2000,?3,?4,'A1')`)
+      .bind(uuid(),f.customerId,f.session.principalId,now).run();
+
+    const a1 = saleMutation(f);
+    const a1Result = await applyBusinessSale({DB:db},f.session,a1,now) as Record<string,unknown>;
+    expect(a1Result).toMatchObject({status:"REJECTED",error:"CREDIT_LIMIT_EXCEEDED"});
+
+    const a2 = saleMutation(f,{
+      entityId:uuid(),idempotencyKey:uuid(),storeId:"A2",
+      payload:{...saleMutation(f).payload,saleNumber:"D1-A2-"+uuid(),paidMga:0}
+    });
+    const a2Result = await applyBusinessSale({DB:db},f.session,a2,now) as Record<string,unknown>;
+    expect(a2Result.status).toBe("APPLIED");
+    expect(await db.prepare("SELECT COALESCE(SUM(delta_mga),0) AS debt FROM business_customer_ledger WHERE customer_id=?1 AND store_id='A1'")
+      .bind(f.customerId).first()).toEqual({debt:2000});
+    expect(await db.prepare("SELECT COALESCE(SUM(delta_mga),0) AS debt FROM business_customer_ledger WHERE customer_id=?1 AND store_id='A2'")
+      .bind(f.customerId).first()).toEqual({debt:2000});
+
+    const payment: BusinessMutationInput = {
+      mutationId:uuid(),idempotencyKey:uuid(),entityType:"DEBT_PAYMENT",action:"CREATE",
+      entityId:uuid(),expectedVersion:0,storeId:"A1",
+      payload:{customerId:f.customerId,amountMga:500,paymentMethod:"CASH"}
+    };
+    const paid = await applyBusinessDebtPayment({DB:db},f.session,payment,now) as Record<string,unknown>;
+    expect(paid.status).toBe("APPLIED");
+    expect(await db.prepare("SELECT COALESCE(SUM(delta_mga),0) AS debt FROM business_customer_ledger WHERE customer_id=?1 AND store_id='A1'")
+      .bind(f.customerId).first()).toEqual({debt:1500});
+    expect(await db.prepare("SELECT COALESCE(SUM(delta_mga),0) AS debt FROM business_customer_ledger WHERE customer_id=?1 AND store_id='A2'")
+      .bind(f.customerId).first()).toEqual({debt:2000});
   });
 
   it("allows ADMIN debt payment and rejects GERANT/VENDEUR under admin_only policy", async () => {
