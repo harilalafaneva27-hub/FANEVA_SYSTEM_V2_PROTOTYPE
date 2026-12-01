@@ -22,6 +22,7 @@ internal interface WorkerV1PushGateway {
         val appliedKeys: Set<String>,
         val rejected: Map<String, String>,
         val nextCursor: Long?,
+        val appliedVersions: Map<String, Long> = emptyMap(),
     )
     suspend fun push(url: String, operations: List<PendingSyncOperationEntity>): Outcome
     suspend fun pushWithVersions(
@@ -78,7 +79,7 @@ internal class WorkerSyncTransport(
                 }
                 val expected = operations.map { it.idempotencyKey }.toSet()
                 val parsed = WorkerV1PushResponseParser.parse(responseBody, expected)
-                WorkerV1PushGateway.Outcome(parsed.appliedKeys, parsed.rejected, parsed.nextCursor)
+                WorkerV1PushGateway.Outcome(parsed.appliedKeys, parsed.rejected, parsed.nextCursor, parsed.appliedVersions)
             }
         }
 
