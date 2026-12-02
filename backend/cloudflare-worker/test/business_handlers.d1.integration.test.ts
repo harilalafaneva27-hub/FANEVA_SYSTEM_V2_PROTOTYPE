@@ -955,4 +955,119 @@ describe("D1-backed authoritative business handlers", () => {
     expect(retainedStore.status).toBe(200);
   });
 
+
+  it("covers generic sync replay and optimistic conflicts for PRODUCT, CUSTOMER, CUSTOMER_ACCOUNT and STOCK", async () => {
+    const admin = await fixture();
+    const auth = { deviceId: admin.deviceId, token: sharedAdmin.token };
+    const productKey = uuid();
+    const productMutation = {
+      mutationId: uuid(), idempotencyKey: productKey, entityType: "PRODUCT", action: "UPSERT",
+      entityId: admin.productId, expectedVersion: 1,
+      payload: { productCode: "REPLAY-" + uuid().slice(0, 8), name: "Versioned Product",
+        category: "Test", purchasePriceMga: 110, sellingPriceMga: 1200, isActive: true }
+    };
+    const push = async (mutation: Record<string, unknown>) => syncPush(
+      syncRequest("/v1/sync/push", { protocolVersion: 1, mutations: [mutation] }, auth),
+      { DB: db, FANEVA_ENVIRONMENT: "staging" }
+    );
+    const first = await push(productMutation);
+    expect(await first.json()).toMatchObject({ results: [{ status: "APPLIED", version: 2 }] });
+    const replay = await push(productMutation);
+    expect(await replay.json()).toMatchObject({ results: [{ status: "APPLIED", replayed: true }] });
+    const reused = await push({
+      ...productMutation,
+      payload: { ...productMutation.payload, name: "Changed payload" }
+    });
+    expect(await reused.json()).toMatchObject({ results: [{ status: "REJECTED", error: "IDEMPOTENCY_KEY_REUSED" }] });
+    const staleProduct = await push({
+      ...productMutation, mutationId: uuid(), idempotencyKey: uuid(),
+      payload: { ...productMutation.payload, name: "Stale Product" }
+    });
+    expect(await staleProduct.json()).toMatchObject({ results: [{ status: "CONFLICT", error: "VERSION_CONFLICT", serverVersion: 2 }] });
+
+    const customerMutation = {
+      mutationId: uuid(), idempotencyKey: uuid(), entityType: "CUSTOMER", action: "UPSERT",
+      entityId: admin.customerId, expectedVersion: 1,
+      payload: { displayName: "Updated Customer", phone: "0340000001", address: "A1" }
+    };
+    const customerApplied = await push(customerMutation);
+    expect(await customerApplied.json()).toMatchObject({ results: [{ status: "APPLIED", version: 2 }] });
+    const customerStale = await push({
+      ...customerMutation, mutationId: uuid(), idempotencyKey: uuid(),
+      payload: { ...customerMutation.payload, displayName: "Stale Customer" }
+    });
+    expect(await customerStale.json()).toMatchObject({ results: [{ status: "CONFLICT", error: "VERSION_CONFLICT", serverVersion: 2 }] });
+
+    const accountMutation = {
+      mutationId: uuid(), idempotencyKey: uuid(), entityType: "CUSTOMER_ACCOUNT", action: "UPSERT",
+      entityId: admin.customerId, expectedVersion: 1, storeId: "A1",
+      payload: { creditLimitMga: 90000, status: "ACTIVE" }
+    };
+    const accountApplied = await push(accountMutation);
+    expect(await accountApplied.json()).toMatchObject({ results: [{ status: "APPLIED", version: 2 }] });
+    const accountStale = await push({
+      ...accountMutation, mutationId: uuid(), idempotencyKey: uuid(), expectedVersion: 1,
+      payload: { creditLimitMga: 80000, status: "ACTIVE" }
+    });
+    expect(await accountStale.json()).toMatchObject({ results: [{ status: "CONFLICT", error: "VERSION_CONFLICT", serverVersion: 2 }] });
+
+    const stockMutation = {
+      mutationId: uuid(), idempotencyKey: uuid(), entityType: "STOCK", action: "SET",
+      entityId: admin.productId, expectedVersion: 1, storeId: "A1",
+      payload: { productId: admin.productId, quantity: 9 }
+    };
+    const stockApplied = await push(stockMutation);
+    expect(await stockApplied.json()).toMatchObject({ results: [{ status: "APPLIED", version: 2 }] });
+    const stockStale = await push({
+      ...stockMutation, mutationId: uuid(), idempotencyKey: uuid(),
+      payload: { productId: admin.productId, quantity: 8 }
+    });
+    expect(await stockStale.json()).toMatchObject({ results: [{ status: "CONFLICT", error: "VERSION_CONFLICT" }] });
+    expect(await db.prepare("SELECT quantity,version FROM business_stock WHERE store_id='A1' AND product_id=?1")
+      .bind(admin.productId).first()).toEqual({ quantity: 9, version: 2 });
+  });
+
+  it("covers TRANSFER and DEBT_PAYMENT replay, changed-payload rejection and single business effects", async () => {
+    const f = await fixture();
+    const transfer: BusinessMutationInput = {
+      mutationId: uuid(), idempotencyKey: uuid(), entityType: "TRANSFER", action: "CREATE",
+      entityId: uuid(), expectedVersion: 0, storeId: "A1",
+      payload: { productId: f.productId, fromStoreId: "A1", toStoreId: "A2", quantity: 2, reason: "replay coverage" }
+    };
+    const firstTransfer = await applyBusinessTransfer({ DB: db }, f.session, transfer, now) as Record<string, unknown>;
+    expect(firstTransfer.status).toBe("APPLIED");
+    expect((await applyBusinessTransfer({ DB: db }, f.session, transfer, now + 1) as Record<string, unknown>))
+      .toMatchObject({ status: "APPLIED", replayed: true });
+    const changedTransfer = await applyBusinessTransfer({ DB: db }, f.session, {
+      ...transfer, payload: { ...transfer.payload, quantity: 3 }
+    }, now + 2) as Record<string, unknown>;
+    expect(changedTransfer).toMatchObject({ status: "REJECTED", error: "IDEMPOTENCY_KEY_REUSED" });
+    expect(await db.prepare("SELECT COUNT(*) AS n FROM business_transfers WHERE transfer_id=?1")
+      .bind(transfer.entityId).first()).toEqual({ n: 1 });
+    expect(await db.prepare("SELECT quantity FROM business_stock WHERE store_id='A1' AND product_id=?1")
+      .bind(f.productId).first()).toEqual({ quantity: 8 });
+
+    await db.prepare(`INSERT INTO business_customer_ledger
+      (ledger_entry_id,customer_id,entry_type,delta_mga,actor_principal_id,created_at,store_id)
+      VALUES(?1,?2,'CREDIT_SALE',500,?3,?4,'A1')`)
+      .bind(uuid(), f.customerId, f.session.principalId, now).run();
+    const payment: BusinessMutationInput = {
+      mutationId: uuid(), idempotencyKey: uuid(), entityType: "DEBT_PAYMENT", action: "CREATE",
+      entityId: uuid(), expectedVersion: 0, storeId: "A1",
+      payload: { customerId: f.customerId, amountMga: 100, paymentMethod: "CASH", note: "replay coverage" }
+    };
+    const firstPayment = await applyBusinessDebtPayment({ DB: db }, f.session, payment, now) as Record<string, unknown>;
+    expect(firstPayment.status).toBe("APPLIED");
+    expect((await applyBusinessDebtPayment({ DB: db }, f.session, payment, now + 1) as Record<string, unknown>))
+      .toMatchObject({ status: "APPLIED", replayed: true });
+    const changedPayment = await applyBusinessDebtPayment({ DB: db }, f.session, {
+      ...payment, payload: { ...payment.payload, amountMga: 150 }
+    }, now + 2) as Record<string, unknown>;
+    expect(changedPayment).toMatchObject({ status: "REJECTED", error: "IDEMPOTENCY_KEY_REUSED" });
+    expect(await db.prepare("SELECT COUNT(*) AS n FROM business_debt_payments WHERE payment_id=?1")
+      .bind(payment.entityId).first()).toEqual({ n: 1 });
+    expect(await db.prepare("SELECT COALESCE(SUM(delta_mga),0) AS debt FROM business_customer_ledger WHERE customer_id=?1 AND store_id='A1'")
+      .bind(f.customerId).first()).toEqual({ debt: 400 });
+  });
+
 });
