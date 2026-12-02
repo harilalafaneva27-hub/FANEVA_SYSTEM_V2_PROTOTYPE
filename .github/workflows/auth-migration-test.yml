@@ -1,6 +1,7 @@
 name: FANEVA V2 Auth Migration Test
 
 on:
+  workflow_call:
   workflow_dispatch:
   push:
     branches:
@@ -15,7 +16,7 @@ concurrency:
 
 jobs:
   auth-migration-test:
-    name: Auth Migration 3 to 4
+    name: Room and Auth Migration Tests
     runs-on: ubuntu-latest
     timeout-minutes: 30
 

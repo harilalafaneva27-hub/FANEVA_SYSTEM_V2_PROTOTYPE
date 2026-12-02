@@ -452,4 +452,104 @@ class WorkerV1SyncCoordinatorTest {
         assertEquals(1L, db.remoteEntityServerVersionDao().get("STOCK", productServerId, "A2")!!.serverVersion)
     }
 
+
+    @Test fun push_uses_server_versions_for_product_customer_customer_account_and_stock() = runBlocking {
+        val productServerId = "12121212-1212-4121-8121-121212121212"
+        val customerServerId = "34343434-3434-4434-8434-343434343434"
+        val productLocalId = db.productDao().insertProduct(
+            ProductEntity(code = "VERSION-P", name = "Versioned product", category = "Test",
+                purchasePrice = 100.0, sellingPrice = 200.0)
+        )
+        val customerLocalId = db.customerDao().insertCustomer(
+            com.example.data.local.entity.CustomerEntity(
+                name = "Versioned customer", phone = "", address = "", creditLimit = 500.0
+            )
+        )
+        db.remoteEntityIdentityDao().insertIfAbsent(
+            RemoteEntityIdentityEntity(RemoteEntityIdentityEntity.PRODUCT, productLocalId,
+                productServerId, RemoteEntityIdentityEntity.SERVER_IMPORTED)
+        )
+        db.remoteEntityIdentityDao().insertIfAbsent(
+            RemoteEntityIdentityEntity(RemoteEntityIdentityEntity.CUSTOMER, customerLocalId,
+                customerServerId, RemoteEntityIdentityEntity.SERVER_IMPORTED)
+        )
+        db.remoteEntityServerVersionDao().put(RemoteEntityServerVersionEntity("PRODUCT", productServerId, "", 11L))
+        db.remoteEntityServerVersionDao().put(RemoteEntityServerVersionEntity("CUSTOMER", customerServerId, "", 12L))
+        db.remoteEntityServerVersionDao().put(RemoteEntityServerVersionEntity("CUSTOMER_ACCOUNT", customerServerId, "A2", 13L))
+        db.remoteEntityServerVersionDao().put(RemoteEntityServerVersionEntity("STOCK", productServerId, "A2", 14L))
+
+        val operations = listOf(
+            PendingSyncOperationEntity(
+                mutationId = UUID.randomUUID().toString(), entityType = "PRODUCT", action = "UPSERT",
+                payloadJson = JSONObject().put("productId", productServerId).put("code", "VERSION-P")
+                    .put("name", "Versioned product").put("category", "Test")
+                    .put("purchasePriceMga", 100).put("sellingPriceMga", 200).put("isActive", true).toString(),
+                idempotencyKey = UUID.randomUUID().toString()
+            ),
+            PendingSyncOperationEntity(
+                mutationId = UUID.randomUUID().toString(), entityType = "CUSTOMER", action = "UPSERT",
+                payloadJson = JSONObject().put("entityId", customerServerId)
+                    .put("displayName", "Versioned customer").put("phone", "").put("address", "").toString(),
+                idempotencyKey = UUID.randomUUID().toString()
+            ),
+            PendingSyncOperationEntity(
+                mutationId = UUID.randomUUID().toString(), entityType = "CUSTOMER_ACCOUNT", action = "UPSERT",
+                payloadJson = JSONObject().put("entityId", customerServerId).put("storeId", "A2")
+                    .put("creditLimitMga", 700).put("status", "ACTIVE").toString(),
+                idempotencyKey = UUID.randomUUID().toString()
+            ),
+            PendingSyncOperationEntity(
+                mutationId = UUID.randomUUID().toString(), entityType = "STOCK", action = "SET",
+                payloadJson = JSONObject().put("productId", productServerId)
+                    .put("storeId", "A2").put("quantity", 9).toString(),
+                idempotencyKey = UUID.randomUUID().toString()
+            )
+        )
+        operations.forEach { db.pendingSyncDao().insertOperation(it) }
+        var versionsSent: Map<String, Long> = emptyMap()
+        val push = object : WorkerV1PushGateway {
+            override suspend fun pushWithVersions(
+                url: String, operations: List<PendingSyncOperationEntity>,
+                expectedVersions: Map<String, Long>
+            ): WorkerV1PushGateway.Outcome {
+                versionsSent = expectedVersions
+                return WorkerV1PushGateway.Outcome(
+                    appliedKeys = operations.map { it.idempotencyKey }.toSet(),
+                    rejected = emptyMap(), nextCursor = 0L,
+                    appliedVersions = operations.associate { it.idempotencyKey to (expectedVersions[it.idempotencyKey]!! + 1L) }
+                )
+            }
+            override suspend fun push(
+                url: String, operations: List<PendingSyncOperationEntity>
+            ): WorkerV1PushGateway.Outcome = error("Expected version-aware Push")
+        }
+        val read = object : WorkerV1ReadGateway {
+            override suspend fun pull(
+                baseUrl: String, afterCursor: Long, limit: Int, storeId: String?, throughCursor: Long?
+            ) = WorkerV1ReadGateway.PullPage(
+                events = emptyList(), nextCursor = afterCursor, highWatermark = afterCursor,
+                hasMore = false, raw = JSONObject()
+            )
+            override suspend fun bootstrap(baseUrl: String, storeId: String?) =
+                error("Unexpected bootstrap")
+        }
+        val coordinator = WorkerV1SyncCoordinator(
+            context = ApplicationProvider.getApplicationContext(), database = db,
+            configuredBaseUrl = "https://worker.example.test", pushTransport = push, readTransport = read
+        )
+
+        val result = coordinator.sync("https://worker.example.test", session(setOf("A1", "A2")))
+
+        assertTrue("Expected successful version-aware Push", result is SyncPushResult.Success)
+        assertEquals(11L, versionsSent[operations[0].idempotencyKey])
+        assertEquals(12L, versionsSent[operations[1].idempotencyKey])
+        assertEquals(13L, versionsSent[operations[2].idempotencyKey])
+        assertEquals(14L, versionsSent[operations[3].idempotencyKey])
+        // The fake Worker ACK returns expectedVersion + 1 for every accepted mutation.
+        assertEquals(12L, db.remoteEntityServerVersionDao().get("PRODUCT", productServerId, "")!!.serverVersion)
+        assertEquals(13L, db.remoteEntityServerVersionDao().get("CUSTOMER", customerServerId, "")!!.serverVersion)
+        assertEquals(14L, db.remoteEntityServerVersionDao().get("CUSTOMER_ACCOUNT", customerServerId, "A2")!!.serverVersion)
+        assertEquals(15L, db.remoteEntityServerVersionDao().get("STOCK", productServerId, "A2")!!.serverVersion)
+    }
+
 }
