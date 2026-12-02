@@ -1,0 +1,43 @@
+name: FANEVA V2 Audit SHA Gate
+
+on:
+  pull_request:
+    branches:
+      - feature/product-edit-delete
+    paths:
+      - "app/**"
+      - "backend/cloudflare-worker/**"
+      - "gradle/**"
+      - "build.gradle.kts"
+      - "settings.gradle.kts"
+      - ".github/workflows/android-build.yml"
+      - ".github/workflows/cloudflare-worker-security-tests.yml"
+      - ".github/workflows/auth-migration-test.yml"
+      - ".github/workflows/disposable-d1-readonly-audit-offline.yml"
+      - ".github/workflows/audit-closure.yml"
+      - "docs/audit/**"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: faneva-v2-audit-sha-gate-${{ github.event.pull_request.head.sha }}
+  cancel-in-progress: true
+
+jobs:
+  android-build:
+    name: Android Build
+    uses: ./.github/workflows/android-build.yml
+    secrets: inherit
+
+  worker-security:
+    name: Worker Security
+    uses: ./.github/workflows/cloudflare-worker-security-tests.yml
+
+  migration:
+    name: Migration
+    uses: ./.github/workflows/auth-migration-test.yml
+
+  offline-audit:
+    name: Offline Audit
+    uses: ./.github/workflows/disposable-d1-readonly-audit-offline.yml
