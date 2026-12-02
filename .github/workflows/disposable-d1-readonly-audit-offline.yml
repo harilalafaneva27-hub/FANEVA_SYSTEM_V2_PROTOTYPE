@@ -1,20 +1,8 @@
 name: FANEVA V2 Disposable D1 Read-Only Audit Offline Validation
 
 on:
+  workflow_call:
   push:
-    branches:
-      - feature/product-edit-delete
-    paths:
-      - ".github/workflows/disposable-d1-readonly-audit-offline.yml"
-      - ".github/workflows/disposable-staging-d1-live.yml"
-      - "backend/cloudflare-worker/scripts/audit-disposable-d1-orphan-readonly.mjs"
-      - "backend/cloudflare-worker/scripts/audit-disposable-d1-orphan-readonly.test.mjs"
-      - "backend/cloudflare-worker/scripts/disposable-staging-d1-live-runner.mjs"
-      - "backend/cloudflare-worker/scripts/disposable-staging-d1-live-runner.test.mjs"
-      - "backend/cloudflare-worker/scripts/disposable-staging-roundtrip-harness.mjs"
-      - "backend/cloudflare-worker/scripts/disposable-staging-roundtrip-harness.test.mjs"
-      - "backend/cloudflare-worker/**"
-  pull_request:
     branches:
       - feature/product-edit-delete
     paths:
