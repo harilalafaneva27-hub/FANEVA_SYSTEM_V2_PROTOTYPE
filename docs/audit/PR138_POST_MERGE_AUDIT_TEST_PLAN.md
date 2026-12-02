@@ -1,6 +1,6 @@
 # PR #138 Post-Merge Audit Closure Test Plan
 
-Baseline under review: `f90757f9e6b29f6c16b09e690cbc3d92f3240f5`
+Baseline under review: `f90757f9e6b29f6c16b09bcd50e8c9192c5eb5ab`
 Working branch: `test/pr138-audit-coverage`
 
 ## Scope and safety
