@@ -32,10 +32,12 @@ describe("one-time owner bootstrap issuer", () => {
 
     const mock = mockCloudflare();
     const issued = await issueOwnerBootstrapCode({
-      token: "test-token", accountId: "a".repeat(32), databaseId: EXPECTED_D1_ID,
+      d1Token: "d1-write-token", workerReadToken: "worker-read-token", accountId: "a".repeat(32), databaseId: EXPECTED_D1_ID,
       fetchImpl: mock.fetchImpl, now: 1_800_000_000,
     });
     expect(issued.code).toMatch(/^[A-Za-z0-9_-]{43}$/);
+    expect(mock.calls.find(call => call.url.endsWith(`/d1/database/${EXPECTED_D1_ID}`)).init.headers.Authorization).toBe("Bearer d1-write-token");
+    expect(mock.calls.find(call => call.url.endsWith(`/workers/scripts/${EXPECTED_WORKER_NAME}/settings`)).init.headers.Authorization).toBe("Bearer worker-read-token");
     const insertCall = mock.calls.find(call => call.url.endsWith("/query") &&
       JSON.parse(call.init.body).sql.startsWith("INSERT INTO owner_bootstrap"));
     const params = JSON.parse(insertCall.init.body).params;
