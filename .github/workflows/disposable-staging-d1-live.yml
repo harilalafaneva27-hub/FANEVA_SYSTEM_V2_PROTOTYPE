@@ -84,6 +84,10 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          [[ "$GITHUB_REF_NAME" == "feature/product-edit-delete" ]] || {
+            echo "Disposable authenticated roundtrip is restricted to feature/product-edit-delete." >&2
+            exit 29
+          }
           test "$(git -C "$GITHUB_WORKSPACE/source" rev-parse HEAD)" = "${{ github.sha }}"
           test -s wrangler.toml
           test -d migrations
