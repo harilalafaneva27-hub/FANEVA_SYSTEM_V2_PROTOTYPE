@@ -97,7 +97,14 @@ jobs:
           result = response.get("result")
           if not isinstance(result, list) or not result or not isinstance(result[0].get("results"), list):
               raise SystemExit("STOP: unexpected D1 query response; emptiness not asserted.")
-          objects = result[0]["results"]
+          query_result = result[0]
+          if query_result.get("success") is not True:
+              raise SystemExit("STOP: D1 query result success=false; schema status not asserted.")
+          query_meta = query_result.get("meta") or {}
+          if query_meta.get("changed_db") is True or int(query_meta.get("rows_written", 0) or 0) != 0:
+              raise SystemExit("STOP: read-only query unexpectedly reports database changes.")
+          objects = query_result["results"]
+          print("D1_QUERY_ROWS_WRITTEN=" + str(query_meta.get("rows_written", 0)))
           print("USER_SCHEMA_OBJECT_COUNT=" + str(len(objects)))
           for obj in objects:
               print("SCHEMA_OBJECT=" + str(obj.get("type", "?")) + ":" + str(obj.get("name", "?")))
