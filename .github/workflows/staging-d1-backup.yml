@@ -20,7 +20,7 @@ jobs:
       run:
         working-directory: backend/cloudflare-worker
     env:
-      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_D1_BACKUP_TOKEN }}
       CLOUDFLARE_D1_READ_TOKEN: ${{ secrets.CLOUDFLARE_D1_READ_TOKEN }}
       CLOUDFLARE_WORKER_READ_TOKEN: ${{ secrets.CLOUDFLARE_WORKER_READ_TOKEN }}
       CLOUDFLARE_ACCOUNT_ID: ${{ vars.FANEVA_V2_STAGING_ACCOUNT_ID }}
@@ -55,6 +55,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          : "${CLOUDFLARE_API_TOKEN:?Missing environment secret CLOUDFLARE_D1_BACKUP_TOKEN (D1 export permission required)}"
           : "${FANEVA_V2_BACKUP_PASSPHRASE:?Missing environment secret FANEVA_V2_BACKUP_PASSPHRASE}"
           if (( ${#FANEVA_V2_BACKUP_PASSPHRASE} < 32 )); then
             echo "Backup encryption passphrase must contain at least 32 characters." >&2
@@ -79,10 +80,28 @@ jobs:
           passphrase_file="$RUNNER_TEMP/faneva-v2-backup-passphrase"
           encrypted_file="$backup_dir/faneva-v2-staging-db.sql.gpg"
           verify_file="$RUNNER_TEMP/faneva-v2-backup-verify.sql"
+          backup_config="$PWD/.wrangler-backup-${GITHUB_RUN_ID}.toml"
 
           umask 077
           printf '%s' "$FANEVA_V2_BACKUP_PASSPHRASE" > "$passphrase_file"
-          wrangler d1 export faneva-v2-staging-db --remote --output "$backup_file" --config wrangler.toml
+          # Keep the committed Wrangler file fail-closed; render a run-local config
+          # only after the read-only preflight has verified the exact D1 UUID.
+          python3 - "$PWD/wrangler.toml" "$backup_config" "$FANEVA_V2_STAGING_D1_ID" <<'PY'
+          import pathlib, re, sys, uuid
+          source, target, database_id = sys.argv[1:]
+          if str(uuid.UUID(database_id)) != database_id:
+              raise SystemExit("Staging D1 UUID is not canonical.")
+          content = pathlib.Path(source).read_text(encoding="utf-8")
+          placeholder = 'database_id = "REPLACE_WITH_VERIFIED_STAGING_DATABASE_ID"'
+          if content.count(placeholder) != 1:
+              raise SystemExit("Expected exactly one protected D1 UUID placeholder in wrangler.toml.")
+          rendered = content.replace(placeholder, f'database_id = "{database_id}"')
+          if "REPLACE_WITH_VERIFIED_STAGING_DATABASE_ID" in rendered:
+              raise SystemExit("Unresolved D1 UUID placeholder remains in rendered Wrangler config.")
+          pathlib.Path(target).write_text(rendered, encoding="utf-8")
+          PY
+          trap 'rm -f "$backup_config"' EXIT
+          wrangler d1 export faneva-v2-staging-db --remote --output "$backup_file" --config "$backup_config"
           test -s "$backup_file"
 
           gpg --batch --yes --no-tty --pinentry-mode loopback \
@@ -118,3 +137,4 @@ jobs:
           set -euo pipefail
           rm -f "$RUNNER_TEMP/faneva-v2-backup-passphrase" "$RUNNER_TEMP/faneva-v2-backup-verify.sql"
           rm -rf "$RUNNER_TEMP/faneva-v2-staging-backup"
+          rm -f "$PWD/.wrangler-backup-${GITHUB_RUN_ID}.toml"
