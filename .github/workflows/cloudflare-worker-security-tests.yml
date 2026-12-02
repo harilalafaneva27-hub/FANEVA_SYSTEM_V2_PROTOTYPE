@@ -2,9 +2,11 @@ name: FANEVA V2 Cloudflare Worker Security Tests
 
 on:
   workflow_call:
+  workflow_dispatch:
   push:
     branches:
       - feature/owner-device-approval-audit-chain-20261125
+      - feature/product-edit-delete
   pull_request:
     branches:
       - main
