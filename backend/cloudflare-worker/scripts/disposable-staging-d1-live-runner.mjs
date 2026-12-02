@@ -377,7 +377,7 @@ async function main() {
     const expectedMigrationNames = await readExpectedMigrationNames();
 
     // Read-only preflight supports exactly two safe states:
-    // (1) an empty target, where Wrangler applies the seven reviewed migrations;
+    // (1) an empty target, where Wrangler applies the eight reviewed migrations;
     // (2) an already-migrated target whose full schema and migration history
     // exactly match the checked-out SQL files. No schema mutation or reset is
     // attempted for any other state. Cloudflare-owned _cf_* objects are ignored.
@@ -408,7 +408,7 @@ async function main() {
     const diagnosticTables = [
       "owner_bootstrap", "auth_principals", "auth_sessions", "auth_store_grants",
       "device_registry", "request_nonces", "auth_login_throttles", "business_products",
-      "business_customers", "business_stock", "business_sales", "business_sale_lines",
+      "business_customers", "business_customer_store_accounts", "business_stock", "business_sales", "business_sale_lines",
       "business_customer_ledger", "business_debt_payments", "business_transfers",
       "business_stock_movements", "sync_events", "sync_mutations", "sync_entity_versions",
       "security_audit_events",
