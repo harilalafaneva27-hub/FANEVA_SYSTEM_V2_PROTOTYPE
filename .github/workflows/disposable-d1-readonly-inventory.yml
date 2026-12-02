@@ -1,0 +1,115 @@
+name: FANEVA V2 Disposable D1 Read-only Inventory
+
+on:
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: "Must remain STAGING"
+        required: true
+        type: choice
+        options: [staging]
+      database_name:
+        description: "Exact disposable D1 database name"
+        required: true
+        type: string
+      database_id:
+        description: "Exact Cloudflare D1 UUID"
+        required: true
+        type: string
+      confirm_database_name:
+        description: "Re-enter exact database name"
+        required: true
+        type: string
+      confirm_database_id:
+        description: "Re-enter exact database UUID"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: faneva-v2-disposable-d1-readonly-inventory
+  cancel-in-progress: false
+
+jobs:
+  inspect:
+    if: inputs.environment == 'staging'
+    name: Verify D1 identity and inspect schema (read-only)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    environment: faneva-v2-staging
+    env:
+      CLOUDFLARE_D1_READ_TOKEN: ${{ secrets.CLOUDFLARE_D1_READ_TOKEN }}
+      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+      INPUT_DATABASE_NAME: ${{ inputs.database_name }}
+      INPUT_DATABASE_ID: ${{ inputs.database_id }}
+      INPUT_CONFIRM_DATABASE_NAME: ${{ inputs.confirm_database_name }}
+      INPUT_CONFIRM_DATABASE_ID: ${{ inputs.confirm_database_id }}
+    steps:
+      - name: Validate inputs and query Cloudflare using read-only credential
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json, os, re, urllib.error, urllib.request
+
+          name = os.environ["INPUT_DATABASE_NAME"].strip()
+          dbid = os.environ["INPUT_DATABASE_ID"].strip()
+          if name != os.environ["INPUT_CONFIRM_DATABASE_NAME"].strip():
+              raise SystemExit("STOP: database name confirmation does not match.")
+          if dbid != os.environ["INPUT_CONFIRM_DATABASE_ID"].strip():
+              raise SystemExit("STOP: database UUID confirmation does not match.")
+          if not name.startswith("faneva-v2-disposable-") or name == "faneva-v2-staging-db":
+              raise SystemExit("STOP: only disposable-prefixed D1 targets are permitted.")
+          if not re.fullmatch(r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}", dbid):
+              raise SystemExit("STOP: malformed D1 UUID.")
+          token = os.environ.get("CLOUDFLARE_D1_READ_TOKEN", "")
+          account = os.environ.get("CLOUDFLARE_ACCOUNT_ID", "")
+          if not token or not account:
+              raise SystemExit("STOP: read-only credentials missing; values not printed.")
+
+          base = "https://api.cloudflare.com/client/v4/accounts/" + account + "/d1/database/" + dbid
+          headers = {"Authorization": "Bearer " + token, "Content-Type": "application/json"}
+
+          def call(url, body=None):
+              req = urllib.request.Request(url, data=body, headers=headers, method="POST" if body is not None else "GET")
+              try:
+                  with urllib.request.urlopen(req, timeout=25) as response:
+                      payload = json.loads(response.read().decode("utf-8"))
+              except urllib.error.HTTPError as exc:
+                  raise SystemExit("STOP: Cloudflare API HTTP " + str(exc.code) + "; body suppressed.")
+              except Exception as exc:
+                  raise SystemExit("STOP: Cloudflare API request error (" + type(exc).__name__ + "); details suppressed.")
+              if payload.get("success") is not True:
+                  raise SystemExit("STOP: Cloudflare API success=false; details suppressed.")
+              return payload
+
+          meta = call(base).get("result") or {}
+          if meta.get("name") != name or meta.get("uuid") != dbid:
+              raise SystemExit("STOP: Cloudflare metadata name/UUID mismatch.")
+          print("D1_METADATA_MATCH=YES")
+          print("DATABASE_NAME=" + name)
+          print("DATABASE_UUID=" + dbid)
+
+          sql = "SELECT type, name FROM sqlite_master WHERE name NOT LIKE 'sqlite_%' AND name NOT LIKE '_cf_%' ORDER BY type, name"
+          response = call(base + "/query", json.dumps({"sql": sql}).encode("utf-8"))
+          result = response.get("result")
+          if not isinstance(result, list) or not result or not isinstance(result[0].get("results"), list):
+              raise SystemExit("STOP: unexpected D1 query response; emptiness not asserted.")
+          query_result = result[0]
+          if query_result.get("success") is not True:
+              raise SystemExit("STOP: D1 query result success=false; schema status not asserted.")
+          query_meta = query_result.get("meta") or {}
+          if query_meta.get("changed_db") is True or int(query_meta.get("rows_written", 0) or 0) != 0:
+              raise SystemExit("STOP: read-only query unexpectedly reports database changes.")
+          objects = query_result["results"]
+          print("D1_QUERY_ROWS_WRITTEN=" + str(query_meta.get("rows_written", 0)))
+          print("USER_SCHEMA_OBJECT_COUNT=" + str(len(objects)))
+          for obj in objects:
+              print("SCHEMA_OBJECT=" + str(obj.get("type", "?")) + ":" + str(obj.get("name", "?")))
+          print("DISPOSABLE_SCHEMA_PREFLIGHT=" + ("EMPTY" if not objects else "NOT_EMPTY"))
+          if objects:
+              print("NOTE=Do not use this D1 for the empty-target roundtrip.")
+          print("MODE=READ_ONLY; no migration, fixture, or bootstrap operation issued.")
+          PY
