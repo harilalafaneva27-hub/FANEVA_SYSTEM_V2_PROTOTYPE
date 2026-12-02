@@ -914,6 +914,53 @@ describe("D1-backed authoritative business handlers", () => {
     }
   });
 
+  it("covers S01-S08 write authorization for store-scoped STOCK mutations", async () => {
+    const scenarios: Array<{ id: string; grants: string[] }> = [
+      { id: "S01", grants: ["A1"] },
+      { id: "S02", grants: ["A2"] },
+      { id: "S03", grants: ["A3"] },
+      { id: "S04", grants: ["A4"] },
+      { id: "S05", grants: ["A5"] },
+      { id: "S06", grants: ["A1", "A2"] },
+      { id: "S07", grants: ["A1", "A3", "A5"] },
+      { id: "S08", grants: ["A1", "A2", "A3", "A4", "A5"] }
+    ];
+    const validStores = ["A1", "A2", "A3", "A4", "A5"];
+    for (const scenario of scenarios) {
+      const principal = await fixture({ role: "GERANT", stores: scenario.grants });
+      const token = await registerSession(principal.session.principalId, principal.deviceId, scenario.grants);
+      for (const storeId of validStores) {
+        const existingVersion = storeId === "A1" ? 1 : storeId === "A2" ? 4 : 0;
+        const mutation = {
+          mutationId: uuid(), idempotencyKey: uuid(), entityType: "STOCK", action: "SET",
+          entityId: principal.productId, expectedVersion: existingVersion, storeId,
+          payload: { productId: principal.productId, quantity: 20 }
+        };
+        const response = await syncPush(syncRequest("/v1/sync/push", {
+          protocolVersion: 1, mutations: [mutation]
+        }, { deviceId: principal.deviceId, token }), {
+          DB: db, FANEVA_ENVIRONMENT: "staging"
+        });
+        expect(response.status, scenario.id + " write HTTP store " + storeId).toBe(200);
+        const body = await response.json() as { results: Array<Record<string, unknown>> };
+        if (scenario.grants.includes(storeId)) {
+          expect(body.results[0], scenario.id + " write allowed " + storeId)
+            .toMatchObject({ status: "APPLIED", version: existingVersion + 1 });
+          expect(await db.prepare("SELECT quantity,version FROM business_stock WHERE store_id=?1 AND product_id=?2")
+            .bind(storeId, principal.productId).first())
+            .toEqual({ quantity: 20, version: existingVersion + 1 });
+        } else {
+          expect(body.results[0], scenario.id + " write denied " + storeId)
+            .toMatchObject({ status: "REJECTED", error: "STORE_ACCESS_DENIED" });
+          const persisted = await db.prepare("SELECT quantity,version FROM business_stock WHERE store_id=?1 AND product_id=?2")
+            .bind(storeId, principal.productId).first();
+          if (existingVersion === 0) expect(persisted).toBeNull();
+          else expect(persisted).not.toEqual({ quantity: 20, version: existingVersion + 1 });
+        }
+      }
+    }
+  });
+
   it("covers S09: a session with no store grants fails closed", async () => {
     const principal = await fixture({ role: "GERANT", stores: [] });
     const token = await registerSession(principal.session.principalId, principal.deviceId, []);
@@ -992,6 +1039,13 @@ describe("D1-backed authoritative business handlers", () => {
     };
     const customerApplied = await push(customerMutation);
     expect(await customerApplied.json()).toMatchObject({ results: [{ status: "APPLIED", version: 2 }] });
+    expect(await (await push(customerMutation)).json())
+      .toMatchObject({ results: [{ status: "APPLIED", replayed: true }] });
+    const customerChanged = await push({
+      ...customerMutation, payload: { ...customerMutation.payload, displayName: "Changed customer payload" }
+    });
+    expect(await customerChanged.json())
+      .toMatchObject({ results: [{ status: "REJECTED", error: "IDEMPOTENCY_KEY_REUSED" }] });
     const customerStale = await push({
       ...customerMutation, mutationId: uuid(), idempotencyKey: uuid(),
       payload: { ...customerMutation.payload, displayName: "Stale Customer" }
@@ -1005,6 +1059,13 @@ describe("D1-backed authoritative business handlers", () => {
     };
     const accountApplied = await push(accountMutation);
     expect(await accountApplied.json()).toMatchObject({ results: [{ status: "APPLIED", version: 2 }] });
+    expect(await (await push(accountMutation)).json())
+      .toMatchObject({ results: [{ status: "APPLIED", replayed: true }] });
+    const accountChanged = await push({
+      ...accountMutation, payload: { ...accountMutation.payload, creditLimitMga: 91000 }
+    });
+    expect(await accountChanged.json())
+      .toMatchObject({ results: [{ status: "REJECTED", error: "IDEMPOTENCY_KEY_REUSED" }] });
     const accountStale = await push({
       ...accountMutation, mutationId: uuid(), idempotencyKey: uuid(), expectedVersion: 1,
       payload: { creditLimitMga: 80000, status: "ACTIVE" }
@@ -1018,6 +1079,13 @@ describe("D1-backed authoritative business handlers", () => {
     };
     const stockApplied = await push(stockMutation);
     expect(await stockApplied.json()).toMatchObject({ results: [{ status: "APPLIED", version: 2 }] });
+    expect(await (await push(stockMutation)).json())
+      .toMatchObject({ results: [{ status: "APPLIED", replayed: true }] });
+    const stockChanged = await push({
+      ...stockMutation, payload: { ...stockMutation.payload, quantity: 10 }
+    });
+    expect(await stockChanged.json())
+      .toMatchObject({ results: [{ status: "REJECTED", error: "IDEMPOTENCY_KEY_REUSED" }] });
     const stockStale = await push({
       ...stockMutation, mutationId: uuid(), idempotencyKey: uuid(),
       payload: { productId: admin.productId, quantity: 8 }
