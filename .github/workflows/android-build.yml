@@ -1,15 +1,12 @@
 name: FANEVA V2 Android Build
 
 on:
+  workflow_call:
   workflow_dispatch:
   push:
     branches:
       - main
       - audit/room3-corrections
-  pull_request:
-    branches:
-      - main
-      - feature/product-edit-delete
 
 permissions:
   contents: read
