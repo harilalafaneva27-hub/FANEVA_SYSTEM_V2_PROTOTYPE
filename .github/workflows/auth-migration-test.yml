@@ -5,6 +5,15 @@ on:
   push:
     branches:
       - feature/product-edit-delete
+  pull_request:
+    branches:
+      - feature/product-edit-delete
+    paths:
+      - "app/**"
+      - "gradle/**"
+      - "build.gradle.kts"
+      - "settings.gradle.kts"
+      - ".github/workflows/auth-migration-test.yml"
 
 permissions:
   contents: read
@@ -15,7 +24,7 @@ concurrency:
 
 jobs:
   auth-migration-test:
-    name: Auth Migration 3 to 4
+    name: Room and Auth Migration Tests
     runs-on: ubuntu-latest
     timeout-minutes: 30
 
