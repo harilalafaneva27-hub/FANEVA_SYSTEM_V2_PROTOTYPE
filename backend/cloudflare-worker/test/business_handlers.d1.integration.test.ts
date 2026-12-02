@@ -1070,4 +1070,20 @@ describe("D1-backed authoritative business handlers", () => {
       .bind(f.customerId).first()).toEqual({ debt: 400 });
   });
 
+
+  it("covers S13: an A2-only principal cannot initiate a transfer from ungranted A1", async () => {
+    const f = await fixture({ role: "GERANT", stores: ["A2"] });
+    const mutation: BusinessMutationInput = {
+      mutationId: uuid(), idempotencyKey: uuid(), entityType: "TRANSFER", action: "CREATE",
+      entityId: uuid(), expectedVersion: 0, storeId: "A1",
+      payload: { productId: f.productId, fromStoreId: "A1", toStoreId: "A2", quantity: 1, reason: "S13 source grant check" }
+    };
+    const result = await applyBusinessTransfer({ DB: db }, f.session, mutation, now) as Record<string, unknown>;
+    expect(result).toMatchObject({ status: "REJECTED", error: "STORE_ACCESS_DENIED" });
+    expect(await db.prepare("SELECT COUNT(*) AS n FROM business_transfers WHERE transfer_id=?1")
+      .bind(mutation.entityId).first()).toEqual({ n: 0 });
+    expect(await db.prepare("SELECT quantity FROM business_stock WHERE store_id='A1' AND product_id=?1")
+      .bind(f.productId).first()).toEqual({ quantity: 10 });
+  });
+
 });
