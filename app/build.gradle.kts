@@ -92,8 +92,8 @@ android {
       isIncludeAndroidResources = true
       // Robolectric downloads its Android SDK runtime outside Gradle's dependency resolver.
       // Use Maven Central's canonical hostname to avoid repo1.maven.org HTTP 429 throttling.
-      all {
-        systemProperty("robolectric.dependency.repo.url", "https://repo.maven.apache.org/maven2")
+      all { testTask ->
+        testTask.systemProperty("robolectric.dependency.repo.url", "https://repo.maven.apache.org/maven2")
       }
     }
   }
