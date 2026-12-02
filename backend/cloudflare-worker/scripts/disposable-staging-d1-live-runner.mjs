@@ -54,9 +54,9 @@ export async function readExpectedMigrationNames(directory = "migrations") {
     "Migrations directory must contain only SQL migration files");
   const names = entries.map(entry => entry.name).sort();
   const versions = names.map(name => Number(name.slice(0, 4)));
-  assert.equal(names.length, 7, "Expected exactly seven disposable roundtrip migrations");
-  assert.deepEqual(versions, [1, 2, 3, 4, 5, 6, 7],
-    "Migration files must contain exactly the contiguous versions 0001 through 0007");
+  assert.equal(names.length, 8, "Expected exactly eight disposable roundtrip migrations");
+  assert.deepEqual(versions, [1, 2, 3, 4, 5, 6, 7, 8],
+    "Migration files must contain exactly the contiguous versions 0001 through 0008");
   const approved = [
     "0001_device_registry.sql",
     "0002_owner_bootstrap_sessions.sql",
@@ -65,8 +65,9 @@ export async function readExpectedMigrationNames(directory = "migrations") {
     "0005_store_attributed_customer_ledger.sql",
     "0006_security_audit_chain.sql",
     "0007_auth_password_hash_iterations.sql",
+    "0008_customer_store_accounts.sql",
   ];
-  assert.deepEqual(names, approved, "Disposable runner requires the exact reviewed migration set 0001-0007");
+  assert.deepEqual(names, approved, "Disposable runner requires the exact reviewed migration set 0001-0008");
   return names;
 }
 
