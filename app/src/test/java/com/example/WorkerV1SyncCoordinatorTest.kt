@@ -488,7 +488,7 @@ class WorkerV1SyncCoordinatorTest {
             ),
             PendingSyncOperationEntity(
                 mutationId = UUID.randomUUID().toString(), entityType = "CUSTOMER", action = "UPSERT",
-                payloadJson = JSONObject().put("customerId", customerServerId)
+                payloadJson = JSONObject().put("entityId", customerServerId)
                     .put("displayName", "Versioned customer").put("phone", "").put("address", "").toString(),
                 idempotencyKey = UUID.randomUUID().toString()
             ),
