@@ -27,4 +27,47 @@ jq -e --arg id "$expected_d1" '
   any(.result.bindings[]?; .type == "d1" and .name == "DB" and .id == $id)
 ' "$tmp/worker.json" >/dev/null || { echo "Live Worker DB binding does not match approved staging D1." >&2; exit 15; }
 
+d1_query() {
+  local sql="$1"
+  local output="$2"
+  curl --fail --silent --show-error \
+    -H "Authorization: Bearer $CLOUDFLARE_D1_READ_TOKEN" \
+    -H "Content-Type: application/json" \
+    "$api/d1/database/$expected_d1/query" \
+    --data "$(jq -n --arg sql "$sql" '{sql:$sql}')" \
+    -o "$output"
+  jq -e '.success == true and .result[0].success == true' "$output" >/dev/null || {
+    echo "Read-only D1 query failed during staging migration-state preflight." >&2
+    exit 16
+  }
+}
+
+d1_query "SELECT name FROM sqlite_master WHERE type='table' AND name='d1_migrations'" "$tmp/migration-table.json"
+if jq -e '.result[0].results | length == 1' "$tmp/migration-table.json" >/dev/null; then
+  d1_query "SELECT name FROM d1_migrations ORDER BY name" "$tmp/migrations.json"
+  expected_migrations='["0001_device_registry","0002_owner_bootstrap_sessions","0003_authoritative_business_ledger","0004_auth_credential_hardening","0005_store_attributed_customer_ledger","0006_security_audit_chain","0007_auth_password_hash_iterations","0008_customer_store_accounts"]'
+  jq -e --argjson expected "$expected_migrations" '
+    ([.result[0].results[].name | sub("\\.sql$"; "")] as $actual |
+      ($actual | length) <= ($expected | length) and
+      $actual == $expected[0:($actual | length)])
+  ' "$tmp/migrations.json" >/dev/null || {
+    echo "Staging D1 migration history is not a valid contiguous prefix of reviewed migrations 0001-0008." >&2
+    exit 17
+  }
+  migration_count="$(jq -r '.result[0].results | length' "$tmp/migrations.json")"
+  echo "STAGING_D1_MIGRATION_PROGRESS=$migration_count/8"
+else
+  echo "STAGING_D1_MIGRATION_PROGRESS=NOT_INITIALIZED"
+fi
+
+d1_query "SELECT name FROM sqlite_master WHERE type='table' AND name='auth_principals'" "$tmp/auth-table.json"
+if jq -e '.result[0].results | length == 1' "$tmp/auth-table.json" >/dev/null; then
+  d1_query "SELECT COUNT(*) AS active_admins FROM auth_principals WHERE role='ADMIN' AND status='ACTIVE'" "$tmp/admin-count.json"
+  active_admins="$(jq -r '.result[0].results[0].active_admins' "$tmp/admin-count.json")"
+  [[ "$active_admins" =~ ^[0-9]+$ ]] || { echo "Active ADMIN count is not numeric." >&2; exit 18; }
+  echo "STAGING_D1_ACTIVE_ADMIN_COUNT=$active_admins"
+else
+  echo "STAGING_D1_ACTIVE_ADMIN_COUNT=NOT_INITIALIZED"
+fi
+
 echo "STAGING_ACCOUNT_D1_UUID_LIVE_WORKER_BINDING_AND_WRANGLER_CONFIG=VERIFIED"
