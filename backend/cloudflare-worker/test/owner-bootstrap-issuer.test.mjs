@@ -49,7 +49,7 @@ describe("one-time owner bootstrap issuer", () => {
   it("refuses to issue a code when the live Worker binding is not the approved D1", async () => {
     const mock = mockCloudflare({ bindingId: "wrong-database-id" });
     await expect(issueOwnerBootstrapCode({
-      token: "test-token", accountId: "a".repeat(32), databaseId: EXPECTED_D1_ID,
+      d1Token: "d1-write-token", workerReadToken: "worker-read-token", accountId: "a".repeat(32), databaseId: EXPECTED_D1_ID,
       fetchImpl: mock.fetchImpl, now: 1_800_000_000,
     })).rejects.toThrow("STAGING_WORKER_D1_BINDING_MISMATCH");
     expect(mock.calls.some(call => call.url.endsWith("/query"))).toBe(false);
@@ -58,7 +58,7 @@ describe("one-time owner bootstrap issuer", () => {
   it("does not return a raw code when another unexpired code is already issued", async () => {
     const mock = mockCloudflare({ insertChanges: 0 });
     await expect(issueOwnerBootstrapCode({
-      token: "test-token", accountId: "a".repeat(32), databaseId: EXPECTED_D1_ID,
+      d1Token: "d1-write-token", workerReadToken: "worker-read-token", accountId: "a".repeat(32), databaseId: EXPECTED_D1_ID,
       fetchImpl: mock.fetchImpl, now: 1_800_000_000,
     })).rejects.toThrow("OWNER_BOOTSTRAP_CODE_ALREADY_ISSUED_OR_INSERT_FAILED");
   });
