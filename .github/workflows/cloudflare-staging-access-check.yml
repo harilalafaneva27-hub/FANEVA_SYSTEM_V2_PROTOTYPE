@@ -26,7 +26,7 @@ jobs:
         run: |
           set -euo pipefail
           if [[ -z "${CLOUDFLARE_D1_READ_TOKEN}" || -z "${CLOUDFLARE_WORKER_READ_TOKEN}" || -z "${CLOUDFLARE_ACCOUNT_ID}" ]]; then
-            echo "::error::Required Cloudflare repository secrets are missing."
+            echo "::error::Required protected staging environment values are missing."
             exit 1
           fi
           echo "Required secrets are present (values are not displayed)."
@@ -56,7 +56,7 @@ jobs:
           trap 'rm -f "$response_file"' EXIT
           http_code="$(curl --silent --show-error --output "$response_file" --write-out "%{http_code}" --header "Authorization: Bearer ${CLOUDFLARE_WORKER_READ_TOKEN}" --header "Content-Type: application/json" "https://api.cloudflare.com/client/v4/accounts/${CLOUDFLARE_ACCOUNT_ID}/workers/scripts")"
           if [[ "$http_code" != "200" ]]; then
-            echo "::error::Cloudflare Workers Scripts read/list check failed (HTTP $http_code). Verify Workers Scripts Write / Workers Admin permission and account scope."
+            echo "::error::Cloudflare Workers Scripts read/list check failed (HTTP $http_code). Verify Workers Scripts Read permission and account scope."
             exit 1
           fi
           if ! jq -e '.success == true and (.result | type == "array")' "$response_file" >/dev/null; then
