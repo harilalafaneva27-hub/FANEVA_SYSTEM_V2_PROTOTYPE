@@ -1,17 +1,10 @@
 name: FANEVA V2 Cloudflare Worker Security Tests
 
 on:
+  workflow_call:
   push:
     branches:
       - feature/owner-device-approval-audit-chain-20261125
-  pull_request:
-    paths:
-      - "backend/cloudflare-worker/**"
-      - ".github/workflows/cloudflare-worker-security-tests.yml"
-      - ".github/workflows/argon2id-single-request-smoke.yml"
-      - ".github/workflows/staging-d1-apply-migrations.yml"
-      - ".github/workflows/staging-d1-backup.yml"
-      - ".github/workflows/staging-worker-deploy.yml"
 
 permissions:
   contents: read
