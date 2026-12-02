@@ -545,9 +545,11 @@ class WorkerV1SyncCoordinatorTest {
         assertEquals(12L, versionsSent[operations[1].idempotencyKey])
         assertEquals(13L, versionsSent[operations[2].idempotencyKey])
         assertEquals(14L, versionsSent[operations[3].idempotencyKey])
-        assertEquals(12L, db.remoteEntityServerVersionDao().get("CUSTOMER", customerServerId, "")!!.serverVersion)
-        assertEquals(13L, db.remoteEntityServerVersionDao().get("CUSTOMER_ACCOUNT", customerServerId, "A2")!!.serverVersion)
-        assertEquals(14L, db.remoteEntityServerVersionDao().get("STOCK", productServerId, "A2")!!.serverVersion)
+        // The fake Worker ACK returns expectedVersion + 1 for every accepted mutation.
+        assertEquals(12L, db.remoteEntityServerVersionDao().get("PRODUCT", productServerId, "")!!.serverVersion)
+        assertEquals(13L, db.remoteEntityServerVersionDao().get("CUSTOMER", customerServerId, "")!!.serverVersion)
+        assertEquals(14L, db.remoteEntityServerVersionDao().get("CUSTOMER_ACCOUNT", customerServerId, "A2")!!.serverVersion)
+        assertEquals(15L, db.remoteEntityServerVersionDao().get("STOCK", productServerId, "A2")!!.serverVersion)
     }
 
 }
