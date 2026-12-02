@@ -68,6 +68,15 @@ export async function issueOwnerBootstrapCode({
   );
   if (!hasApprovedBinding) throw new Error("STAGING_WORKER_D1_BINDING_MISMATCH");
 
+  const activeAdmins = await d1Query(
+    fetchImpl, accountId, d1Token,
+    "SELECT COUNT(*) AS active_admins FROM auth_principals WHERE role='ADMIN' AND status='ACTIVE'",
+    [],
+  );
+  if (Number(activeAdmins.results?.[0]?.active_admins ?? NaN) !== 0) {
+    throw new Error("ACTIVE_ADMIN_ALREADY_EXISTS");
+  }
+
   await d1Query(
     fetchImpl, accountId, d1Token,
     "UPDATE owner_bootstrap SET status='LOCKED', failed_attempts=5 WHERE status='ISSUED' AND expires_at<=?1",
