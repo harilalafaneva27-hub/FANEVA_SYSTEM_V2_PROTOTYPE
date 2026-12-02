@@ -4,7 +4,7 @@ import {
   generateBootstrapCode, hashBootstrapCode, issueOwnerBootstrapCode,
 } from "../scripts/issue-owner-bootstrap.mjs";
 
-function mockCloudflare({ insertChanges = 1, bindingId = EXPECTED_D1_ID } = {}) {
+function mockCloudflare({ insertChanges = 1, bindingId = EXPECTED_D1_ID, activeAdmins = 0 } = {}) {
   const calls = [];
   const fetchImpl = async (url, init = {}) => {
     calls.push({ url, init });
@@ -17,7 +17,8 @@ function mockCloudflare({ insertChanges = 1, bindingId = EXPECTED_D1_ID } = {}) 
     if (url.endsWith(`/d1/database/${EXPECTED_D1_ID}/query`)) {
       const request = JSON.parse(init.body);
       const changes = request.sql.startsWith("INSERT INTO owner_bootstrap") ? insertChanges : 0;
-      return new Response(JSON.stringify({ success: true, result: [{ success: true, meta: { changes }, results: [] }] }), { status: 200 });
+      const results = request.sql.startsWith("SELECT COUNT(*) AS active_admins") ? [{ active_admins: activeAdmins }] : [];
+      return new Response(JSON.stringify({ success: true, result: [{ success: true, meta: { changes }, results }] }), { status: 200 });
     }
     throw new Error("Unexpected mock URL");
   };
@@ -53,6 +54,16 @@ describe("one-time owner bootstrap issuer", () => {
       fetchImpl: mock.fetchImpl, now: 1_800_000_000,
     })).rejects.toThrow("STAGING_WORKER_D1_BINDING_MISMATCH");
     expect(mock.calls.some(call => call.url.endsWith("/query"))).toBe(false);
+  });
+
+  it("refuses bootstrap-code issuance when an active ADMIN already exists", async () => {
+    const mock = mockCloudflare({ activeAdmins: 1 });
+    await expect(issueOwnerBootstrapCode({
+      d1Token: "d1-write-token", workerReadToken: "worker-read-token", accountId: "a".repeat(32), databaseId: EXPECTED_D1_ID,
+      fetchImpl: mock.fetchImpl, now: 1_800_000_000,
+    })).rejects.toThrow("ACTIVE_ADMIN_ALREADY_EXISTS");
+    expect(mock.calls.some(call => call.url.endsWith("/query") &&
+      JSON.parse(call.init.body).sql.startsWith("INSERT INTO owner_bootstrap"))).toBe(false);
   });
 
   it("does not return a raw code when another unexpired code is already issued", async () => {
