@@ -4,7 +4,7 @@ import {
   generateBootstrapCode, hashBootstrapCode, issueOwnerBootstrapCode,
 } from "../scripts/issue-owner-bootstrap.mjs";
 
-function mockCloudflare({ insertChanges = 1, bindingId = EXPECTED_D1_ID } = {}) {
+function mockCloudflare({ insertChanges = 1, bindingId = EXPECTED_D1_ID, activeAdmins = 0 } = {}) {
   const calls = [];
   const fetchImpl = async (url, init = {}) => {
     calls.push({ url, init });
@@ -17,7 +17,8 @@ function mockCloudflare({ insertChanges = 1, bindingId = EXPECTED_D1_ID } = {}) 
     if (url.endsWith(`/d1/database/${EXPECTED_D1_ID}/query`)) {
       const request = JSON.parse(init.body);
       const changes = request.sql.startsWith("INSERT INTO owner_bootstrap") ? insertChanges : 0;
-      return new Response(JSON.stringify({ success: true, result: [{ success: true, meta: { changes }, results: [] }] }), { status: 200 });
+      const results = request.sql.startsWith("SELECT COUNT(*) AS active_admins") ? [{ active_admins: activeAdmins }] : [];
+      return new Response(JSON.stringify({ success: true, result: [{ success: true, meta: { changes }, results }] }), { status: 200 });
     }
     throw new Error("Unexpected mock URL");
   };
@@ -32,10 +33,12 @@ describe("one-time owner bootstrap issuer", () => {
 
     const mock = mockCloudflare();
     const issued = await issueOwnerBootstrapCode({
-      token: "test-token", accountId: "a".repeat(32), databaseId: EXPECTED_D1_ID,
+      d1Token: "d1-write-token", workerReadToken: "worker-read-token", accountId: "a".repeat(32), databaseId: EXPECTED_D1_ID,
       fetchImpl: mock.fetchImpl, now: 1_800_000_000,
     });
     expect(issued.code).toMatch(/^[A-Za-z0-9_-]{43}$/);
+    expect(mock.calls.find(call => call.url.endsWith(`/d1/database/${EXPECTED_D1_ID}`)).init.headers.Authorization).toBe("Bearer d1-write-token");
+    expect(mock.calls.find(call => call.url.endsWith(`/workers/scripts/${EXPECTED_WORKER_NAME}/settings`)).init.headers.Authorization).toBe("Bearer worker-read-token");
     const insertCall = mock.calls.find(call => call.url.endsWith("/query") &&
       JSON.parse(call.init.body).sql.startsWith("INSERT INTO owner_bootstrap"));
     const params = JSON.parse(insertCall.init.body).params;
@@ -47,16 +50,26 @@ describe("one-time owner bootstrap issuer", () => {
   it("refuses to issue a code when the live Worker binding is not the approved D1", async () => {
     const mock = mockCloudflare({ bindingId: "wrong-database-id" });
     await expect(issueOwnerBootstrapCode({
-      token: "test-token", accountId: "a".repeat(32), databaseId: EXPECTED_D1_ID,
+      d1Token: "d1-write-token", workerReadToken: "worker-read-token", accountId: "a".repeat(32), databaseId: EXPECTED_D1_ID,
       fetchImpl: mock.fetchImpl, now: 1_800_000_000,
     })).rejects.toThrow("STAGING_WORKER_D1_BINDING_MISMATCH");
     expect(mock.calls.some(call => call.url.endsWith("/query"))).toBe(false);
   });
 
+  it("refuses bootstrap-code issuance when an active ADMIN already exists", async () => {
+    const mock = mockCloudflare({ activeAdmins: 1 });
+    await expect(issueOwnerBootstrapCode({
+      d1Token: "d1-write-token", workerReadToken: "worker-read-token", accountId: "a".repeat(32), databaseId: EXPECTED_D1_ID,
+      fetchImpl: mock.fetchImpl, now: 1_800_000_000,
+    })).rejects.toThrow("ACTIVE_ADMIN_ALREADY_EXISTS");
+    expect(mock.calls.some(call => call.url.endsWith("/query") &&
+      JSON.parse(call.init.body).sql.startsWith("INSERT INTO owner_bootstrap"))).toBe(false);
+  });
+
   it("does not return a raw code when another unexpired code is already issued", async () => {
     const mock = mockCloudflare({ insertChanges: 0 });
     await expect(issueOwnerBootstrapCode({
-      token: "test-token", accountId: "a".repeat(32), databaseId: EXPECTED_D1_ID,
+      d1Token: "d1-write-token", workerReadToken: "worker-read-token", accountId: "a".repeat(32), databaseId: EXPECTED_D1_ID,
       fetchImpl: mock.fetchImpl, now: 1_800_000_000,
     })).rejects.toThrow("OWNER_BOOTSTRAP_CODE_ALREADY_ISSUED_OR_INSERT_FAILED");
   });

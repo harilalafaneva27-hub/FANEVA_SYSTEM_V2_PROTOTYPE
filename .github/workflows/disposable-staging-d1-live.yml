@@ -84,12 +84,16 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          [[ "$GITHUB_REF_NAME" == "feature/product-edit-delete" ]] || {
+            echo "Disposable authenticated roundtrip is restricted to feature/product-edit-delete." >&2
+            exit 29
+          }
           test "$(git -C "$GITHUB_WORKSPACE/source" rev-parse HEAD)" = "${{ github.sha }}"
           test -s wrangler.toml
           test -d migrations
           test -s src/index.ts
           test -s package.json
-          test "$(find migrations -maxdepth 1 -type f -name '*.sql' | wc -l)" -eq 7
+          test "$(find migrations -maxdepth 1 -type f -name '*.sql' | wc -l)" -eq 8
           test "${{ inputs.allow_disposable_admin_bootstrap }}" = "YES"
           test -n "$CLOUDFLARE_API_TOKEN"
           test -n "$CLOUDFLARE_ACCOUNT_ID"

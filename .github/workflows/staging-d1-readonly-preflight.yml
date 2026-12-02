@@ -9,12 +9,13 @@ on:
       - ".github/workflows/staging-d1-readonly-preflight.yml"
   push:
     branches:
+      - feature/product-edit-delete
       - fix/staging-d1-readonly-preflight
       - feature/owner-device-approval-audit-chain-20261125
     paths:
+      - ".github/workflows/staging-d1-readonly-preflight.yml"
       - "backend/cloudflare-worker/scripts/staging-d1-readonly-preflight.sh"
       - "backend/cloudflare-worker/wrangler.toml"
-      - ".github/workflows/staging-d1-readonly-preflight.yml"
       - ".github/workflows/staging-d1-config-validation.yml"
 
 permissions:
@@ -45,7 +46,7 @@ jobs:
           echo "Offline preflight validation passed; no Cloudflare API request was made."
 
   verify-staging-identity:
-    if: github.event_name == 'workflow_dispatch'
+    if: github.event_name == 'workflow_dispatch' || github.event_name == 'push'
     name: Verify exact V2 staging account and D1 identity (read-only)
     runs-on: ubuntu-latest
     timeout-minutes: 5

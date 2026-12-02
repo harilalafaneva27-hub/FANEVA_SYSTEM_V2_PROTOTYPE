@@ -37,11 +37,11 @@ async function cloudflareJson(fetchImpl, url, token, init = {}) {
   return payload;
 }
 
-async function d1Query(fetchImpl, accountId, token, sql, params) {
+async function d1Query(fetchImpl, accountId, d1Token, sql, params) {
   const payload = await cloudflareJson(
     fetchImpl,
     `${API_ROOT}/accounts/${accountId}/d1/database/${EXPECTED_D1_ID}/query`,
-    token,
+    d1Token,
     { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ sql, params }) },
   );
   const result = payload.result?.[0];
@@ -50,26 +50,35 @@ async function d1Query(fetchImpl, accountId, token, sql, params) {
 }
 
 export async function issueOwnerBootstrapCode({
-  token, accountId, databaseId, fetchImpl = fetch, now = Math.floor(Date.now() / 1000),
+  d1Token, workerReadToken, accountId, databaseId, fetchImpl = fetch, now = Math.floor(Date.now() / 1000),
 }) {
-  if (!token || !/^[a-f0-9]{32}$/i.test(accountId ?? "")) throw new Error("CLOUDFLARE_CREDENTIALS_INVALID");
+  if (!d1Token || !workerReadToken || !/^[a-f0-9]{32}$/i.test(accountId ?? "")) throw new Error("CLOUDFLARE_CREDENTIALS_INVALID");
   if (databaseId !== EXPECTED_D1_ID) throw new Error("STAGING_D1_ID_MISMATCH");
   if (!Number.isSafeInteger(now) || now <= 0) throw new Error("ISSUED_AT_INVALID");
 
   const accountUrl = `${API_ROOT}/accounts/${accountId}`;
-  const database = await cloudflareJson(fetchImpl, `${accountUrl}/d1/database/${EXPECTED_D1_ID}`, token);
+  const database = await cloudflareJson(fetchImpl, `${accountUrl}/d1/database/${EXPECTED_D1_ID}`, d1Token);
   if (database.result?.uuid !== EXPECTED_D1_ID || database.result?.name !== EXPECTED_D1_NAME) {
     throw new Error("STAGING_D1_IDENTITY_MISMATCH");
   }
 
-  const worker = await cloudflareJson(fetchImpl, `${accountUrl}/workers/scripts/${EXPECTED_WORKER_NAME}/settings`, token);
+  const worker = await cloudflareJson(fetchImpl, `${accountUrl}/workers/scripts/${EXPECTED_WORKER_NAME}/settings`, workerReadToken);
   const hasApprovedBinding = (worker.result?.bindings ?? []).some(
     binding => binding.type === "d1" && binding.name === "DB" && binding.id === EXPECTED_D1_ID,
   );
   if (!hasApprovedBinding) throw new Error("STAGING_WORKER_D1_BINDING_MISMATCH");
 
+  const activeAdmins = await d1Query(
+    fetchImpl, accountId, d1Token,
+    "SELECT COUNT(*) AS active_admins FROM auth_principals WHERE role='ADMIN' AND status='ACTIVE'",
+    [],
+  );
+  if (Number(activeAdmins.results?.[0]?.active_admins ?? NaN) !== 0) {
+    throw new Error("ACTIVE_ADMIN_ALREADY_EXISTS");
+  }
+
   await d1Query(
-    fetchImpl, accountId, token,
+    fetchImpl, accountId, d1Token,
     "UPDATE owner_bootstrap SET status='LOCKED', failed_attempts=5 WHERE status='ISSUED' AND expires_at<=?1",
     [String(now)],
   );
@@ -78,7 +87,7 @@ export async function issueOwnerBootstrapCode({
   const digest = hashBootstrapCode(code);
   const bootstrapId = `boot_${randomBytes(16).toString("hex")}`;
   const inserted = await d1Query(
-    fetchImpl, accountId, token,
+    fetchImpl, accountId, d1Token,
     "INSERT INTO owner_bootstrap (bootstrap_id,code_sha256_hex,status,issued_at,expires_at,failed_attempts,max_attempts) SELECT ?1,?2,'ISSUED',?3,?4,0,5 WHERE NOT EXISTS (SELECT 1 FROM owner_bootstrap WHERE status='ISSUED')",
     [bootstrapId, digest, String(now), String(now + BOOTSTRAP_TTL_SECONDS)],
   );
@@ -92,10 +101,11 @@ async function main() {
   if (!stdin.isTTY || !stdout.isTTY || process.env.CI === "true") {
     throw new Error("INTERACTIVE_TERMINAL_REQUIRED_REFUSING_TO_PRINT_BOOTSTRAP_CODE");
   }
-  const token = process.env.CLOUDFLARE_API_TOKEN ?? "";
+  const d1Token = process.env.CLOUDFLARE_API_TOKEN ?? "";
+  const workerReadToken = process.env.CLOUDFLARE_WORKER_READ_TOKEN ?? "";
   const accountId = process.env.CLOUDFLARE_ACCOUNT_ID ?? "";
   const databaseId = process.env.FANEVA_V2_STAGING_D1_ID ?? "";
-  if (!token || !accountId || !databaseId) throw new Error("REQUIRED_CLOUDFLARE_ENVIRONMENT_VARIABLE_MISSING");
+  if (!d1Token || !workerReadToken || !accountId || !databaseId) throw new Error("REQUIRED_CLOUDFLARE_ENVIRONMENT_VARIABLE_MISSING");
 
   stdout.write(`Target: ${EXPECTED_D1_NAME} (${EXPECTED_D1_ID})\n`);
   stdout.write(`Worker binding: ${EXPECTED_WORKER_NAME} / DB\n`);
@@ -104,7 +114,7 @@ async function main() {
   rl.close();
   if (answer !== "ISSUE_FANEVA_V2_OWNER_BOOTSTRAP_CODE") throw new Error("BOOTSTRAP_ISSUANCE_NOT_CONFIRMED");
 
-  const issued = await issueOwnerBootstrapCode({ token, accountId, databaseId });
+  const issued = await issueOwnerBootstrapCode({ d1Token, workerReadToken, accountId, databaseId });
   stdout.write("\nONE-TIME OWNER BOOTSTRAP CODE — valid for 30 minutes, single use:\n");
   stdout.write(`${issued.code}\n\n`);
   stdout.write("Copy it directly into the Android 1 owner-bootstrap flow. Do not paste it into GitHub, chat, issues, logs, or source files. The raw code is not stored by this script.\n");
