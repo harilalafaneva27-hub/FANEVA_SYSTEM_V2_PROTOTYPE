@@ -885,4 +885,74 @@ describe("D1-backed authoritative business handlers", () => {
       .bind(productId).first()).toEqual({ n: 0 });
   });
 
+
+  it("covers S01-S08: each valid store-grant combination is enforced by the live Worker session lookup", async () => {
+    const scenarios: Array<{ id: string; grants: string[] }> = [
+      { id: "S01", grants: ["A1"] },
+      { id: "S02", grants: ["A2"] },
+      { id: "S03", grants: ["A3"] },
+      { id: "S04", grants: ["A4"] },
+      { id: "S05", grants: ["A5"] },
+      { id: "S06", grants: ["A1", "A2"] },
+      { id: "S07", grants: ["A1", "A3", "A5"] },
+      { id: "S08", grants: ["A1", "A2", "A3", "A4", "A5"] }
+    ];
+    const validStores = ["A1", "A2", "A3", "A4", "A5"];
+    for (const scenario of scenarios) {
+      const principal = await fixture({ role: "GERANT", stores: scenario.grants });
+      const token = await registerSession(principal.session.principalId, principal.deviceId, scenario.grants);
+      for (const storeId of validStores) {
+        const response = await syncPull(syncRequest("/v1/sync/pull", {
+          afterCursor: 0, limit: 1, storeId
+        }, { deviceId: principal.deviceId, token }), {
+          DB: db, FANEVA_ENVIRONMENT: "staging"
+        });
+        const shouldAllow = scenario.grants.includes(storeId);
+        expect(response.status, scenario.id + " store " + storeId)
+          .toBe(shouldAllow ? 200 : 403);
+      }
+    }
+  });
+
+  it("covers S09: a session with no store grants fails closed", async () => {
+    const principal = await fixture({ role: "GERANT", stores: [] });
+    const token = await registerSession(principal.session.principalId, principal.deviceId, []);
+    const response = await syncPull(syncRequest("/v1/sync/pull", {
+      afterCursor: 0, limit: 10
+    }, { deviceId: principal.deviceId, token }), {
+      DB: db, FANEVA_ENVIRONMENT: "staging"
+    });
+    expect(response.status).toBe(403);
+    expect(await response.json()).toMatchObject({ error: "STORE_SCOPE_INVALID" });
+  });
+
+  it("covers S10: the database rejects an invalid A6 store grant", async () => {
+    const principal = await fixture({ role: "GERANT", stores: [] });
+    await expect(db.prepare(`INSERT INTO auth_store_grants
+      (principal_id,store_id,granted_at,granted_by_principal_id)
+      VALUES(?1,'A6',?2,?1)`).bind(principal.session.principalId, now).run()).rejects.toThrow();
+  });
+
+  it("covers S15: revoking one store grant immediately removes that store from an existing session scope", async () => {
+    const principal = await fixture({ role: "GERANT", stores: ["A1", "A2"] });
+    const token = await registerSession(principal.session.principalId, principal.deviceId, ["A1", "A2"]);
+    const auth = { deviceId: principal.deviceId, token };
+    const before = await syncPull(syncRequest("/v1/sync/pull", {
+      afterCursor: 0, limit: 10, storeId: "A1"
+    }, auth), { DB: db, FANEVA_ENVIRONMENT: "staging" });
+    expect(before.status).toBe(200);
+
+    await db.prepare("DELETE FROM auth_store_grants WHERE principal_id=?1 AND store_id='A1'")
+      .bind(principal.session.principalId).run();
+
+    const revokedStore = await syncPull(syncRequest("/v1/sync/pull", {
+      afterCursor: 0, limit: 10, storeId: "A1"
+    }, auth), { DB: db, FANEVA_ENVIRONMENT: "staging" });
+    expect(revokedStore.status).toBe(403);
+    const retainedStore = await syncPull(syncRequest("/v1/sync/pull", {
+      afterCursor: 0, limit: 10, storeId: "A2"
+    }, auth), { DB: db, FANEVA_ENVIRONMENT: "staging" });
+    expect(retainedStore.status).toBe(200);
+  });
+
 });
