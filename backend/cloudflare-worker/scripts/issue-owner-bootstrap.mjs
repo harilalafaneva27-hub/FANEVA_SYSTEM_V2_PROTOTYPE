@@ -41,7 +41,7 @@ async function d1Query(fetchImpl, accountId, d1Token, sql, params) {
   const payload = await cloudflareJson(
     fetchImpl,
     `${API_ROOT}/accounts/${accountId}/d1/database/${EXPECTED_D1_ID}/query`,
-    token,
+    d1Token,
     { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ sql, params }) },
   );
   const result = payload.result?.[0];
@@ -78,7 +78,7 @@ export async function issueOwnerBootstrapCode({
   const digest = hashBootstrapCode(code);
   const bootstrapId = `boot_${randomBytes(16).toString("hex")}`;
   const inserted = await d1Query(
-    fetchImpl, accountId, token,
+    fetchImpl, accountId, d1Token,
     "INSERT INTO owner_bootstrap (bootstrap_id,code_sha256_hex,status,issued_at,expires_at,failed_attempts,max_attempts) SELECT ?1,?2,'ISSUED',?3,?4,0,5 WHERE NOT EXISTS (SELECT 1 FROM owner_bootstrap WHERE status='ISSUED')",
     [bootstrapId, digest, String(now), String(now + BOOTSTRAP_TTL_SECONDS)],
   );
