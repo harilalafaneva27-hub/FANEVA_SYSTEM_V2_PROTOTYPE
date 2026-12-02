@@ -1,19 +1,11 @@
 name: FANEVA V2 Auth Migration Test
 
 on:
+  workflow_call:
   workflow_dispatch:
   push:
     branches:
       - feature/product-edit-delete
-  pull_request:
-    branches:
-      - feature/product-edit-delete
-    paths:
-      - "app/**"
-      - "gradle/**"
-      - "build.gradle.kts"
-      - "settings.gradle.kts"
-      - ".github/workflows/auth-migration-test.yml"
 
 permissions:
   contents: read
