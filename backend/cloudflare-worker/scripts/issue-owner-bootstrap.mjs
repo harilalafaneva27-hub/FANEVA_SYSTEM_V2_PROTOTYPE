@@ -69,7 +69,7 @@ export async function issueOwnerBootstrapCode({
   if (!hasApprovedBinding) throw new Error("STAGING_WORKER_D1_BINDING_MISMATCH");
 
   await d1Query(
-    fetchImpl, accountId, token,
+    fetchImpl, accountId, d1Token,
     "UPDATE owner_bootstrap SET status='LOCKED', failed_attempts=5 WHERE status='ISSUED' AND expires_at<=?1",
     [String(now)],
   );
