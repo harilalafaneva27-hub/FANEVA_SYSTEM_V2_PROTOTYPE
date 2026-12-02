@@ -7,6 +7,9 @@ on:
     branches:
       - main
       - audit/room3-corrections
+  pull_request:
+    branches:
+      - main
 
 permissions:
   contents: read
