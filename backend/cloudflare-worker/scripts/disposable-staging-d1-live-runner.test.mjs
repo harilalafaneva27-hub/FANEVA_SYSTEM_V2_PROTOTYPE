@@ -3,7 +3,7 @@ import test from "node:test";
 import { mkdtemp, writeFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { validateInputs, makeTemporaryWranglerConfig, checkResult, shouldVerifyDisposableD1AfterFixture, createRestCleanupAdapter, readExpectedMigrationNames, readExpectedSchemaObjects, verifyAppliedMigrationNames, verifyAppliedMigrationPrefix, classifyExpiredBootstrapRows, verifyEmptyPreMigrationSchema, verifyExistingMigratedSchema, assertPinnedCloudflareAccountId, redactWranglerPreviewOutput, createWranglerPreviewEnv } from "./disposable-staging-d1-live-runner.mjs";
+import { validateInputs, makeTemporaryWranglerConfig, checkResult, shouldVerifyDisposableD1AfterFixture, createRestCleanupAdapter, readExpectedMigrationNames, readExpectedSchemaObjects, verifyAppliedMigrationNames, verifyAppliedMigrationPrefix, classifyExpiredBootstrapRows, verifyEmptyPreMigrationSchema, verifyExistingMigratedSchema, assertPinnedCloudflareAccountId, redactWranglerPreviewOutput, createWranglerLocalPreviewEnv } from "./disposable-staging-d1-live-runner.mjs";
 import { buildCleanupPlan, cleanupAndVerify, createFixtureManifest } from "./disposable-staging-roundtrip-harness.mjs";
 
 
@@ -151,6 +151,8 @@ test("rewrites only the isolated preview name and disposable D1 binding", () => 
   assert.match(output, /name = "faneva-v2-disposable-preview-12345678-123"/);
   assert.match(output, /database_name = "faneva-v2-disposable-qa-20261121"/);
   assert.match(output, /database_id = "123e4567-e89b-42d3-a456-426614174000"/);
+  assert.match(output, /remote = true/);
+  assert.equal((output.match(/^remote = true$/gm) ?? []).length, 1);
   assert.match(output, /FANEVA_ENVIRONMENT = "staging"/);
   assert.doesNotMatch(output, /faneva-v2-staging-db/);
 });
@@ -348,23 +350,20 @@ test("redacts credentials and protected values from Wrangler preview diagnostics
 });
 
 
-test("uses a distinct Workers token only for Wrangler preview", () => {
+test("uses only the D1-scoped token for local Worker execution with a remote D1 binding", () => {
   const d1Token = "d1-only-token";
   const workerToken = "workers-edit-token";
-  const env = createWranglerPreviewEnv({
+  const env = createWranglerLocalPreviewEnv({
     CLOUDFLARE_API_TOKEN: d1Token,
     CLOUDFLARE_WORKER_DEPLOY_TOKEN: workerToken,
     CLOUDFLARE_ACCOUNT_ID: "account-id",
     INPUT_ENVIRONMENT: "staging",
   });
-  assert.equal(env.CLOUDFLARE_API_TOKEN, workerToken);
+  assert.equal(env.CLOUDFLARE_API_TOKEN, d1Token);
   assert.equal(env.CLOUDFLARE_ACCOUNT_ID, "account-id");
   assert.equal(env.CLOUDFLARE_WORKER_DEPLOY_TOKEN, undefined);
-  assert.throws(() => createWranglerPreviewEnv({
+  assert.doesNotThrow(() => createWranglerLocalPreviewEnv({
     CLOUDFLARE_API_TOKEN: d1Token,
-    CLOUDFLARE_WORKER_DEPLOY_TOKEN: d1Token,
-  }), /must be separate/);
-  assert.throws(() => createWranglerPreviewEnv({
-    CLOUDFLARE_API_TOKEN: d1Token,
-  }), /Worker deploy token is required/);
+  }));
+  assert.throws(() => createWranglerLocalPreviewEnv({}), /D1 API token is required/);
 });
