@@ -11,11 +11,19 @@ test("pins the exact approved Cloudflare account and Disposable D1", () => {
   assert.match(source, /assert\.equal\(ACCOUNT_ID, APPROVED_ACCOUNT_ID/);
 });
 
-test("checks account and database identity before issuing D1 SQL", () => {
-  const accountCheck = source.indexOf("const account = await request(");
+test("checks pinned account and exact D1 identity before issuing D1 SQL", () => {
+  // The account ID is pinned locally; do not require the broader GET /accounts/{id} API.
+  assert.match(source, /assert\.equal\(ACCOUNT_ID, APPROVED_ACCOUNT_ID/);
+  // Reject only the forbidden broad GET /accounts/{id} request.
+  // The approved account-scoped D1 metadata endpoint must remain allowed.
+  assert.doesNotMatch(source, /request\(["'`]\/accounts\/["'`]\s*\+\s*APPROVED_ACCOUNT_ID\s*\)/);
+  assert.match(source, /request\(["'`]\/accounts\/["'`]\s*\+\s*APPROVED_ACCOUNT_ID\s*\+\s*["'`]\/d1\/database\/["'`]\s*\+\s*APPROVED_DATABASE_ID\)/);
   const databaseCheck = source.indexOf("const db = await request(");
+  const uuidCheck = source.indexOf("assert.equal(db.uuid, APPROVED_DATABASE_ID");
+  const nameCheck = source.indexOf("assert.equal(db.name, APPROVED_DATABASE_NAME");
   const firstSql = source.indexOf("const schema = await select(");
-  assert.ok(accountCheck >= 0 && databaseCheck > accountCheck && firstSql > databaseCheck);
+  assert.ok(databaseCheck >= 0 && uuidCheck > databaseCheck &&
+    nameCheck > uuidCheck && firstSql > nameCheck);
 });
 
 test("contains a strict SELECT-only SQL gate and rejects multi-statements", () => {
