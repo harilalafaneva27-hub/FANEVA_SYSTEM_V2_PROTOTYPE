@@ -7,6 +7,7 @@ on:
     branches:
       - feature/owner-device-approval-audit-chain-20261125
       - feature/product-edit-delete
+      - safety/disposable-46154399479-encrypted-backup
   pull_request:
     branches:
       - main
