@@ -359,7 +359,7 @@ export function makeTemporaryWranglerConfig(original, databaseName, databaseId, 
     .replace(namePattern, `name = "faneva-v2-disposable-preview-${runId.slice(0, 12)}"`)
     .replace(dbNamePattern, `database_name = "${databaseName}"`)
     .replace(dbIdPattern, `database_id = "${databaseId}"`)
-    .replace(bindingPattern, "    .replace(dbIdPattern, `database_id = "${databaseId}"`);\nremote = true");
+    .replace(bindingPattern, "    .replace(bindingPattern, "    .replace(dbIdPattern, `database_id = "${databaseId}"`);\nremote = true");\\nremote = true");
   const outputNames = rewritten.match(/^\s*database_name\s*=\s*"[^"]+"\s*$/gm) ?? [];
   const outputIds = rewritten.match(/^\s*database_id\s*=\s*"[^"]+"\s*$/gm) ?? [];
   if (count(remoteSettingPattern, rewritten) !== 1 || rewritten.includes(mainDatabaseId) || rewritten.includes(mainDatabaseName) ||
