@@ -32,18 +32,14 @@ export function redactWranglerPreviewOutput(output, secrets = []) {
     .replace(/(api[_-]?token|access[_-]?token|secret|password|bootstrap[_-]?code)(\s*[:=]\s*)[^\s"',;]+/gi, "$1$2[REDACTED]")
     .slice(-12000);
 }
-export function createWranglerPreviewEnv(baseEnv) {
-  assert.ok(baseEnv && typeof baseEnv === "object", "Wrangler preview environment is missing");
+export function createWranglerLocalPreviewEnv(baseEnv) {
+  assert.ok(baseEnv && typeof baseEnv === "object", "Wrangler local preview environment is missing");
   const d1Token = baseEnv.CLOUDFLARE_API_TOKEN;
-  const workerToken = baseEnv.CLOUDFLARE_WORKER_DEPLOY_TOKEN;
   assert.ok(typeof d1Token === "string" && d1Token.length > 0,
     "D1 API token is required for the isolated disposable workflow");
-  assert.ok(typeof workerToken === "string" && workerToken.length > 0,
-    "Worker deploy token is required for the remote preview");
-  assert.notEqual(workerToken, d1Token,
-    "D1 and Worker credentials must be separate least-privilege tokens");
-  const { CLOUDFLARE_WORKER_DEPLOY_TOKEN: _workerToken, ...environment } = baseEnv;
-  return { ...environment, CLOUDFLARE_API_TOKEN: workerToken };
+  // Local Worker execution with a remote D1 binding needs D1 access, not Workers Scripts Edit.
+  const { CLOUDFLARE_WORKER_DEPLOY_TOKEN: _unusedWorkerToken, ...environment } = baseEnv;
+  return { ...environment, CLOUDFLARE_API_TOKEN: d1Token };
 }
 
 export function validateInputs(input) {
@@ -320,7 +316,7 @@ async function workerCall(method, pathname, body, deviceId, privateKey, nonce, t
 
 async function waitForWorker(child) {
   for (let attempt = 0; attempt < 60; attempt++) {
-    if (child.exitCode !== null) throw new Error("Wrangler remote preview exited before health check");
+    if (child.exitCode !== null) throw new Error("Wrangler local preview exited before health check");
     try {
       const response = await fetch(WORKER_URL + "/health");
       const payload = await response.json();
@@ -328,7 +324,7 @@ async function waitForWorker(child) {
     } catch {}
     await new Promise(resolve => setTimeout(resolve, 2000));
   }
-  throw new Error("Wrangler remote preview health check timed out");
+  throw new Error("Wrangler local preview health check timed out");
 }
 
 export function makeTemporaryWranglerConfig(original, databaseName, databaseId, runId) {
@@ -346,11 +342,12 @@ export function makeTemporaryWranglerConfig(original, databaseName, databaseId, 
   const namePattern = /^name\s*=\s*"[^"]+"\s*$/gm;
   const dbNamePattern = /^\s*database_name\s*=\s*"([^"]+)"\s*$/gm;
   const dbIdPattern = /^\s*database_id\s*=\s*"([^"]+)"\s*$/gm;
+  const remoteSettingPattern = /^\s*remote\s*=\s*(?:true|false)\s*$/gm;
   if (count(d1BlockPattern, original) !== 1 ||
       count(bindingPattern, original) !== 1 ||
       count(namePattern, original) !== 1 ||
       count(dbNamePattern, original) !== 1 ||
-      count(dbIdPattern, original) !== 1) {
+      count(dbIdPattern, original) !== 1 || count(remoteSettingPattern, original) !== 0) {
     throw new Error("Unexpected Wrangler D1 binding layout; refusing automatic rewrite");
   }
   const configuredName = original.match(/^\s*database_name\s*=\s*"([^"]+)"\s*$/m)?.[1];
@@ -361,10 +358,11 @@ export function makeTemporaryWranglerConfig(original, databaseName, databaseId, 
   const rewritten = original
     .replace(namePattern, `name = "faneva-v2-disposable-preview-${runId.slice(0, 12)}"`)
     .replace(dbNamePattern, `database_name = "${databaseName}"`)
-    .replace(dbIdPattern, `database_id = "${databaseId}"`);
+    .replace(dbIdPattern, `database_id = "${databaseId}"`)
+    .replace(bindingPattern, "    .replace(dbIdPattern, `database_id = "${databaseId}"`);\nremote = true");
   const outputNames = rewritten.match(/^\s*database_name\s*=\s*"[^"]+"\s*$/gm) ?? [];
   const outputIds = rewritten.match(/^\s*database_id\s*=\s*"[^"]+"\s*$/gm) ?? [];
-  if (rewritten.includes(mainDatabaseId) || rewritten.includes(mainDatabaseName) ||
+  if (count(remoteSettingPattern, rewritten) !== 1 || rewritten.includes(mainDatabaseId) || rewritten.includes(mainDatabaseName) ||
       outputNames.length !== 1 || !outputNames[0].includes(databaseName) ||
       outputIds.length !== 1 || !outputIds[0].includes(databaseId)) {
     throw new Error("Temporary Wrangler config failed disposable-only post-rewrite verification");
@@ -392,8 +390,8 @@ async function main() {
     confirmDatabaseId: requireEnv("INPUT_CONFIRM_DATABASE_ID"),
     allowLiveWrites: requireEnv("INPUT_ALLOW_LIVE_WRITES"),
   });
-  // Validate both least-privilege credentials before any D1 write.
-  createWranglerPreviewEnv(process.env);
+  // Validate the D1-only credential before any D1 write or remote binding connection.
+  createWranglerLocalPreviewEnv(process.env);
   const accountId = requireEnv("CLOUDFLARE_ACCOUNT_ID");
   assert.match(accountId, /^[0-9a-f]{32}$/i, "Cloudflare account ID format is invalid");
   const identity = await verifyCloudflareIdentity(accountId, target);
@@ -576,15 +574,15 @@ async function main() {
       [bootstrapId, bootstrapDigest, issuedAt, issuedAt + 1800]);
     assert.equal(insertedBootstrap.meta?.changes, 1, "One-time bootstrap fixture was not inserted");
 
-    preview = spawn("npx", ["--yes", "wrangler@4.168.0", "dev", "--remote", "--ip", "127.0.0.1",
+    preview = spawn("npx", ["--yes", "wrangler@4.168.0", "dev", "--ip", "127.0.0.1",
       "--port", String(WORKER_PORT), "--config", configPath], {
       stdio: ["ignore", "pipe", "pipe"],
       // Isolate Wrangler and its workerd descendants so timeout/error cleanup
       // can terminate the entire preview process tree on the Linux runner.
       detached: process.platform !== "win32",
-      // Wrangler needs Workers Scripts Edit for the ephemeral remote preview.
-      // The D1 REST client and migration step continue using the D1-only token.
-      env: { ...createWranglerPreviewEnv(process.env), FANEVA_ENVIRONMENT: "staging" },
+      // Worker code runs locally; only the explicitly pinned disposable D1 binding is remote.
+      // No temporary Worker is created or deployed, so Workers Scripts permissions are unnecessary.
+      env: { ...createWranglerLocalPreviewEnv(process.env), FANEVA_ENVIRONMENT: "staging" },
     });
     let previewLog = "";
     preview.stdout.on("data", chunk => { previewLog = (previewLog + chunk.toString()).slice(-12000); });
