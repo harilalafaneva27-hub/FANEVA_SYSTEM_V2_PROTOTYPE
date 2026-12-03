@@ -12,6 +12,7 @@ on:
   pull_request:
     branches:
       - main
+      - feature/product-edit-delete
     paths:
       - "backend/cloudflare-worker/**"
       - ".github/workflows/cloudflare-worker-security-tests.yml"
