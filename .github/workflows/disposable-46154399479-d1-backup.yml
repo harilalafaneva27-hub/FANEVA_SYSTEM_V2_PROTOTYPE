@@ -63,8 +63,8 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          [[ "$GITHUB_REF_NAME" == "feature/product-edit-delete" ]] || {
-            echo "Backup is restricted to feature/product-edit-delete." >&2
+          [[ "$GITHUB_REF_NAME" == "safety/disposable-46154399479-encrypted-backup" ]] || {
+            echo "Backup is restricted to the reviewed safety branch." >&2
             exit 25
           }
           [[ "$(git rev-parse HEAD)" == "$GITHUB_SHA" ]]
