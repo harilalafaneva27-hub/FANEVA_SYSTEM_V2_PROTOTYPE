@@ -55,7 +55,7 @@ test("accepts only a contiguous applied migration prefix for safe forward migrat
   const expected = ["0001_auth.sql", "0002_business.sql", "0003_sync.sql", "0004_auth_recovery.sql"];
   assert.deepEqual(verifyAppliedMigrationPrefix(expected, expected.slice(0, 3).map(name => ({ name }))),
     expected.slice(0, 3));
-  assert.deepEqual(verifyAppliedMigrationPrefix(expected, expected.map(name => ({ name })), expected),
+  assert.deepEqual(verifyAppliedMigrationPrefix(expected, expected.map(name => ({ name }))),
     expected);
   assert.throws(() => verifyAppliedMigrationPrefix(expected,
     [{ name: expected[0] }, { name: expected[2] }]), /contiguous prefix/);
