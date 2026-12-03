@@ -127,8 +127,7 @@ jobs:
           pathlib.Path(target).write_text(content, encoding="utf-8")
           PY
           cleanup() {
-            rm -f "$config_file" "$passphrase_file" "$verify_file"
-            rm -rf "$backup_dir"
+            rm -f "$config_file" "$passphrase_file" "$verify_file" "$backup_file"
           }
           trap cleanup EXIT
           wrangler d1 export "$INPUT_DATABASE_NAME" --remote --output "$backup_file" --config "$config_file"
