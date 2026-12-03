@@ -156,24 +156,29 @@ export function verifyAppliedMigrationPrefix(expectedNames, appliedRows) {
 export function classifyExpiredBootstrapRows(rows, nowSeconds) {
   assert.ok(Array.isArray(rows), "Owner bootstrap preflight result is not an array");
   assert.ok(Number.isSafeInteger(nowSeconds) && nowSeconds > 0, "Current timestamp is invalid");
-  if (rows.length === 0) return "NONE";
-  assert.equal(rows.length, 1, "Disposable D1 may contain at most one pre-existing bootstrap record");
-  const row = rows[0];
-  assert.equal(typeof row.bootstrap_id, "string");
-  assert.ok(row.bootstrap_id.length > 0, "Expired bootstrap identifier is missing");
-  assert.ok(row.status === "ISSUED" || row.status === "LOCKED",
-    "Pre-existing bootstrap must be an unused ISSUED or already LOCKED record");
-  const issuedAt = Number(row.issued_at);
-  const expiresAt = Number(row.expires_at);
-  assert.ok(Number.isSafeInteger(issuedAt) && Number.isSafeInteger(expiresAt),
-    "Pre-existing bootstrap timestamps are invalid");
-  assert.equal(expiresAt, issuedAt + 1800, "Pre-existing bootstrap lifetime is invalid");
-  assert.ok(expiresAt <= nowSeconds, "Pre-existing bootstrap has not expired");
-  assert.equal(Number(row.failed_attempts), 0, "Pre-existing bootstrap has unexpected failed attempts");
-  assert.equal(Number(row.max_attempts), 5, "Pre-existing bootstrap has unexpected max attempts");
-  assert.equal(row.consumed_at, null, "Pre-existing bootstrap must not be consumed");
-  assert.equal(row.consumed_by_principal_id, null, "Pre-existing bootstrap must not have a consuming principal");
-  return row.status === "ISSUED" ? "LOCK_REQUIRED" : "ALREADY_LOCKED";
+  const seenIds = new Set();
+  return Object.freeze(rows.map(row => {
+    assert.equal(typeof row.bootstrap_id, "string");
+    assert.ok(row.bootstrap_id.length > 0, "Expired bootstrap identifier is missing");
+    assert.ok(!seenIds.has(row.bootstrap_id), "Duplicate owner bootstrap identifier was returned");
+    seenIds.add(row.bootstrap_id);
+    assert.ok(row.status === "ISSUED" || row.status === "LOCKED",
+      "Pre-existing bootstrap must be an unused ISSUED or already LOCKED record");
+    const issuedAt = Number(row.issued_at);
+    const expiresAt = Number(row.expires_at);
+    assert.ok(Number.isSafeInteger(issuedAt) && Number.isSafeInteger(expiresAt),
+      "Pre-existing bootstrap timestamps are invalid");
+    assert.equal(expiresAt, issuedAt + 1800, "Pre-existing bootstrap lifetime is invalid");
+    assert.ok(expiresAt <= nowSeconds, "Pre-existing bootstrap has not expired");
+    assert.equal(Number(row.failed_attempts), 0, "Pre-existing bootstrap has unexpected failed attempts");
+    assert.equal(Number(row.max_attempts), 5, "Pre-existing bootstrap has unexpected max attempts");
+    assert.equal(row.consumed_at, null, "Pre-existing bootstrap must not be consumed");
+    assert.equal(row.consumed_by_principal_id, null, "Pre-existing bootstrap must not have a consuming principal");
+    return Object.freeze({
+      bootstrapId: row.bootstrap_id,
+      disposition: row.status === "ISSUED" ? "LOCK_REQUIRED" : "ALREADY_LOCKED",
+    });
+  }));
 }
 
 export function verifySecurityAuditChain(events, heads) {
@@ -481,20 +486,25 @@ async function main() {
       "SELECT bootstrap_id,status,issued_at,expires_at,failed_attempts,max_attempts,consumed_at,consumed_by_principal_id FROM owner_bootstrap ORDER BY issued_at");
     const bootstrapDisposition = classifyExpiredBootstrapRows(
       bootstrapPreflight.results, Math.floor(Date.now() / 1000));
-    if (bootstrapDisposition === "LOCK_REQUIRED") {
-      const stale = bootstrapPreflight.results[0];
+    for (const stale of bootstrapDisposition) {
+      if (stale.disposition !== "LOCK_REQUIRED") continue;
       const locked = await d1Query(accountId, identity.databaseId,
         "UPDATE owner_bootstrap SET status='LOCKED' WHERE bootstrap_id=? AND status='ISSUED' AND expires_at<=? AND failed_attempts=0 AND max_attempts=5 AND consumed_at IS NULL AND consumed_by_principal_id IS NULL",
-        [stale.bootstrap_id, Math.floor(Date.now() / 1000)]);
+        [stale.bootstrapId, Math.floor(Date.now() / 1000)]);
       assert.equal(locked.meta?.changes, 1, "Expired bootstrap compare-and-set lock did not update exactly one row");
       const verifyLocked = await d1Query(accountId, identity.databaseId,
         "SELECT bootstrap_id,status,issued_at,expires_at,failed_attempts,max_attempts,consumed_at,consumed_by_principal_id FROM owner_bootstrap WHERE bootstrap_id=?",
-        [stale.bootstrap_id]);
-      assert.equal(classifyExpiredBootstrapRows(verifyLocked.results, Math.floor(Date.now() / 1000)),
-        "ALREADY_LOCKED", "Expired bootstrap lock read-back did not verify");
-      console.log("DISPOSABLE_D1_EXPIRED_BOOTSTRAP_LOCKED_AND_VERIFIED=PASS");
-    } else if (bootstrapDisposition === "ALREADY_LOCKED") {
-      console.log("DISPOSABLE_D1_EXPIRED_BOOTSTRAP_ALREADY_LOCKED=PASS");
+        [stale.bootstrapId]);
+      const verifiedDisposition = classifyExpiredBootstrapRows(
+        verifyLocked.results, Math.floor(Date.now() / 1000));
+      assert.equal(verifiedDisposition.length, 1);
+      assert.equal(verifiedDisposition[0].disposition, "ALREADY_LOCKED",
+        "Expired bootstrap lock read-back did not verify");
+    }
+    if (bootstrapDisposition.some(row => row.disposition === "LOCK_REQUIRED")) {
+      console.log("DISPOSABLE_D1_EXPIRED_BOOTSTRAP_RECORDS_LOCKED_AND_VERIFIED=" + bootstrapDisposition.length);
+    } else if (bootstrapDisposition.length > 0) {
+      console.log("DISPOSABLE_D1_EXPIRED_BOOTSTRAP_RECORDS_ALREADY_LOCKED=" + bootstrapDisposition.length);
     } else {
       console.log("DISPOSABLE_D1_NO_PREEXISTING_BOOTSTRAP=PASS");
     }
@@ -517,8 +527,8 @@ async function main() {
     assert.ok(diagnosticTables.filter(table => table !== "owner_bootstrap")
       .every(table => preFixtureTableCounts[table] === 0),
       "Every migrated auth, business, and sync table other than the quarantined bootstrap record must be empty before fixture setup");
-    assert.equal(preFixtureTableCounts.owner_bootstrap, bootstrapDisposition === "NONE" ? 0 : 1,
-      "Only the single verified expired bootstrap record may remain before fixture setup");
+    assert.equal(preFixtureTableCounts.owner_bootstrap, bootstrapDisposition.length,
+      "Only the verified expired unused bootstrap records may remain before fixture setup");
     const preFixtureRecords = {
       ownerBootstrap: (await d1Query(accountId, identity.databaseId,
         "SELECT bootstrap_id,status,issued_at,expires_at,failed_attempts,max_attempts,consumed_at,consumed_by_principal_id FROM owner_bootstrap ORDER BY issued_at")).results,
@@ -534,18 +544,27 @@ async function main() {
       "Disposable D1 security audit chain must be pristine before fixture setup");
     assert.equal(Number(preFixtureRecords.securityAuditHead[0].last_sequence), 0,
       "Disposable D1 security audit sequence must start at zero");
-    console.log("DISPOSABLE_D1_PRE_FIXTURE_RECORDS=" + JSON.stringify(preFixtureRecords));
-    if (bootstrapDisposition === "NONE") {
-      assert.equal(preFixtureRecords.ownerBootstrap.length, 0,
-        "Unexpected owner bootstrap record appeared after preflight");
-    } else {
-      assert.equal(preFixtureRecords.ownerBootstrap.length, 1,
-        "Expected exactly one quarantined expired bootstrap record");
-      assert.equal(preFixtureRecords.ownerBootstrap[0].status, "LOCKED",
-        "Expired bootstrap record is not locked");
-      assert.ok(Number(preFixtureRecords.ownerBootstrap[0].expires_at) <= Math.floor(Date.now() / 1000),
-        "Quarantined bootstrap record is not expired");
-    }
+    console.log("DISPOSABLE_D1_PRE_FIXTURE_RECORDS=" + JSON.stringify({
+      ownerBootstrap: preFixtureRecords.ownerBootstrap.map(row => ({
+        reference: sha256Hex(String(row.bootstrap_id)).slice(0, 12),
+        status: row.status,
+        issuedAt: row.issued_at,
+        expiresAt: row.expires_at,
+      })),
+      deviceRegistry: preFixtureRecords.deviceRegistry,
+      requestNonces: preFixtureRecords.requestNonces,
+      securityAuditHead: preFixtureRecords.securityAuditHead,
+    }));
+    assert.equal(preFixtureRecords.ownerBootstrap.length, bootstrapDisposition.length,
+      "Owner bootstrap record count changed after preflight");
+    const expectedBootstrapIds = bootstrapDisposition.map(row => row.bootstrapId).sort();
+    const actualBootstrapIds = preFixtureRecords.ownerBootstrap.map(row => row.bootstrap_id).sort();
+    assert.deepEqual(actualBootstrapIds, expectedBootstrapIds,
+      "Owner bootstrap records changed after preflight");
+    const verifiedBootstrapRows = classifyExpiredBootstrapRows(
+      preFixtureRecords.ownerBootstrap, Math.floor(Date.now() / 1000));
+    assert.ok(verifiedBootstrapRows.every(row => row.disposition === "ALREADY_LOCKED"),
+      "Every pre-existing expired bootstrap record must be LOCKED before fixture setup");
     assert.equal(Number(existing.results?.[0]?.count), 0,
       "Disposable D1 auth, business, and sync fixture tables must be empty before fixture setup");
 
