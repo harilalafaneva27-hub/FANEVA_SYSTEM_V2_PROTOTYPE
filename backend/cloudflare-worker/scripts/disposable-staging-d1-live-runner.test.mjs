@@ -264,7 +264,7 @@ test("derives exact schema manifests for a verified applied migration prefix", a
       "CREATE UNIQUE INDEX IF NOT EXISTS idx_alpha_id ON alpha(id);",
       "CREATE VIEW IF NOT EXISTS alpha_view AS SELECT id FROM alpha;",
       "CREATE TRIGGER IF NOT EXISTS alpha_trigger AFTER INSERT ON alpha BEGIN SELECT 1; END;",
-    ].join("\\n"));
+    ].join("\n"));
     await writeFile(join(directory, "0002_later.sql"), "CREATE TABLE IF NOT EXISTS beta (id TEXT PRIMARY KEY);");
     const objects = await readExpectedSchemaObjects(directory, ["0001_schema.sql"]);
     assert.deepEqual(objects, [
@@ -297,8 +297,12 @@ test("accepts only an exact already-migrated schema and exact migration history"
     expectedNames.map(name => ({ name })), expectedSchema),
     /does not exactly match/);
   assert.throws(() => verifyExistingMigratedSchema(actual, expectedNames,
-    expectedNames.slice(0, 1).map(name => ({ name })), expectedSchema),
+    expectedNames.slice(0, 1).map(name => ({ name })),
+    [{ type: "table", name: "d1_migrations" }]),
     /does not exactly match/);
+  assert.throws(() => verifyExistingMigratedSchema(actual, expectedNames,
+    [{ name: expectedNames[0] }, { name: "0003_unreviewed.sql" }],
+    expectedSchema), /contiguous prefix/);
 });
 
 
