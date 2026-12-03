@@ -12,12 +12,12 @@ const PROTECTED_IDS = new Set([
 assert.equal(ACCOUNT_ID, EXPECTED_ACCOUNT_ID, "Unexpected Cloudflare account");
 assert.ok(TOKEN, "D1 read-only token is required");
 
-async function api(path, init = {}) {
+async function api(path, init = {}, token = TOKEN) {
   const response = await fetch(API + path, {
     ...init,
     signal: AbortSignal.timeout(20000),
     headers: {
-      authorization: "Bearer " + TOKEN,
+      authorization: "Bearer " + token,
       "content-type": "application/json",
       ...(init.headers ?? {}),
     },
@@ -61,15 +61,15 @@ async function listDatabases() {
   throw new Error("D1 database listing exceeded 20 pages; refusing partial inventory");
 }
 
-async function listWorkerBindings() {
-  const body = await api(`/accounts/${ACCOUNT_ID}/workers/scripts`);
+async function listWorkerBindings() {\n  const workerToken = process.env.CLOUDFLARE_WORKER_READ_TOKEN;\n  assert.ok(workerToken, "Workers Scripts Read token is required");
+  const body = await api(`/accounts/${ACCOUNT_ID}/workers/scripts`, {}, workerToken);
   assert.ok(Array.isArray(body.result) && body.result.length > 0,
     "Worker script listing unavailable or empty; cannot prove absence of bindings");
   const bindings = new Map();
   for (const worker of body.result) {
     const name = worker.id;
     assert.ok(typeof name === "string" && /^[A-Za-z0-9._-]+$/.test(name), "Unexpected Worker identifier");
-    const settings = await api(`/accounts/${ACCOUNT_ID}/workers/scripts/${encodeURIComponent(name)}/settings`);
+    const settings = await api(`/accounts/${ACCOUNT_ID}/workers/scripts/${encodeURIComponent(name)}/settings`, {}, workerToken);
     const list = settings.result?.bindings;
     assert.ok(Array.isArray(list), `Could not inspect bindings for Worker ${name}`);
     for (const binding of list) {
