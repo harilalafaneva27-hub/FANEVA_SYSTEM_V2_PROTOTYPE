@@ -3,7 +3,7 @@ import test from "node:test";
 import { mkdtemp, writeFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { validateInputs, makeTemporaryWranglerConfig, checkResult, shouldVerifyDisposableD1AfterFixture, createRestCleanupAdapter, readExpectedMigrationNames, readExpectedSchemaObjects, verifyAppliedMigrationNames, verifyEmptyPreMigrationSchema, verifyExistingMigratedSchema, assertPinnedCloudflareAccountId, redactWranglerPreviewOutput } from "./disposable-staging-d1-live-runner.mjs";
+import { validateInputs, makeTemporaryWranglerConfig, checkResult, shouldVerifyDisposableD1AfterFixture, createRestCleanupAdapter, readExpectedMigrationNames, readExpectedSchemaObjects, verifyAppliedMigrationNames, verifyAppliedMigrationPrefix, classifyExpiredBootstrapRows, verifyEmptyPreMigrationSchema, verifyExistingMigratedSchema, assertPinnedCloudflareAccountId, redactWranglerPreviewOutput } from "./disposable-staging-d1-live-runner.mjs";
 import { buildCleanupPlan, cleanupAndVerify, createFixtureManifest } from "./disposable-staging-roundtrip-harness.mjs";
 
 
@@ -49,6 +49,43 @@ test("requires D1 applied migration history to exactly match checked-out SQL fil
     /does not exactly match/);
   assert.throws(() => verifyAppliedMigrationNames(expected, [...expected, { name: "0006_unexpected.sql" }]),
     /does not exactly match/);
+});
+
+test("accepts only a contiguous applied migration prefix for safe forward migration", () => {
+  const expected = ["0001_auth.sql", "0002_business.sql", "0003_sync.sql", "0004_auth_recovery.sql"];
+  assert.deepEqual(verifyAppliedMigrationPrefix(expected, expected.slice(0, 3).map(name => ({ name }))),
+    expected.slice(0, 3));
+  assert.deepEqual(verifyAppliedMigrationPrefix(expected, expected.map(name => ({ name })), expected),
+    expected);
+  assert.throws(() => verifyAppliedMigrationPrefix(expected,
+    [{ name: expected[0] }, { name: expected[2] }]), /contiguous prefix/);
+  assert.throws(() => verifyAppliedMigrationPrefix(expected,
+    [...expected.map(name => ({ name })), { name: "0005_unreviewed.sql" }]), /newer than the reviewed runner/);
+});
+
+test("quarantines only one expired unused owner bootstrap and is idempotent after locking", () => {
+  const now = 2_000_000_000;
+  const stale = {
+    bootstrap_id: "expired-bootstrap",
+    status: "ISSUED",
+    issued_at: now - 3600,
+    expires_at: now - 1800,
+    failed_attempts: 0,
+    max_attempts: 5,
+    consumed_at: null,
+    consumed_by_principal_id: null,
+  };
+  assert.equal(classifyExpiredBootstrapRows([], now), "NONE");
+  assert.equal(classifyExpiredBootstrapRows([stale], now), "LOCK_REQUIRED");
+  assert.equal(classifyExpiredBootstrapRows([{ ...stale, status: "LOCKED" }], now), "ALREADY_LOCKED");
+  for (const invalid of [
+    { ...stale, expires_at: now + 10 },
+    { ...stale, failed_attempts: 1 },
+    { ...stale, max_attempts: 4 },
+    { ...stale, consumed_at: now - 2000 },
+    { ...stale, status: "CONSUMED" },
+  ]) assert.throws(() => classifyExpiredBootstrapRows([invalid], now));
+  assert.throws(() => classifyExpiredBootstrapRows([stale, stale], now), /at most one/);
 });
 
 const valid = {
@@ -219,7 +256,7 @@ test("fails closed when sqlite_master preflight is malformed", () => {
   assert.throws(() => verifyEmptyPreMigrationSchema(null), /preflight result is not an array/);
 });
 
-test("derives the exact table, index, view and trigger manifest from migration SQL", async () => {
+test("derives exact schema manifests for a verified applied migration prefix", async () => {
   const directory = await mkdtemp(join(tmpdir(), "faneva-schema-manifest-"));
   try {
     await writeFile(join(directory, "0001_schema.sql"), [
@@ -227,8 +264,9 @@ test("derives the exact table, index, view and trigger manifest from migration S
       "CREATE UNIQUE INDEX IF NOT EXISTS idx_alpha_id ON alpha(id);",
       "CREATE VIEW IF NOT EXISTS alpha_view AS SELECT id FROM alpha;",
       "CREATE TRIGGER IF NOT EXISTS alpha_trigger AFTER INSERT ON alpha BEGIN SELECT 1; END;",
-    ].join("\n"));
-    const objects = await readExpectedSchemaObjects(directory);
+    ].join("\\n"));
+    await writeFile(join(directory, "0002_later.sql"), "CREATE TABLE IF NOT EXISTS beta (id TEXT PRIMARY KEY);");
+    const objects = await readExpectedSchemaObjects(directory, ["0001_schema.sql"]);
     assert.deepEqual(objects, [
       { type: "index", name: "idx_alpha_id" },
       { type: "table", name: "alpha" },
@@ -236,6 +274,7 @@ test("derives the exact table, index, view and trigger manifest from migration S
       { type: "trigger", name: "alpha_trigger" },
       { type: "view", name: "alpha_view" },
     ]);
+    assert.ok(!objects.some(object => object.name === "beta"));
   } finally {
     await rm(directory, { recursive: true, force: true });
   }
