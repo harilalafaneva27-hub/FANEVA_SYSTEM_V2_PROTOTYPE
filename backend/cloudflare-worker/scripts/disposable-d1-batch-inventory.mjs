@@ -31,11 +31,11 @@ async function api(path, init = {}, token = TOKEN) {
 }
 
 function assertSelectOnly(sql) {
-  const normalized = sql.trim().replace(/;\\s*$/, "");
-  assert.match(normalized, /^SELECT\\b/i);
+  const normalized = sql.trim().replace(/;\s*$/, "");
+  assert.match(normalized, /^SELECT\b/i);
   assert.ok(!normalized.includes(";"));
-  assert.ok(!/--|\\/\\*/.test(normalized));
-  assert.doesNotMatch(normalized, /\\b(INSERT|UPDATE|DELETE|REPLACE|DROP|ALTER|CREATE|TRUNCATE|VACUUM|ATTACH|DETACH|REINDEX|PRAGMA)\\b/i);
+  assert.ok(!/--|\/\*/.test(normalized));
+  assert.doesNotMatch(normalized, /\b(INSERT|UPDATE|DELETE|REPLACE|DROP|ALTER|CREATE|TRUNCATE|VACUUM|ATTACH|DETACH|REINDEX|PRAGMA)\b/i);
 }
 
 async function select(databaseId, sql) {
@@ -61,7 +61,9 @@ async function listDatabases() {
   throw new Error("D1 database listing exceeded 20 pages; refusing partial inventory");
 }
 
-async function listWorkerBindings() {\n  const workerToken = process.env.CLOUDFLARE_WORKER_READ_TOKEN;\n  assert.ok(workerToken, "Workers Scripts Read token is required");
+async function listWorkerBindings() {
+  const workerToken = process.env.CLOUDFLARE_WORKER_READ_TOKEN;
+  assert.ok(workerToken, "Workers Scripts Read token is required");
   const body = await api(`/accounts/${ACCOUNT_ID}/workers/scripts`, {}, workerToken);
   assert.ok(Array.isArray(body.result) && body.result.length > 0,
     "Worker script listing unavailable or empty; cannot prove absence of bindings");
