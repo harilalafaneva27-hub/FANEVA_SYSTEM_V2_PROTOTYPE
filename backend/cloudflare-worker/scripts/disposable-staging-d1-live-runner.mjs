@@ -78,19 +78,25 @@ export function verifyEmptyPreMigrationSchema(schemaObjects) {
   return true;
 }
 
-export async function readExpectedSchemaObjects(directory = "migrations") {
+export async function readExpectedSchemaObjects(directory = "migrations", migrationNames = null) {
   const entries = await readdir(directory, { withFileTypes: true });
   assert.ok(entries.every(entry => entry.isFile() && entry.name.endsWith(".sql")),
     "Migrations directory must contain only SQL migration files");
+  const availableNames = entries.map(entry => entry.name).sort();
+  const selectedNames = migrationNames ?? availableNames;
+  assert.ok(Array.isArray(selectedNames) && selectedNames.length > 0,
+    "At least one applied migration is required to derive the expected schema");
+  assert.ok(selectedNames.every(name => availableNames.includes(name)),
+    "Applied migration history references a missing checked-out SQL file");
   const objects = new Map();
   const pattern = /\bCREATE\s+(?:UNIQUE\s+)?(TABLE|INDEX|VIEW|TRIGGER)\s+(?:IF\s+NOT\s+EXISTS\s+)?(?:"([^"]+)"|\[([^\]]+)\]|([A-Za-z_][A-Za-z0-9_]*))/gi;
-  for (const entry of entries) {
-    const sql = await readFile(join(directory, entry.name), "utf8");
+  for (const name of selectedNames) {
+    const sql = await readFile(join(directory, name), "utf8");
     for (const match of sql.matchAll(pattern)) {
       const type = match[1].toLowerCase();
-      const name = match.slice(2).find(Boolean);
-      assert.ok(name, `Could not parse a schema object name in ${entry.name}`);
-      objects.set(`${type}:${name}`, { type, name });
+      const objectName = match.slice(2).find(Boolean);
+      assert.ok(objectName, `Could not parse a schema object name in ${name}`);
+      objects.set(`${type}:${objectName}`, { type, name: objectName });
     }
   }
   // Wrangler creates and maintains this table to record the applied migration set.
@@ -108,7 +114,7 @@ export function verifyExistingMigratedSchema(schemaObjects, expectedNames, appli
     !object.name.startsWith("_cf_"));
   const normalize = objects => objects.map(({ type, name }) => ({ type, name }))
     .sort((a, b) => a.type.localeCompare(b.type) || a.name.localeCompare(b.name));
-  const applied = verifyAppliedMigrationNames(expectedNames, appliedRows);
+  const applied = verifyAppliedMigrationPrefix(expectedNames, appliedRows);
   assert.deepEqual(normalize(visibleObjects), normalize(expectedSchemaObjects),
     "Existing Disposable D1 schema does not exactly match the checked-out migration files");
   return Object.freeze({ appliedNames: applied, schemaObjects: visibleObjects.length });
@@ -120,6 +126,40 @@ export function verifyAppliedMigrationNames(expectedNames, appliedRows) {
   assert.deepEqual(appliedNames, [...expectedNames].sort(),
     "D1 applied migration history does not exactly match the checked-out migration files");
   return appliedNames;
+}
+
+export function verifyAppliedMigrationPrefix(expectedNames, appliedRows) {
+  assert.ok(Array.isArray(appliedRows), "D1 migration history is not an array");
+  const appliedNames = appliedRows.map(row => row.name);
+  assert.ok(appliedNames.length > 0, "D1 migration history is empty for a non-empty schema");
+  assert.ok(appliedNames.length <= expectedNames.length,
+    "D1 migration history contains migrations newer than the reviewed runner");
+  assert.deepEqual(appliedNames, expectedNames.slice(0, appliedNames.length),
+    "D1 applied migration history is not an exact contiguous prefix of reviewed migrations");
+  return appliedNames;
+}
+
+export function classifyExpiredBootstrapRows(rows, nowSeconds) {
+  assert.ok(Array.isArray(rows), "Owner bootstrap preflight result is not an array");
+  assert.ok(Number.isSafeInteger(nowSeconds) && nowSeconds > 0, "Current timestamp is invalid");
+  if (rows.length === 0) return "NONE";
+  assert.equal(rows.length, 1, "Disposable D1 may contain at most one pre-existing bootstrap record");
+  const row = rows[0];
+  assert.equal(typeof row.bootstrap_id, "string");
+  assert.ok(row.bootstrap_id.length > 0, "Expired bootstrap identifier is missing");
+  assert.ok(row.status === "ISSUED" || row.status === "LOCKED",
+    "Pre-existing bootstrap must be an unused ISSUED or already LOCKED record");
+  const issuedAt = Number(row.issued_at);
+  const expiresAt = Number(row.expires_at);
+  assert.ok(Number.isSafeInteger(issuedAt) && Number.isSafeInteger(expiresAt),
+    "Pre-existing bootstrap timestamps are invalid");
+  assert.equal(expiresAt, issuedAt + 1800, "Pre-existing bootstrap lifetime is invalid");
+  assert.ok(expiresAt <= nowSeconds, "Pre-existing bootstrap has not expired");
+  assert.equal(Number(row.failed_attempts), 0, "Pre-existing bootstrap has unexpected failed attempts");
+  assert.equal(Number(row.max_attempts), 5, "Pre-existing bootstrap has unexpected max attempts");
+  assert.equal(row.consumed_at, null, "Pre-existing bootstrap must not be consumed");
+  assert.equal(row.consumed_by_principal_id, null, "Pre-existing bootstrap must not have a consuming principal");
+  return row.status === "ISSUED" ? "LOCK_REQUIRED" : "ALREADY_LOCKED";
 }
 
 export function verifySecurityAuditChain(events, heads) {
@@ -394,17 +434,56 @@ async function main() {
         "SELECT name FROM d1_migrations ORDER BY name");
       verifyAppliedMigrationNames(expectedMigrationNames, migrationHistory.results);
     } else {
-      const [migrationHistory, expectedSchemaObjects] = await Promise.all([
-        d1Query(accountId, identity.databaseId, "SELECT name FROM d1_migrations ORDER BY name"),
-        readExpectedSchemaObjects(),
-      ]);
+      const migrationHistory = await d1Query(accountId, identity.databaseId,
+        "SELECT name FROM d1_migrations ORDER BY name");
+      const appliedNames = verifyAppliedMigrationPrefix(expectedMigrationNames, migrationHistory.results);
+      const expectedAppliedSchema = await readExpectedSchemaObjects("migrations", appliedNames);
       verifyExistingMigratedSchema(visibleSchema, expectedMigrationNames,
-        migrationHistory.results, expectedSchemaObjects);
+        migrationHistory.results, expectedAppliedSchema);
+      console.log("DISPOSABLE_D1_EXISTING_SCHEMA_AND_MIGRATION_PREFIX_VERIFIED=PASS");
+      if (appliedNames.length < expectedMigrationNames.length) {
+        await applyMigrations(identity.databaseName, configPath);
+        const [updatedHistory, updatedSchema] = await Promise.all([
+          d1Query(accountId, identity.databaseId, "SELECT name FROM d1_migrations ORDER BY name"),
+          d1Query(accountId, identity.databaseId,
+            "SELECT type,name FROM sqlite_master WHERE name NOT LIKE 'sqlite_%' ORDER BY type,name"),
+        ]);
+        verifyAppliedMigrationNames(expectedMigrationNames, updatedHistory.results);
+        const fullExpectedSchema = await readExpectedSchemaObjects();
+        const fullVisibleSchema = updatedSchema.results.filter(object =>
+          typeof object?.name === "string" && !object.name.startsWith("_cf_"));
+        verifyExistingMigratedSchema(fullVisibleSchema, expectedMigrationNames,
+          updatedHistory.results, fullExpectedSchema);
+        console.log("DISPOSABLE_D1_PENDING_MIGRATIONS_APPLIED_AND_VERIFIED=PASS");
+      }
       migrationsApplied = true;
       console.log("DISPOSABLE_D1_EXISTING_SCHEMA_AND_MIGRATIONS_VERIFIED=PASS");
     }
     console.log("DISPOSABLE_D1_MIGRATION_SET_EXACT_MATCH=PASS");
-    const existing = await d1Query(accountId, identity.databaseId, "SELECT (SELECT COUNT(*) FROM owner_bootstrap)+(SELECT COUNT(*) FROM auth_principals)+(SELECT COUNT(*) FROM auth_sessions)+(SELECT COUNT(*) FROM auth_store_grants)+(SELECT COUNT(*) FROM device_registry)+(SELECT COUNT(*) FROM request_nonces)+(SELECT COUNT(*) FROM auth_login_throttles)+(SELECT COUNT(*) FROM business_products)+(SELECT COUNT(*) FROM business_customers)+(SELECT COUNT(*) FROM business_stock)+(SELECT COUNT(*) FROM business_sales)+(SELECT COUNT(*) FROM business_sale_lines)+(SELECT COUNT(*) FROM business_customer_ledger)+(SELECT COUNT(*) FROM business_debt_payments)+(SELECT COUNT(*) FROM business_transfers)+(SELECT COUNT(*) FROM business_stock_movements)+(SELECT COUNT(*) FROM sync_events)+(SELECT COUNT(*) FROM sync_mutations)+(SELECT COUNT(*) FROM sync_entity_versions) AS count");
+
+    const bootstrapPreflight = await d1Query(accountId, identity.databaseId,
+      "SELECT bootstrap_id,status,issued_at,expires_at,failed_attempts,max_attempts,consumed_at,consumed_by_principal_id FROM owner_bootstrap ORDER BY issued_at");
+    const bootstrapDisposition = classifyExpiredBootstrapRows(
+      bootstrapPreflight.results, Math.floor(Date.now() / 1000));
+    if (bootstrapDisposition === "LOCK_REQUIRED") {
+      const stale = bootstrapPreflight.results[0];
+      const locked = await d1Query(accountId, identity.databaseId,
+        "UPDATE owner_bootstrap SET status='LOCKED' WHERE bootstrap_id=? AND status='ISSUED' AND expires_at<=? AND failed_attempts=0 AND max_attempts=5 AND consumed_at IS NULL AND consumed_by_principal_id IS NULL",
+        [stale.bootstrap_id, Math.floor(Date.now() / 1000)]);
+      assert.equal(locked.meta?.changes, 1, "Expired bootstrap compare-and-set lock did not update exactly one row");
+      const verifyLocked = await d1Query(accountId, identity.databaseId,
+        "SELECT bootstrap_id,status,issued_at,expires_at,failed_attempts,max_attempts,consumed_at,consumed_by_principal_id FROM owner_bootstrap WHERE bootstrap_id=?",
+        [stale.bootstrap_id]);
+      assert.equal(classifyExpiredBootstrapRows(verifyLocked.results, Math.floor(Date.now() / 1000)),
+        "ALREADY_LOCKED", "Expired bootstrap lock read-back did not verify");
+      console.log("DISPOSABLE_D1_EXPIRED_BOOTSTRAP_LOCKED_AND_VERIFIED=PASS");
+    } else if (bootstrapDisposition === "ALREADY_LOCKED") {
+      console.log("DISPOSABLE_D1_EXPIRED_BOOTSTRAP_ALREADY_LOCKED=PASS");
+    } else {
+      console.log("DISPOSABLE_D1_NO_PREEXISTING_BOOTSTRAP=PASS");
+    }
+
+    const existing = await d1Query(accountId, identity.databaseId, "SELECT (SELECT COUNT(*) FROM auth_principals)+(SELECT COUNT(*) FROM auth_sessions)+(SELECT COUNT(*) FROM auth_store_grants)+(SELECT COUNT(*) FROM device_registry)+(SELECT COUNT(*) FROM request_nonces)+(SELECT COUNT(*) FROM auth_login_throttles)+(SELECT COUNT(*) FROM business_products)+(SELECT COUNT(*) FROM business_customers)+(SELECT COUNT(*) FROM business_stock)+(SELECT COUNT(*) FROM business_sales)+(SELECT COUNT(*) FROM business_sale_lines)+(SELECT COUNT(*) FROM business_customer_ledger)+(SELECT COUNT(*) FROM business_debt_payments)+(SELECT COUNT(*) FROM business_transfers)+(SELECT COUNT(*) FROM business_stock_movements)+(SELECT COUNT(*) FROM sync_events)+(SELECT COUNT(*) FROM sync_mutations)+(SELECT COUNT(*) FROM sync_entity_versions) AS count");
     const diagnosticTables = [
       "owner_bootstrap", "auth_principals", "auth_sessions", "auth_store_grants",
       "device_registry", "request_nonces", "auth_login_throttles", "business_products",
@@ -419,8 +498,11 @@ async function main() {
       preFixtureTableCounts[table] = Number(countResult.results?.[0]?.count ?? NaN);
     }
     console.log("DISPOSABLE_D1_PRE_FIXTURE_TABLE_COUNTS=" + JSON.stringify(preFixtureTableCounts));
-    assert.ok(diagnosticTables.every(table => preFixtureTableCounts[table] === 0),
-      "Every migrated auth, business, and sync table must be empty before fixture setup");
+    assert.ok(diagnosticTables.filter(table => table !== "owner_bootstrap")
+      .every(table => preFixtureTableCounts[table] === 0),
+      "Every migrated auth, business, and sync table other than the quarantined bootstrap record must be empty before fixture setup");
+    assert.equal(preFixtureTableCounts.owner_bootstrap, bootstrapDisposition === "NONE" ? 0 : 1,
+      "Only the single verified expired bootstrap record may remain before fixture setup");
     const preFixtureRecords = {
       ownerBootstrap: (await d1Query(accountId, identity.databaseId,
         "SELECT bootstrap_id,status,issued_at,expires_at,failed_attempts,max_attempts,consumed_at,consumed_by_principal_id FROM owner_bootstrap ORDER BY issued_at")).results,
@@ -437,7 +519,19 @@ async function main() {
     assert.equal(Number(preFixtureRecords.securityAuditHead[0].last_sequence), 0,
       "Disposable D1 security audit sequence must start at zero");
     console.log("DISPOSABLE_D1_PRE_FIXTURE_RECORDS=" + JSON.stringify(preFixtureRecords));
-        assert.equal(Number(existing.results?.[0]?.count), 0, "Disposable D1 must be empty before fixture setup");
+    if (bootstrapDisposition === "NONE") {
+      assert.equal(preFixtureRecords.ownerBootstrap.length, 0,
+        "Unexpected owner bootstrap record appeared after preflight");
+    } else {
+      assert.equal(preFixtureRecords.ownerBootstrap.length, 1,
+        "Expected exactly one quarantined expired bootstrap record");
+      assert.equal(preFixtureRecords.ownerBootstrap[0].status, "LOCKED",
+        "Expired bootstrap record is not locked");
+      assert.ok(Number(preFixtureRecords.ownerBootstrap[0].expires_at) <= Math.floor(Date.now() / 1000),
+        "Quarantined bootstrap record is not expired");
+    }
+    assert.equal(Number(existing.results?.[0]?.count), 0,
+      "Disposable D1 auth, business, and sync fixture tables must be empty before fixture setup");
 
     // Keep cleanup disabled if the empty-target preflight fails.
     fixtureStarted = true;

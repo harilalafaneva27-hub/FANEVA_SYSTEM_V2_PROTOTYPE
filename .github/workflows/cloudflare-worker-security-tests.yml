@@ -8,9 +8,11 @@ on:
       - feature/owner-device-approval-audit-chain-20261125
       - feature/product-edit-delete
       - safety/disposable-46154399479-encrypted-backup
+      - safety/disposable-46154399479-runner-preflight
   pull_request:
     branches:
       - main
+      - feature/product-edit-delete
     paths:
       - "backend/cloudflare-worker/**"
       - ".github/workflows/cloudflare-worker-security-tests.yml"
