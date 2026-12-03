@@ -566,14 +566,6 @@ async function main() {
     assert.equal(Number(existing.results?.[0]?.count), 0,
       "Disposable D1 auth, business, and sync fixture tables must be empty before fixture setup");
 
-    // Keep cleanup disabled if the empty-target preflight fails.
-    fixtureStarted = true;
-
-    const insertedBootstrap = await d1Query(accountId, identity.databaseId,
-      "INSERT INTO owner_bootstrap (bootstrap_id,code_sha256_hex,status,issued_at,expires_at,failed_attempts,max_attempts) VALUES (?,?, 'ISSUED', ?, ?, 0, 5)",
-      [bootstrapId, bootstrapDigest, issuedAt, issuedAt + 1800]);
-    assert.equal(insertedBootstrap.meta?.changes, 1, "One-time bootstrap fixture was not inserted");
-
     preview = spawn("npx", ["--yes", "wrangler@4.168.0", "dev", "--ip", "127.0.0.1",
       "--port", String(WORKER_PORT), "--config", configPath], {
       stdio: ["ignore", "pipe", "pipe"],
@@ -606,6 +598,12 @@ async function main() {
       throw error;
     }
     console.log("DISPOSABLE_D1_REMOTE_PREVIEW_HEALTH=PASS");
+    fixtureStarted = true;
+    // Only begin fixture tracking after the preview is healthy and the INSERT succeeds.
+    const insertedBootstrap = await d1Query(accountId, identity.databaseId,
+      "INSERT INTO owner_bootstrap (bootstrap_id,code_sha256_hex,status,issued_at,expires_at,failed_attempts,max_attempts) VALUES (?,?, 'ISSUED', ?, ?, 0, 5)",
+      [bootstrapId, bootstrapDigest, issuedAt, issuedAt + 1800]);
+    assert.equal(insertedBootstrap.meta?.changes, 1, "One-time bootstrap fixture was not inserted");
 
     manifest = { ...manifest, deviceId };
     const enrollmentBody = JSON.stringify({ deviceId, publicKeySpkiB64Url: spki.toString("base64url") });
