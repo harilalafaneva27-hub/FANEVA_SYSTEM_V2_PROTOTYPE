@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { mkdtemp, writeFile, rm } from "node:fs/promises";
+import { mkdtemp, writeFile, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { validateInputs, makeTemporaryWranglerConfig, checkResult, shouldVerifyDisposableD1AfterFixture, createRestCleanupAdapter, readExpectedMigrationNames, readExpectedSchemaObjects, verifyAppliedMigrationNames, verifyAppliedMigrationPrefix, classifyExpiredBootstrapRows, verifyEmptyPreMigrationSchema, verifyExistingMigratedSchema, assertPinnedCloudflareAccountId, redactWranglerPreviewOutput, createWranglerLocalPreviewEnv } from "./disposable-staging-d1-live-runner.mjs";
@@ -366,4 +366,16 @@ test("uses only the D1-scoped token for local Worker execution with a remote D1 
     CLOUDFLARE_API_TOKEN: d1Token,
   }));
   assert.throws(() => createWranglerLocalPreviewEnv({}), /D1 API token is required/);
+});
+
+
+test("starts and health-checks the local preview before inserting the disposable bootstrap fixture", async () => {
+  const source = await readFile(new URL("./disposable-staging-d1-live-runner.mjs", import.meta.url), "utf8");
+  const previewHealth = source.indexOf('console.log("DISPOSABLE_D1_REMOTE_PREVIEW_HEALTH=PASS")');
+  const fixtureInsert = source.indexOf('INSERT INTO owner_bootstrap (bootstrap_id,code_sha256_hex,status,issued_at,expires_at,failed_attempts,max_attempts)');
+  const fixtureStarted = source.indexOf("fixtureStarted = true;", previewHealth);
+  assert.ok(previewHealth >= 0, "Local preview health confirmation must exist");
+  assert.ok(fixtureInsert > previewHealth, "Bootstrap fixture INSERT must occur only after preview health succeeds");
+  assert.ok(fixtureStarted > previewHealth && fixtureStarted < fixtureInsert,
+    "Fixture tracking must start only after preview health and immediately before the fixture INSERT");
 });
