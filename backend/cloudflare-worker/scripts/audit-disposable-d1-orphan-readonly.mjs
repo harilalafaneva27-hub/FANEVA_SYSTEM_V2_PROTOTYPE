@@ -108,9 +108,9 @@ async function countKnownFixture(table, column, value, tables) {
 }
 
 async function main() {
-  // Identity is checked before any D1 query. No other account or database is allowed.
-  const account = await request("/accounts/" + APPROVED_ACCOUNT_ID);
-  assert.equal(account.id, APPROVED_ACCOUNT_ID, "Cloudflare account identity mismatch");
+  // The configured account ID is pinned above before any request. Avoid GET /accounts/{id},
+  // which requires broader account metadata permissions unrelated to this D1-only audit.
+  // Verify the exact database identity through the account-scoped D1 endpoint instead.
   const db = await request("/accounts/" + APPROVED_ACCOUNT_ID + "/d1/database/" + APPROVED_DATABASE_ID);
   assert.equal(db.uuid, APPROVED_DATABASE_ID, "D1 UUID mismatch");
   assert.equal(db.name, APPROVED_DATABASE_NAME, "D1 name mismatch");
