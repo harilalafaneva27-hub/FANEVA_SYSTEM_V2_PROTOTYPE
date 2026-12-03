@@ -1,0 +1,45 @@
+name: FANEVA V2 Batch Disposable D1 Inventory (Read Only)
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: faneva-v2-batch-disposable-d1-inventory
+  cancel-in-progress: false
+
+jobs:
+  inventory:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    environment: faneva-v2-staging
+    env:
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_D1_READ_TOKEN }}
+      CLOUDFLARE_ACCOUNT_ID: ${{ vars.FANEVA_V2_STAGING_ACCOUNT_ID }}
+    steps:
+      - name: Checkout immutable inventory source
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Set up Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: 22
+      - name: Validate inventory script and classification tests
+        working-directory: backend/cloudflare-worker
+        run: |
+          node --check scripts/disposable-d1-batch-inventory.mjs
+          node --test scripts/disposable-d1-batch-inventory.test.mjs
+      - name: Verify read-only credentials without printing values
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -n "$CLOUDFLARE_API_TOKEN"
+          test "$CLOUDFLARE_ACCOUNT_ID" = "b348dbb1c44604771fe12727de99b560"
+          echo "D1 Read token and approved account ID verified; values not displayed."
+      - name: Inventory all disposable D1 databases in one pass
+        working-directory: backend/cloudflare-worker
+        run: node scripts/disposable-d1-batch-inventory.mjs
