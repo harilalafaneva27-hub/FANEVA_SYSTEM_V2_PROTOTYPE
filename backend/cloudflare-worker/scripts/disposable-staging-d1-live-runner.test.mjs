@@ -63,10 +63,10 @@ test("accepts only a contiguous applied migration prefix for safe forward migrat
     [...expected.map(name => ({ name })), { name: "0005_unreviewed.sql" }]), /newer than the reviewed runner/);
 });
 
-test("quarantines only one expired unused owner bootstrap and is idempotent after locking", () => {
+test("quarantines multiple expired unused owner bootstraps and is idempotent after locking", () => {
   const now = 2_000_000_000;
   const stale = {
-    bootstrap_id: "expired-bootstrap",
+    bootstrap_id: "expired-bootstrap-a",
     status: "ISSUED",
     issued_at: now - 3600,
     expires_at: now - 1800,
@@ -75,9 +75,18 @@ test("quarantines only one expired unused owner bootstrap and is idempotent afte
     consumed_at: null,
     consumed_by_principal_id: null,
   };
-  assert.equal(classifyExpiredBootstrapRows([], now), "NONE");
-  assert.equal(classifyExpiredBootstrapRows([stale], now), "LOCK_REQUIRED");
-  assert.equal(classifyExpiredBootstrapRows([{ ...stale, status: "LOCKED" }], now), "ALREADY_LOCKED");
+  const locked = { ...stale, bootstrap_id: "expired-bootstrap-b", status: "LOCKED" };
+  assert.deepEqual(classifyExpiredBootstrapRows([], now), []);
+  assert.deepEqual(classifyExpiredBootstrapRows([stale], now), [
+    { bootstrapId: "expired-bootstrap-a", disposition: "LOCK_REQUIRED" },
+  ]);
+  assert.deepEqual(classifyExpiredBootstrapRows([stale, locked], now), [
+    { bootstrapId: "expired-bootstrap-a", disposition: "LOCK_REQUIRED" },
+    { bootstrapId: "expired-bootstrap-b", disposition: "ALREADY_LOCKED" },
+  ]);
+  assert.deepEqual(classifyExpiredBootstrapRows([
+    { ...stale, status: "LOCKED" }, locked,
+  ], now).map(row => row.disposition), ["ALREADY_LOCKED", "ALREADY_LOCKED"]);
   for (const invalid of [
     { ...stale, expires_at: now + 10 },
     { ...stale, failed_attempts: 1 },
@@ -85,7 +94,8 @@ test("quarantines only one expired unused owner bootstrap and is idempotent afte
     { ...stale, consumed_at: now - 2000 },
     { ...stale, status: "CONSUMED" },
   ]) assert.throws(() => classifyExpiredBootstrapRows([invalid], now));
-  assert.throws(() => classifyExpiredBootstrapRows([stale, stale], now), /at most one/);
+  assert.throws(() => classifyExpiredBootstrapRows([stale, stale], now), /Duplicate owner bootstrap identifier/);
+  assert.throws(() => classifyExpiredBootstrapRows([stale, { ...locked, failed_attempts: 1 }], now));
 });
 
 const valid = {
