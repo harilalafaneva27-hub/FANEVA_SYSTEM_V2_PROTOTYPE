@@ -61,6 +61,10 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: 22
+      - name: Run read-only audit regression tests
+        run: |
+          set -euo pipefail
+          node --test scripts/audit-disposable-46154399479-readonly.test.mjs
       - name: Verify protected credential and run SELECT-only audit
         run: |
           set -euo pipefail
