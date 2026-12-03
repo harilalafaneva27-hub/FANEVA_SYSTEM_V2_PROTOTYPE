@@ -14,10 +14,10 @@ jobs:
   audit:
     runs-on: ubuntu-latest
     timeout-minutes: 10
-    environment: disposable-staging
+    environment: faneva-v2-staging
     env:
-      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_D1_READ_TOKEN }}
+      CLOUDFLARE_ACCOUNT_ID: ${{ vars.FANEVA_V2_STAGING_ACCOUNT_ID }}
     steps:
       - name: Checkout immutable audit source
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
@@ -33,13 +33,13 @@ jobs:
         run: |
           node --check scripts/audit-candidate-46068256371-readonly.mjs
           node --test scripts/audit-candidate-46068256371-readonly.test.mjs
-      - name: Verify credentials without printing values
+      - name: Verify least-privilege credentials without printing values
         shell: bash
         run: |
           set -euo pipefail
           test -n "$CLOUDFLARE_API_TOKEN"
           test -n "$CLOUDFLARE_ACCOUNT_ID"
-          echo "Credentials are present; values are not displayed."
+          echo "D1 Read-only token and approved account ID are present; values are not displayed."
       - name: Verify exact candidate identity and run SELECT-only audit
         working-directory: backend/cloudflare-worker
         run: node scripts/audit-candidate-46068256371-readonly.mjs
