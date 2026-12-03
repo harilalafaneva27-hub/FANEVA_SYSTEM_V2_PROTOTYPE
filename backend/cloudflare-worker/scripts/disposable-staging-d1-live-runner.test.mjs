@@ -3,7 +3,7 @@ import test from "node:test";
 import { mkdtemp, writeFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { validateInputs, makeTemporaryWranglerConfig, checkResult, shouldVerifyDisposableD1AfterFixture, createRestCleanupAdapter, readExpectedMigrationNames, readExpectedSchemaObjects, verifyAppliedMigrationNames, verifyAppliedMigrationPrefix, classifyExpiredBootstrapRows, verifyEmptyPreMigrationSchema, verifyExistingMigratedSchema, assertPinnedCloudflareAccountId, redactWranglerPreviewOutput } from "./disposable-staging-d1-live-runner.mjs";
+import { validateInputs, makeTemporaryWranglerConfig, checkResult, shouldVerifyDisposableD1AfterFixture, createRestCleanupAdapter, readExpectedMigrationNames, readExpectedSchemaObjects, verifyAppliedMigrationNames, verifyAppliedMigrationPrefix, classifyExpiredBootstrapRows, verifyEmptyPreMigrationSchema, verifyExistingMigratedSchema, assertPinnedCloudflareAccountId, redactWranglerPreviewOutput, createWranglerPreviewEnv } from "./disposable-staging-d1-live-runner.mjs";
 import { buildCleanupPlan, cleanupAndVerify, createFixtureManifest } from "./disposable-staging-roundtrip-harness.mjs";
 
 
@@ -335,4 +335,26 @@ test("redacts credentials and protected values from Wrangler preview diagnostics
   assert.match(output, /Bearer \[REDACTED\]/);
   assert.match(output, /api_token=\[REDACTED\]/);
   assert.match(output, /password:\[REDACTED\]/);
+});
+
+
+test("uses a distinct Workers token only for Wrangler preview", () => {
+  const d1Token = "d1-only-token";
+  const workerToken = "workers-edit-token";
+  const env = createWranglerPreviewEnv({
+    CLOUDFLARE_API_TOKEN: d1Token,
+    CLOUDFLARE_WORKER_DEPLOY_TOKEN: workerToken,
+    CLOUDFLARE_ACCOUNT_ID: "account-id",
+    INPUT_ENVIRONMENT: "staging",
+  });
+  assert.equal(env.CLOUDFLARE_API_TOKEN, workerToken);
+  assert.equal(env.CLOUDFLARE_ACCOUNT_ID, "account-id");
+  assert.equal(env.CLOUDFLARE_WORKER_DEPLOY_TOKEN, undefined);
+  assert.throws(() => createWranglerPreviewEnv({
+    CLOUDFLARE_API_TOKEN: d1Token,
+    CLOUDFLARE_WORKER_DEPLOY_TOKEN: d1Token,
+  }), /must be separate/);
+  assert.throws(() => createWranglerPreviewEnv({
+    CLOUDFLARE_API_TOKEN: d1Token,
+  }), /Worker deploy token is required/);
 });

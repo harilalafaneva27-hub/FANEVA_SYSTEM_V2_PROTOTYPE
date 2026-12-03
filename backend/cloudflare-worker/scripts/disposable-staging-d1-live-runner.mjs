@@ -32,6 +32,20 @@ export function redactWranglerPreviewOutput(output, secrets = []) {
     .replace(/(api[_-]?token|access[_-]?token|secret|password|bootstrap[_-]?code)(\s*[:=]\s*)[^\s"',;]+/gi, "$1$2[REDACTED]")
     .slice(-12000);
 }
+export function createWranglerPreviewEnv(baseEnv) {
+  assert.ok(baseEnv && typeof baseEnv === "object", "Wrangler preview environment is missing");
+  const d1Token = baseEnv.CLOUDFLARE_API_TOKEN;
+  const workerToken = baseEnv.CLOUDFLARE_WORKER_DEPLOY_TOKEN;
+  assert.ok(typeof d1Token === "string" && d1Token.length > 0,
+    "D1 API token is required for the isolated disposable workflow");
+  assert.ok(typeof workerToken === "string" && workerToken.length > 0,
+    "Worker deploy token is required for the remote preview");
+  assert.notEqual(workerToken, d1Token,
+    "D1 and Worker credentials must be separate least-privilege tokens");
+  const { CLOUDFLARE_WORKER_DEPLOY_TOKEN: _workerToken, ...environment } = baseEnv;
+  return { ...environment, CLOUDFLARE_API_TOKEN: workerToken };
+}
+
 export function validateInputs(input) {
   return assertDisposableStagingTarget({
     environment: input.environment,
@@ -373,6 +387,8 @@ async function main() {
     confirmDatabaseId: requireEnv("INPUT_CONFIRM_DATABASE_ID"),
     allowLiveWrites: requireEnv("INPUT_ALLOW_LIVE_WRITES"),
   });
+  // Validate both least-privilege credentials before any D1 write.
+  createWranglerPreviewEnv(process.env);
   const accountId = requireEnv("CLOUDFLARE_ACCOUNT_ID");
   assert.match(accountId, /^[0-9a-f]{32}$/i, "Cloudflare account ID format is invalid");
   const identity = await verifyCloudflareIdentity(accountId, target);
@@ -547,7 +563,9 @@ async function main() {
       // Isolate Wrangler and its workerd descendants so timeout/error cleanup
       // can terminate the entire preview process tree on the Linux runner.
       detached: process.platform !== "win32",
-      env: { ...process.env, FANEVA_ENVIRONMENT: "staging" },
+      // Wrangler needs Workers Scripts Edit for the ephemeral remote preview.
+      // The D1 REST client and migration step continue using the D1-only token.
+      env: { ...createWranglerPreviewEnv(process.env), FANEVA_ENVIRONMENT: "staging" },
     });
     let previewLog = "";
     preview.stdout.on("data", chunk => { previewLog = (previewLog + chunk.toString()).slice(-12000); });
@@ -559,6 +577,7 @@ async function main() {
       // Redact protected values and common credential forms before emitting it.
       const safeLog = redactWranglerPreviewOutput(previewLog, [
         process.env.CLOUDFLARE_API_TOKEN,
+        process.env.CLOUDFLARE_WORKER_DEPLOY_TOKEN,
         process.env.CLOUDFLARE_ACCOUNT_ID,
       ]);
       console.error("DISPOSABLE_D1_WRANGLER_PREVIEW_DIAGNOSTIC=" + JSON.stringify({
