@@ -12,7 +12,9 @@ const valid = {
 };
 
 test("accepts only the exact approved disposable D1 identity", () => {
-  assert.deepEqual(validatePreviewOnlyInputs(valid), valid);
+  assert.deepEqual(validatePreviewOnlyInputs(valid), {
+    environment: "staging", databaseName: valid.databaseName, databaseId: valid.databaseId,
+  });
 });
 
 test("rejects main staging, other disposable databases, and mismatched confirmations", () => {
