@@ -367,7 +367,11 @@ export function makeTemporaryWranglerConfig(original, databaseName, databaseId, 
   const dbNamePattern = /^\s*database_name\s*=\s*"([^"]+)"\s*$/gm;
   const dbIdPattern = /^\s*database_id\s*=\s*"([^"]+)"\s*$/gm;
   const remoteSettingPattern = /^\s*remote\s*=\s*(?:true|false)\s*$/gm;
-  if (count(d1BlockPattern, original) !== 1 ||
+  const mainPattern = /^main\s*=\s*"[^"]+"\s*$/gm;
+  if (!["src/index.ts", "scripts/disposable-staging-roundtrip-preview-worker.ts"].includes(previewEntrypoint)) {
+    throw new Error("Unapproved Wrangler preview entrypoint");
+  }
+  if (count(mainPattern, original) !== 1 || count(d1BlockPattern, original) !== 1 ||
       count(bindingPattern, original) !== 1 ||
       count(namePattern, original) !== 1 ||
       count(dbNamePattern, original) !== 1 ||
@@ -394,10 +398,12 @@ export function makeTemporaryWranglerConfig(original, databaseName, databaseId, 
     .replace(dbNamePattern, `database_name = "${databaseName}"`)
     .replace(dbIdPattern, `database_id = "${databaseId}"`)
     .replace(bindingPattern, "$&\nremote = true");
+  const outputMain = rewritten.match(/^main\s*=\s*"[^"]+"\s*$/gm) ?? [];
   const outputWorkerNames = rewritten.match(/^name\s*=\s*"[^"]+"\s*$/gm) ?? [];
   const outputNames = rewritten.match(/^\s*database_name\s*=\s*"[^"]+"\s*$/gm) ?? [];
   const outputIds = rewritten.match(/^\s*database_id\s*=\s*"[^"]+"\s*$/gm) ?? [];
   if (count(remoteSettingPattern, rewritten) !== 1 || rewritten.includes(mainDatabaseId) || rewritten.includes(mainDatabaseName) ||
+      outputMain.length !== 1 || outputMain[0] !== `main = "${previewEntrypoint}"` ||
       outputMain.length !== 1 || outputMain[0] !== `main = "${previewEntrypoint}"` ||
       outputWorkerNames.length !== 1 || outputWorkerNames[0] !== `name = "${selectedPreviewName}"` ||
       outputNames.length !== 1 || !outputNames[0].includes(databaseName) ||
