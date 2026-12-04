@@ -96,11 +96,13 @@ async function main() {
     const config = makeTemporaryWranglerConfig(sourceConfig,
       target.databaseName, target.databaseId, runId);
     await writeFile(configPath, config, { mode: 0o600 });
+    const previewBaseEnv = { ...process.env, CLOUDFLARE_API_TOKEN: process.env.CLOUDFLARE_D1_READ_TOKEN };
+    delete previewBaseEnv.CLOUDFLARE_D1_READ_TOKEN;
     child = spawn("npx", ["--yes", "wrangler@4.168.0", "dev", "--ip", "127.0.0.1",
       "--port", String(PORT), "--config", configPath], {
       stdio: ["ignore", "pipe", "pipe"],
       detached: process.platform !== "win32",
-      env: { ...createWranglerLocalPreviewEnv({ ...process.env, CLOUDFLARE_API_TOKEN: process.env.CLOUDFLARE_D1_READ_TOKEN }), FANEVA_ENVIRONMENT: "staging" },
+      env: { ...createWranglerLocalPreviewEnv(previewBaseEnv), FANEVA_ENVIRONMENT: "staging" },
     });
     child.stdout.on("data", chunk => { output = (output + chunk.toString()).slice(-12000); });
     child.stderr.on("data", chunk => { output = (output + chunk.toString()).slice(-12000); });
