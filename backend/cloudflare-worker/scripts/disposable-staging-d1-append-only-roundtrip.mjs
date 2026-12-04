@@ -103,6 +103,15 @@ export function buildCustomerStoreAccountFixture(customerId, now, creditLimitMga
   };
 }
 
+export function buildExpiredBootstrapLockQuery(nowSeconds) {
+  assert.ok(Number.isSafeInteger(nowSeconds) && nowSeconds > 0,
+    "Expired bootstrap quarantine timestamp is invalid");
+  return Object.freeze({
+    sql: "UPDATE owner_bootstrap SET status='LOCKED' WHERE status='ISSUED' AND expires_at<=? AND expires_at=issued_at+1800 AND failed_attempts=0 AND max_attempts=5 AND consumed_at IS NULL AND consumed_by_principal_id IS NULL",
+    params: [nowSeconds],
+  });
+}
+
 export function shouldVerifyDisposableD1AfterFixture({ migrationsApplied, fixtureStarted }) {
   return migrationsApplied === true && fixtureStarted === true;
 }
@@ -595,6 +604,20 @@ async function main() {
       throw error;
     }
     console.log("DISPOSABLE_D1_REMOTE_PREVIEW_HEALTH=PASS");
+    // The selected disposable D1 may contain expired, unused ISSUED rows from failed
+    // attempts. Quarantine only those exact rows; never touch active, consumed,
+    // attempted, malformed, or otherwise historical bootstrap records.
+    const quarantineNow = Math.floor(Date.now() / 1000);
+    const quarantineQuery = buildExpiredBootstrapLockQuery(quarantineNow);
+    const quarantineResult = await d1Query(accountId, identity.databaseId,
+      quarantineQuery.sql, quarantineQuery.params);
+    const remainingExpiredIssued = await d1Query(accountId, identity.databaseId,
+      "SELECT COUNT(*) AS count FROM owner_bootstrap WHERE status='ISSUED' AND expires_at<=? AND expires_at=issued_at+1800 AND failed_attempts=0 AND max_attempts=5 AND consumed_at IS NULL AND consumed_by_principal_id IS NULL",
+      [quarantineNow]);
+    assert.equal(Number(remainingExpiredIssued.results?.[0]?.count ?? -1), 0,
+      "Expired unused ISSUED bootstrap rows remain after guarded quarantine");
+    console.log("DISPOSABLE_D1_EXPIRED_BOOTSTRAPS_QUARANTINED=" +
+      Number(quarantineResult.meta?.changes ?? 0));
     fixtureStarted = true;
     // Only begin fixture tracking after the preview is healthy and the INSERT succeeds.
     const insertedBootstrap = await d1Query(accountId, identity.databaseId,
