@@ -6,6 +6,9 @@ on:
       - ".github/workflows/disposable-d1-append-only-roundtrip.yml"
       - "backend/cloudflare-worker/scripts/disposable-staging-d1-append-only-roundtrip.mjs"
       - "backend/cloudflare-worker/scripts/disposable-staging-d1-append-only-roundtrip.test.mjs"
+      - "backend/cloudflare-worker/scripts/disposable-staging-roundtrip-preview-worker.ts"
+      - "backend/cloudflare-worker/src/audit.ts"
+      - "backend/cloudflare-worker/test/audit.test.ts"
       - "backend/cloudflare-worker/scripts/disposable-staging-roundtrip-harness.mjs"
       - "backend/cloudflare-worker/migrations/**"
   workflow_dispatch:
