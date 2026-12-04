@@ -200,7 +200,7 @@ async function main() {
     assert.equal(result.ok, true);
     assert.equal(result.targetDatabase, DB_NAME);
     assert.equal(result.principalDisabled, 1);
-    assert.equal(result.sessionsRevoked, 2);
+    assert.equal(result.sessionsRevoked, sessions.results.length);
     assert.equal(result.foreignKeyViolations, 0);
     console.log("ADMIN_QUARANTINE_ATOMIC_RESULT=PASS");
     console.log("ADMIN_QUARANTINE_SESSIONS_REVOKED=" + result.sessionsRevoked);
@@ -224,7 +224,7 @@ async function main() {
 
   const [afterPrincipal, afterSessions, afterEvents, afterHead, afterFk] = await Promise.all([
     query("SELECT role,status FROM auth_principals WHERE role='ADMIN' AND status='ACTIVE' ORDER BY role,status"),
-    query("SELECT COUNT(*) AS count FROM auth_sessions WHERE revoked_at IS NULL"),
+    query("SELECT COUNT(*) AS count FROM auth_sessions s JOIN auth_principals p ON p.principal_id=s.principal_id WHERE p.role='ADMIN' AND s.revoked_at IS NULL"),
     query("SELECT sequence,event_id,event_type,occurred_at,actor_principal_id,actor_device_id,target_device_id,request_id,outcome,metadata_json,previous_hash,event_hash FROM security_audit_events ORDER BY sequence"),
     query("SELECT last_event_hash,last_sequence FROM security_audit_head WHERE singleton_id=1"),
     query("PRAGMA foreign_key_check"),
