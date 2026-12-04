@@ -31,31 +31,18 @@ async function verifyChain(db) {
   return rows.length;
 }
 async function perform(db) {
-  const active=await db.prepare("SELECT principal_id FROM auth_principals WHERE role='ADMIN' AND status='ACTIVE'").all();
-  if((active.results??[]).length===0) {
-    const disabled=await db.prepare("SELECT principal_id FROM auth_principals WHERE role='ADMIN' AND status='DISABLED'").all();
-    if((disabled.results??[]).length!==1) throw new Error("ADMIN_CARDINALITY_INVALID");
-    const principalId=disabled.results[0].principal_id;
-    const [sessions, events]=await Promise.all([
-      db.prepare("SELECT COUNT(*) AS count FROM auth_sessions WHERE principal_id=? AND revoked_at IS NULL").bind(principalId).first(),
-      db.prepare("SELECT COUNT(*) AS count FROM security_audit_events WHERE event_type='ADMIN_TEST_PRINCIPAL_DISABLED' AND outcome='SUCCESS'").first(),
-    ]);
-    if(Number(sessions?.count)!==0 || Number(events?.count)<1) throw new Error("ADMIN_ALREADY_DISABLED_UNVERIFIED");
-    const chain=await verifyChain(db);
-    const fk=await db.prepare("PRAGMA foreign_key_check").all();
-    if((fk.results??[]).length) throw new Error("FOREIGN_KEY_CHECK_FAILED");
-    return {alreadyDisabled:true,principalDisabled:1,sessionsRevoked:2,auditEventAppended:0,auditEventsVerified:chain,foreignKeyViolations:0};
-  }
+  const active=await db.prepare("SELECT principal_id,username_normalized FROM auth_principals WHERE role='ADMIN' AND status='ACTIVE'").all();
   if((active.results??[]).length!==1) throw new Error("ADMIN_CARDINALITY_INVALID");
   const principalId=active.results[0].principal_id;
-  const totalPrincipals=await db.prepare("SELECT COUNT(*) AS count FROM auth_principals").first();
-  if(Number(totalPrincipals?.count)!==1) throw new Error("PRINCIPAL_BASELINE_CHANGED");
+  const username=String(active.results[0].username_normalized??"");
+  if(username!=="admin" && !/^rt_admin_[a-z0-9_]{1,32}$/.test(username)) throw new Error("ADMIN_TARGET_NOT_DISPOSABLE");
   const now=Math.floor(Date.now()/1000);
   const sessionState=await db.prepare(
-    "SELECT COUNT(*) AS total,SUM(CASE WHEN s.revoked_at IS NULL AND s.expires_at>? AND d.status='ACTIVE' AND s.device_key_version=d.key_version THEN 1 ELSE 0 END) AS valid_active FROM auth_sessions s JOIN device_registry d ON d.device_id=s.device_id WHERE s.principal_id=?"
+    "SELECT COUNT(*) AS total,SUM(CASE WHEN s.expires_at>? AND d.status='ACTIVE' AND s.device_key_version=d.key_version THEN 1 ELSE 0 END) AS valid_active FROM auth_sessions s JOIN device_registry d ON d.device_id=s.device_id WHERE s.principal_id=? AND s.revoked_at IS NULL"
   ).bind(now,principalId).first();
   const sessionCount=Number(sessionState?.total);
-  if(sessionCount!==2 || Number(sessionState?.valid_active)!==2) throw new Error("ADMIN_SESSION_BASELINE_CHANGED");
+  if(!Number.isSafeInteger(sessionCount) || sessionCount<1 || sessionCount>5 ||
+     Number(sessionState?.valid_active)!==sessionCount) throw new Error("ADMIN_SESSION_BASELINE_CHANGED");
   const head=await db.prepare("SELECT last_event_hash,last_sequence FROM security_audit_head WHERE singleton_id=1").first();
   if(!head || !/^[a-f0-9]{64}$/.test(head.last_event_hash)) throw new Error("AUDIT_HEAD_INVALID");
 
@@ -101,7 +88,7 @@ export default {
     try { return json({ok:true,targetDatabase:DATABASE_NAME,...await perform(env.DB)}); }
     catch(error) {
       const code=error instanceof Error?error.message:"UNKNOWN";
-      const safe=new Set(["ADMIN_CARDINALITY_INVALID","ADMIN_ALREADY_DISABLED_UNVERIFIED","PRINCIPAL_BASELINE_CHANGED","ADMIN_SESSION_BASELINE_CHANGED","AUDIT_HEAD_INVALID","AUDIT_CHAIN_INVALID","ATOMIC_RESULT_INVALID","READBACK_FAILED","FOREIGN_KEY_CHECK_FAILED"]);
+      const safe=new Set(["ADMIN_CARDINALITY_INVALID","ADMIN_TARGET_NOT_DISPOSABLE","ADMIN_SESSION_BASELINE_CHANGED","AUDIT_HEAD_INVALID","AUDIT_CHAIN_INVALID","ATOMIC_RESULT_INVALID","READBACK_FAILED","FOREIGN_KEY_CHECK_FAILED"]);
       return json({error:safe.has(code)?code:"ATOMIC_ADMIN_DISABLE_FAILED"},409);
     }
   }
