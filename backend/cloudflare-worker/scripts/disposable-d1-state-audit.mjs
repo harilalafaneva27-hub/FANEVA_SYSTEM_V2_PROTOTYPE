@@ -43,7 +43,7 @@ async function cfRequest(path, options = {}) {
     ...options,
     signal: AbortSignal.timeout(20_000),
     headers: {
-      authorization: `Bearer ${required("CLOUDFLARE_API_TOKEN")}`,
+      authorization: `Bearer ${required("CLOUDFLARE_D1_READ_TOKEN")}`,
       "content-type": "application/json",
       ...(options.headers ?? {}),
     },
@@ -64,6 +64,9 @@ async function selectD1(accountId, databaseId, sql) {
   });
   assert.ok(Array.isArray(result) && result.length === 1 && result[0].success === true,
     "D1 read query did not return one successful result");
+  const meta = result[0].meta ?? {};
+  assert.equal(Number(meta.rows_written ?? 0), 0, "SELECT query reported rows written");
+  assert.notEqual(meta.changed_db, true, "SELECT query reported database changes");
   return result[0].results ?? [];
 }
 
