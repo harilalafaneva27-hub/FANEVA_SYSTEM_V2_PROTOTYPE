@@ -30,7 +30,7 @@ test("rejects main staging, other disposable databases, and mismatched confirmat
 
 test("uses the existing Worker name covered by the per-Worker preview token", () => {
   const source = [
-    'name = "faneva-v2-staging-device-auth"',
+    'name = "faneva-v2-staging-api"',
     'main = "src/index.ts"',
     'compatibility_date = "2026-11-18"',
     "",
@@ -61,7 +61,7 @@ test("health-only runner contains no D1 query, migration, or fixture-write path"
   assert.match(source, /PREVIEW_ONLY_MIGRATIONS=NONE/);
   assert.match(source, /waitForHealth\(child\)/);
   assert.match(source, /PREVIEW_WORKER_NAME = "faneva-v2-staging-api"/);
-  assert.match(source, /target\\.databaseName, target\\.databaseId, runId, PREVIEW_WORKER_NAME/);
+  assert.ok(source.includes("target.databaseName, target.databaseId, runId, PREVIEW_WORKER_NAME"));
 });
 
 test("workflow exposes preview-health-only without live-write or admin-bootstrap approval", async () => {
