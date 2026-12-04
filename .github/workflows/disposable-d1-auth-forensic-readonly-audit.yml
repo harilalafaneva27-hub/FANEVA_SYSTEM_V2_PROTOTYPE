@@ -1,6 +1,11 @@
 name: FANEVA V2 Disposable D1 Auth Forensic Read-Only Audit
 
 on:
+  pull_request:
+    paths:
+      - ".github/workflows/disposable-d1-auth-forensic-readonly-audit.yml"
+      - "backend/cloudflare-worker/scripts/audit-disposable-46154399479-auth-forensics.mjs"
+      - "backend/cloudflare-worker/scripts/audit-disposable-46154399479-auth-forensics.test.mjs"
   workflow_dispatch:
     inputs:
       environment:
@@ -34,8 +39,33 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  validate:
+    name: Validate forensic audit script (no credentials)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: source/backend/cloudflare-worker
+    steps:
+      - name: Checkout source at selected workflow commit
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.sha }}
+          path: source
+          persist-credentials: false
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Run syntax and regression tests
+        run: |
+          set -euo pipefail
+          node --check scripts/audit-disposable-46154399479-auth-forensics.mjs
+          node --test scripts/audit-disposable-46154399479-auth-forensics.test.mjs
+
   audit:
-    if: inputs.environment == 'staging'
+    if: github.event_name == 'workflow_dispatch' && inputs.environment == 'staging'
+    needs: validate
     name: SELECT-only auth and device forensic audit
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -61,10 +91,6 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: 22
-      - name: Run forensic audit regression tests
-        run: |
-          set -euo pipefail
-          node --test scripts/audit-disposable-46154399479-auth-forensics.test.mjs
       - name: Verify protected credential and run SELECT-only forensic audit
         run: |
           set -euo pipefail
