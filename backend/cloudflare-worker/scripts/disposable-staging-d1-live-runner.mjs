@@ -14,6 +14,7 @@ import {
 const API = "https://api.cloudflare.com/client/v4";
 const WORKER_PORT = 8787;
 const WORKER_URL = `http://127.0.0.1:${WORKER_PORT}`;
+const PREVIEW_WORKER_NAME = "faneva-v2-staging-api";
 function sha256Hex(value) { return createHash("sha256").update(value).digest("hex"); }
 function requireEnv(name) {
   const value = process.env[name];
@@ -452,7 +453,7 @@ async function main() {
   try {
     const originalConfig = await readFile("wrangler.toml", "utf8");
     await writeFile(configPath, makeTemporaryWranglerConfig(
-      originalConfig, identity.databaseName, identity.databaseId, runId,
+      originalConfig, identity.databaseName, identity.databaseId, runId, PREVIEW_WORKER_NAME,
     ), { mode: 0o600 });
     const expectedMigrationNames = await readExpectedMigrationNames();
 
