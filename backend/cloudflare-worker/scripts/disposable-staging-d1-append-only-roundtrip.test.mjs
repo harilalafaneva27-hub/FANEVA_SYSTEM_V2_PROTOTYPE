@@ -22,10 +22,50 @@ test("append-only preflight accepts preserved rows and quarantined expired boots
   assert.equal(result.foreignKeyViolations, 0);
 });
 
-test("append-only preflight refuses any pre-existing ISSUED bootstrap", () => {
+test("append-only preflight accepts an expired unused ISSUED bootstrap without modifying it", () => {
   const value = structuredClone(base);
-  value.bootstrapRows[0].status = "ISSUED";
-  assert.throws(() => verifyAppendOnlyBaseline(value), /locked or consumed/);
+  value.bootstrapRows[0] = {
+    status: "ISSUED",
+    issued_at: -1800,
+    expires_at: 0,
+    failed_attempts: 0,
+    max_attempts: 5,
+    consumed_at: null,
+    consumed_by_principal_id: null,
+  };
+  const result = verifyAppendOnlyBaseline(value);
+  assert.equal(result.existingBootstrapRows, 2);
+});
+
+test("append-only preflight refuses an unexpired ISSUED bootstrap", () => {
+  const value = structuredClone(base);
+  value.bootstrapRows[0] = {
+    status: "ISSUED",
+    issued_at: 100,
+    expires_at: 1900,
+    failed_attempts: 0,
+    max_attempts: 5,
+    consumed_at: null,
+    consumed_by_principal_id: null,
+  };
+  assert.throws(() => verifyAppendOnlyBaseline(value), /not expired/);
+});
+
+test("append-only preflight refuses malformed or consumed ISSUED bootstrap rows", () => {
+  const value = structuredClone(base);
+  value.bootstrapRows[0] = {
+    status: "ISSUED",
+    issued_at: -1800,
+    expires_at: 1,
+    failed_attempts: 0,
+    max_attempts: 5,
+    consumed_at: null,
+    consumed_by_principal_id: null,
+  };
+  assert.throws(() => verifyAppendOnlyBaseline(value), /lifetime is invalid/);
+  value.bootstrapRows[0].expires_at = 0;
+  value.bootstrapRows[0].consumed_by_principal_id = "unexpected";
+  assert.throws(() => verifyAppendOnlyBaseline(value), /consuming principal/);
 });
 
 test("append-only preflight refuses unexpired historical bootstrap", () => {
