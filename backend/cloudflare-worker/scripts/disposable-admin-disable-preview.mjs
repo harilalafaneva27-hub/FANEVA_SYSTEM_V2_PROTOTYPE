@@ -54,13 +54,13 @@ export function injectQuarantineToken(config, token) {
   const environmentLine = 'FANEVA_ENVIRONMENT = "staging"';
   assert.equal(config.split(environmentLine).length - 1, 1,
     "Expected exactly one staging environment variable line");
-  assert.doesNotMatch(config, /^DISPOSABLE_ADMIN_DISABLE_TOKEN\\s*=/m,
+  assert.doesNotMatch(config, /^DISPOSABLE_ADMIN_DISABLE_TOKEN\s*=/m,
     "Quarantine token must not already exist in Wrangler vars");
   const injected = config.replace(environmentLine,
-    environmentLine + "\\nDISPOSABLE_ADMIN_DISABLE_TOKEN = \\"" + token + "\\"");
-  assert.ok(injected.includes(environmentLine + "\\nDISPOSABLE_ADMIN_DISABLE_TOKEN = \\"" + token + "\\""),
+    environmentLine + "\nDISPOSABLE_ADMIN_DISABLE_TOKEN = \"" + token + "\"");
+  assert.ok(injected.includes(environmentLine + "\nDISPOSABLE_ADMIN_DISABLE_TOKEN = \"" + token + "\""),
     "Quarantine token must be placed on its own TOML line");
-  assert.doesNotMatch(injected, /\\\\nDISPOSABLE_ADMIN_DISABLE_TOKEN/,
+  assert.doesNotMatch(injected, /\\nDISPOSABLE_ADMIN_DISABLE_TOKEN/,
     "Wrangler TOML must not contain a literal backslash-n sequence");
   return injected;
 }
