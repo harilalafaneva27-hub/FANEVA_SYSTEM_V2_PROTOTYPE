@@ -143,7 +143,7 @@ test("temporary Wrangler config pins the disposable DB and isolated preview entr
     "faneva-v2-staging-api",
     "scripts/disposable-staging-roundtrip-preview-worker.ts",
   );
-  assert.match(config, /^main = "scripts\\/disposable-staging-roundtrip-preview-worker\\.ts"$/m);
+  assert.match(config, /^main = "scripts\/disposable-staging-roundtrip-preview-worker\.ts"$/m);
   assert.match(config, /database_name = "faneva-v2-disposable-46154399479-1"/);
   assert.match(config, /database_id = "6ea4e62c-d611-4217-a198-bb88d276b1e9"/);
   assert.doesNotMatch(config, /faneva-v2-staging-db|db0a27e3-898c-4116-8730-7bd1da0a1a10/);
@@ -160,17 +160,17 @@ test("ADMIN quarantine exists only in the isolated preview wrapper and is append
   assert.match(wrapper, /faneva-v2-disposable-46154399479-1/);
   assert.match(wrapper, /6ea4e62c-d611-4217-a198-bb88d276b1e9/);
   assert.match(wrapper, /FANEVA_DISPOSABLE_ADMIN_QUARANTINE_TOKEN/);
-  assert.match(wrapper, /env\\.DB\\.batch\\(/);
+  assert.match(wrapper, /env\.DB\.batch\(/);
   assert.match(wrapper, /UPDATE auth_principals SET status='DISABLED'/);
   assert.match(wrapper, /UPDATE auth_sessions SET revoked_at=/);
   assert.match(wrapper, /ADMIN_TEST_PRINCIPAL_DISABLED/);
   assert.match(wrapper, /targetPrincipalHasNoActiveSessions: true/);
-  assert.doesNotMatch(wrapper, /DELETE\\s+FROM/i);
-  assert.doesNotMatch(wrapper, /d1\\s+migrations\\s+apply/i);
-  assert.doesNotMatch(wrapper, /DROP\\s+(TABLE|INDEX)/i);
+  assert.doesNotMatch(wrapper, /DELETE\s+FROM/i);
+  assert.doesNotMatch(wrapper, /d1\s+migrations\s+apply/i);
+  assert.doesNotMatch(wrapper, /DROP\s+(TABLE|INDEX)/i);
   const runner = await readFile(new URL("./disposable-staging-d1-append-only-roundtrip.mjs", import.meta.url), "utf8");
-  assert.match(runner, /__internal\\/disposable\\/admin-quarantine/);
+  assert.match(runner, /__internal\/disposable\/admin-quarantine/);
   assert.match(runner, /FANEVA_DISPOSABLE_ADMIN_QUARANTINE_TOKEN/);
-  assert.doesNotMatch(runner, /UPDATE\\s+auth_principals/i);
-  assert.doesNotMatch(runner, /UPDATE\\s+auth_sessions/i);
+  assert.doesNotMatch(runner, /UPDATE\s+auth_principals/i);
+  assert.doesNotMatch(runner, /UPDATE\s+auth_sessions/i);
 });
