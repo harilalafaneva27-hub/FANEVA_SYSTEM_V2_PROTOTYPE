@@ -33,9 +33,9 @@ test("forensic audit reports only sanitized auth, device, session and grant stat
 
 test("forensic audit columns are present in the checked-in D1 migrations", async () => {
   const migrationPaths = [
-    "../../migrations/0001_device_registry.sql",
-    "../../migrations/0002_owner_bootstrap_sessions.sql",
-    "../../migrations/0004_auth_credential_hardening.sql",
+    "../migrations/0001_device_registry.sql",
+    "../migrations/0002_owner_bootstrap_sessions.sql",
+    "../migrations/0004_auth_credential_hardening.sql",
   ];
   const migrations = (await Promise.all(migrationPaths.map(path =>
     readFile(new URL(path, import.meta.url), "utf8")
