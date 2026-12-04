@@ -53,7 +53,7 @@ export function createWranglerLocalPreviewEnv(baseEnv) {
 }
 
 export function validateInputs(input) {
-  return assertDisposableStagingTarget({
+  const target = assertDisposableStagingTarget({
     environment: input.environment,
     databaseName: input.databaseName,
     databaseId: input.databaseId,
@@ -61,6 +61,11 @@ export function validateInputs(input) {
     confirmDatabaseId: input.confirmDatabaseId,
     allowLiveWrites: input.allowLiveWrites,
   });
+  assert.equal(target.databaseName, "faneva-v2-disposable-46154399479-1",
+    "Append-only roundtrip is pinned to the one approved disposable D1 name");
+  assert.equal(target.databaseId, "6ea4e62c-d611-4217-a198-bb88d276b1e9",
+    "Append-only roundtrip is pinned to the one approved disposable D1 UUID");
+  return target;
 }
 
 // Cleanup is allowed only after empty-target preflight and fixture setup.
