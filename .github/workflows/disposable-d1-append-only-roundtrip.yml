@@ -1,0 +1,120 @@
+name: FANEVA V2 Disposable D1 Append-Only Authenticated Roundtrip
+
+on:
+  pull_request:
+    paths:
+      - ".github/workflows/disposable-d1-append-only-roundtrip.yml"
+      - "backend/cloudflare-worker/scripts/disposable-staging-d1-append-only-roundtrip.mjs"
+      - "backend/cloudflare-worker/scripts/disposable-staging-d1-append-only-roundtrip.test.mjs"
+      - "backend/cloudflare-worker/scripts/disposable-staging-roundtrip-harness.mjs"
+      - "backend/cloudflare-worker/migrations/**"
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: "Must remain STAGING"
+        required: true
+        type: choice
+        options: ["staging"]
+      database_name:
+        description: "Exact approved disposable D1 name"
+        required: true
+        type: string
+      database_id:
+        description: "Exact approved disposable D1 UUID"
+        required: true
+        type: string
+      confirm_database_name:
+        description: "Re-enter exact approved D1 name"
+        required: true
+        type: string
+      confirm_database_id:
+        description: "Re-enter exact approved D1 UUID"
+        required: true
+        type: string
+      allow_live_writes:
+        description: "Explicitly authorize append-only fixture writes to the approved disposable D1"
+        required: true
+        type: choice
+        default: "NO"
+        options: ["NO", "YES"]
+      allow_disposable_admin_bootstrap:
+        description: "Separately authorize a temporary ADMIN bootstrap in the approved disposable D1"
+        required: true
+        type: choice
+        default: "NO"
+        options: ["NO", "YES"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: faneva-v2-disposable-d1-append-only-roundtrip
+  cancel-in-progress: false
+
+jobs:
+  validate:
+    name: Validate append-only runner and safety tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: backend/cloudflare-worker
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Syntax check
+        run: node --check scripts/disposable-staging-d1-append-only-roundtrip.mjs
+      - name: Append-only safety regression tests
+        run: node --test scripts/disposable-staging-d1-append-only-roundtrip.test.mjs
+
+  authenticated-roundtrip:
+    if: github.event_name == 'workflow_dispatch' && inputs.environment == 'staging' && inputs.allow_live_writes == 'YES' && inputs.allow_disposable_admin_bootstrap == 'YES' && github.ref_name == 'feature/product-edit-delete'
+    needs: validate
+    name: Verify isolated disposable D1 end-to-end (append-only)
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    environment: faneva-v2-staging
+    defaults:
+      run:
+        working-directory: source/backend/cloudflare-worker
+    env:
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      CLOUDFLARE_REMOTE_PREVIEW_TOKEN: ${{ secrets.CLOUDFLARE_REMOTE_PREVIEW_TOKEN }}
+      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+      INPUT_ENVIRONMENT: ${{ inputs.environment }}
+      INPUT_DATABASE_NAME: ${{ inputs.database_name }}
+      INPUT_DATABASE_ID: ${{ inputs.database_id }}
+      INPUT_CONFIRM_DATABASE_NAME: ${{ inputs.confirm_database_name }}
+      INPUT_CONFIRM_DATABASE_ID: ${{ inputs.confirm_database_id }}
+      INPUT_ALLOW_LIVE_WRITES: ${{ inputs.allow_live_writes }}
+    steps:
+      - name: Checkout exact approved branch commit
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.sha }}
+          path: source
+          persist-credentials: false
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Verify exact branch, target, and protected credentials
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_REF_NAME" == "feature/product-edit-delete" ]]
+          test "$(git -C "$GITHUB_WORKSPACE/source" rev-parse HEAD)" = "${{ github.sha }}"
+          test -s wrangler.toml
+          test -s src/index.ts
+          test -n "$CLOUDFLARE_API_TOKEN"
+          test -n "$CLOUDFLARE_REMOTE_PREVIEW_TOKEN"
+          test -n "$CLOUDFLARE_ACCOUNT_ID"
+          echo "Pinned append-only runner and protected credentials verified; secrets are not displayed."
+      - name: Run append-only authenticated business and sync roundtrip
+        run: node scripts/disposable-staging-d1-append-only-roundtrip.mjs
