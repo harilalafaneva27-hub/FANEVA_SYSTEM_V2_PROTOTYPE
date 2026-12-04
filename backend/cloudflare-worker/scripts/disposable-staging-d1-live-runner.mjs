@@ -65,6 +65,18 @@ export function validateInputs(input) {
 }
 
 // Cleanup is allowed only after empty-target preflight and fixture setup.
+export function buildCustomerStoreAccountFixture(customerId, now, creditLimitMga = 10000) {
+  assert.match(customerId, /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i,
+    "Customer store-account fixture requires a UUID customer ID");
+  assert.ok(Number.isSafeInteger(now) && now > 0, "Customer store-account fixture timestamp is invalid");
+  assert.ok(Number.isSafeInteger(creditLimitMga) && creditLimitMga >= 0,
+    "Customer store-account credit limit must be a non-negative MGA integer");
+  return {
+    sql: "INSERT INTO business_customer_store_accounts(customer_id,store_id,credit_limit_mga,status,version,created_at,updated_at) VALUES(?,'A1',?,'ACTIVE',1,?,?)",
+    params: [customerId, creditLimitMga, now, now],
+  };
+}
+
 export function shouldVerifyDisposableD1AfterFixture({ migrationsApplied, fixtureStarted }) {
   return migrationsApplied === true && fixtureStarted === true;
 }
@@ -720,6 +732,8 @@ async function main() {
     await d1Query(accountId, identity.databaseId,
       "INSERT INTO business_customers(customer_id,display_name,phone,address,credit_limit_mga,version,created_at,updated_at) VALUES(?,?, '', '', 10000,1,?,?)",
       [manifest.customerId, "Disposable roundtrip customer", now, now]);
+    const customerStoreAccount = buildCustomerStoreAccountFixture(manifest.customerId, now);
+    await d1Query(accountId, identity.databaseId, customerStoreAccount.sql, customerStoreAccount.params);
     await d1Query(accountId, identity.databaseId,
       "INSERT INTO business_stock(store_id,product_id,quantity,version,updated_at) VALUES('A1',?,20,1,?),('A2',?,5,1,?)",
       [manifest.productId, now, manifest.productId, now]);
@@ -734,8 +748,16 @@ async function main() {
     };
     const push = async mutation => workerCall("POST", "/v1/sync/push",
       JSON.stringify({ protocolVersion: 1, mutations: [mutation] }), deviceId, privateKey, nextNonce(), accessToken);
-    const saleResult = checkResult(await push(saleMutation), 200, "SALE push");
-    assert.equal(saleResult.results?.[0]?.status, "APPLIED", "SALE was not applied");
+    const saleResponse = await push(saleMutation);
+    const saleResult = checkResult(saleResponse, 200, "SALE push");
+    const saleOutcome = saleResult.results?.[0] ?? null;
+    console.log("DISPOSABLE_D1_SALE_RESPONSE=" + JSON.stringify({
+      httpStatus: saleResponse.status,
+      status: typeof saleOutcome?.status === "string" ? saleOutcome.status : "UNKNOWN",
+      errorCode: typeof saleOutcome?.error === "string" && /^[A-Z0-9_]+$/.test(saleOutcome.error)
+        ? saleOutcome.error : "NONE",
+    }));
+    assert.equal(saleOutcome?.status, "APPLIED", "SALE was not applied");
     const saleReplay = checkResult(await push(saleMutation), 200, "SALE idempotency replay");
     assert.equal(saleReplay.results?.[0]?.status, "APPLIED");
     assert.equal(saleReplay.results?.[0]?.replayed, true, "SALE replay did not return the stored response");
