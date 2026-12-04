@@ -60,7 +60,7 @@ async function main() {
   const principals = await query(
     "SELECT role,status,failed_login_attempts,locked_until FROM auth_principals ORDER BY role,status");
   const sessions = await query(
-    "SELECT p.role,p.status AS principal_status,s.expires_at,s.revoked_at,s.last_seen_at,d.status AS device_status,d.key_version FROM auth_sessions s JOIN auth_principals p ON p.principal_id=s.principal_id JOIN device_registry d ON d.device_id=s.device_id ORDER BY s.created_at");
+    "SELECT p.role,p.status AS principal_status,s.expires_at,s.revoked_at,s.last_seen_at,s.device_key_version AS session_key_version,d.status AS device_status,d.key_version AS current_device_key_version FROM auth_sessions s JOIN auth_principals p ON p.principal_id=s.principal_id JOIN device_registry d ON d.device_id=s.device_id ORDER BY s.created_at");
   const devices = await query(
     "SELECT status,key_algorithm,key_version,enrolled_at,revoked_at FROM device_registry ORDER BY status,key_version");
   const grants = await query(
@@ -81,11 +81,14 @@ async function main() {
       row.revoked_at === null &&
       Number(row.expires_at) > now &&
       row.principal_status === "ACTIVE" &&
-      row.device_status === "ACTIVE").length,
+      row.device_status === "ACTIVE" &&
+      Number(row.session_key_version) === Number(row.current_device_key_version)).length,
     revoked: sessions.filter(row => row.revoked_at !== null).length,
     expired: sessions.filter(row => Number(row.expires_at) <= now).length,
     attachedToInactivePrincipal: sessions.filter(row => row.principal_status !== "ACTIVE").length,
     attachedToInactiveDevice: sessions.filter(row => row.device_status !== "ACTIVE").length,
+    deviceKeyVersionMismatch: sessions.filter(row =>
+      Number(row.session_key_version) !== Number(row.current_device_key_version)).length,
     roles: [...new Set(sessions.map(row => row.role))].sort(),
   };
   const deviceSummary = devices.map(row => ({
