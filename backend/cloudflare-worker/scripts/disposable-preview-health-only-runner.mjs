@@ -30,7 +30,7 @@ async function verifyReadOnlyIdentity(accountId, target) {
   assert.equal(accountId, ACCOUNT_ID, "Cloudflare account is not the approved V2 account");
   const response = await fetch(`${API}/accounts/${accountId}/d1/database/${target.databaseId}`, {
     method: "GET",
-    headers: { authorization: `Bearer ${process.env.CLOUDFLARE_API_TOKEN}` },
+    headers: { authorization: `Bearer ${process.env.CLOUDFLARE_D1_READ_TOKEN}` },
   });
   const payload = await response.json().catch(() => ({}));
   assert.equal(response.ok && payload.success === true, true,
@@ -79,7 +79,7 @@ async function main() {
     confirmDatabaseName: process.env.INPUT_CONFIRM_DATABASE_NAME,
     confirmDatabaseId: process.env.INPUT_CONFIRM_DATABASE_ID,
   });
-  assert.ok(process.env.CLOUDFLARE_API_TOKEN, "D1 read-only identity token is missing");
+  assert.ok(process.env.CLOUDFLARE_D1_READ_TOKEN, "D1 read-only identity token is missing");
   assert.ok(process.env.CLOUDFLARE_REMOTE_PREVIEW_TOKEN, "Worker-scoped remote preview token is missing");
   const accountId = process.env.CLOUDFLARE_ACCOUNT_ID;
   assert.equal(accountId, ACCOUNT_ID, "Cloudflare account ID mismatch");
@@ -100,7 +100,7 @@ async function main() {
       "--port", String(PORT), "--config", configPath], {
       stdio: ["ignore", "pipe", "pipe"],
       detached: process.platform !== "win32",
-      env: { ...createWranglerLocalPreviewEnv(process.env), FANEVA_ENVIRONMENT: "staging" },
+      env: { ...createWranglerLocalPreviewEnv({ ...process.env, CLOUDFLARE_API_TOKEN: process.env.CLOUDFLARE_D1_READ_TOKEN }), FANEVA_ENVIRONMENT: "staging" },
     });
     child.stdout.on("data", chunk => { output = (output + chunk.toString()).slice(-12000); });
     child.stderr.on("data", chunk => { output = (output + chunk.toString()).slice(-12000); });
