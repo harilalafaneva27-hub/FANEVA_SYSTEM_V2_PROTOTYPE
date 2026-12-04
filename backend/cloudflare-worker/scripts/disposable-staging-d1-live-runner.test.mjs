@@ -169,7 +169,7 @@ test("pins authenticated roundtrip preview to the existing Worker-scoped resourc
     'database_id = "REPLACE_WITH_VERIFIED_STAGING_DATABASE_ID"',
     'migrations_dir = "migrations"',
     "",
-  ].join("\\n");
+  ].join("\n");
   const output = makeTemporaryWranglerConfig(
     source, valid.databaseName, valid.databaseId,
     "12345678-1234-4234-8234-123456789abc", "faneva-v2-staging-api",
@@ -183,6 +183,11 @@ test("pins authenticated roundtrip preview to the existing Worker-scoped resourc
     source, valid.databaseName, valid.databaseId,
     "12345678-1234-4234-8234-123456789abc", "faneva-v2-unapproved-worker",
   ), /Worker-scoped preview must target the existing approved staging Worker/);
+});
+
+test("passes the pinned existing Worker name into authenticated preview config", async () => {
+  const source = await readFile(new URL("./disposable-staging-d1-live-runner.mjs", import.meta.url), "utf8");
+  assert.match(source, /identity\.databaseId,\s*runId,\s*PREVIEW_WORKER_NAME/);
 });
 
 test("refuses unexpected Wrangler D1 binding layouts", () => {
