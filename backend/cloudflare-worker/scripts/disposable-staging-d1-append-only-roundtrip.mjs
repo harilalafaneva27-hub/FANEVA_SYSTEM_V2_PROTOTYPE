@@ -32,6 +32,28 @@ export function redactWranglerPreviewOutput(output, secrets = []) {
     .replace(/(api[_-]?token|access[_-]?token|secret|password|bootstrap[_-]?code)(\s*[:=]\s*)[^\s"',;]+/gi, "$1$2[REDACTED]")
     .slice(-12000);
 }
+export function classifyWranglerPreviewFailure(output, secrets = []) {
+  const safe = redactWranglerPreviewOutput(output, secrets);
+  const lower = safe.toLowerCase();
+  const failureClass =
+    /no such column/.test(lower) ? "SQLITE_NO_SUCH_COLUMN" :
+    /no such table/.test(lower) ? "SQLITE_NO_SUCH_TABLE" :
+    /unique constraint|constraint failed/.test(lower) ? "SQLITE_CONSTRAINT" :
+    /foreign key constraint/.test(lower) ? "SQLITE_FOREIGN_KEY" :
+    /syntax error/.test(lower) ? "SQLITE_SYNTAX" :
+    /too many sql variables/.test(lower) ? "SQLITE_BIND_PARAMETER_LIMIT" :
+    /database is locked|busy/.test(lower) ? "SQLITE_BUSY" :
+    /crypto|subtlecrypto|pbkdf2/.test(lower) ? "CRYPTO_RUNTIME_ERROR" :
+    /d1_error|sqliteerror/.test(lower) ? "D1_RUNTIME_ERROR" :
+    /exception|uncaught|typeerror|referenceerror/.test(lower) ? "WORKER_RUNTIME_EXCEPTION" :
+    "NO_WORKER_EXCEPTION_CAPTURED";
+  const match = safe.match(/(?:D1_ERROR|SqliteError|TypeError|ReferenceError|Error):/i);
+  return Object.freeze({
+    failureClass,
+    exceptionType: match ? match[0].replace(/:$/, "").toUpperCase() : "NOT_CAPTURED",
+  });
+}
+
 export function createWranglerLocalPreviewEnv(baseEnv) {
   assert.ok(baseEnv && typeof baseEnv === "object", "Wrangler local preview environment is missing");
   const d1Token = baseEnv.CLOUDFLARE_API_TOKEN;
@@ -462,6 +484,7 @@ async function main() {
   };
   let testFailure = null;
   let cleanupFailure = null;
+  let previewLog = "";
 
   try {
     const originalConfig = await readFile("wrangler.toml", "utf8");
@@ -541,7 +564,6 @@ async function main() {
       // No temporary Worker is created or deployed, so Workers Scripts permissions are unnecessary.
       env: { ...createWranglerLocalPreviewEnv(process.env), FANEVA_ENVIRONMENT: "staging" },
     });
-    let previewLog = "";
     preview.stdout.on("data", chunk => { previewLog = (previewLog + chunk.toString()).slice(-12000); });
     preview.stderr.on("data", chunk => { previewLog = (previewLog + chunk.toString()).slice(-12000); });
     try {
@@ -620,6 +642,16 @@ async function main() {
           "SELECT COUNT(*) AS count FROM security_audit_events WHERE event_type='OWNER_BOOTSTRAP_COMPLETED' AND actor_device_id=?",
           [deviceId]),
       ]);
+      console.error("DISPOSABLE_D1_BOOTSTRAP_RUNTIME_DIAGNOSTIC=" + JSON.stringify(
+        classifyWranglerPreviewFailure(previewLog, [
+          process.env.CLOUDFLARE_API_TOKEN,
+          process.env.CLOUDFLARE_REMOTE_PREVIEW_TOKEN,
+          process.env.CLOUDFLARE_WORKER_DEPLOY_TOKEN,
+          process.env.CLOUDFLARE_ACCOUNT_ID,
+          bootstrapCode,
+          password,
+        ]),
+      ));
       console.error("DISPOSABLE_D1_BOOTSTRAP_SAFE_DIAGNOSTIC=" + JSON.stringify({
         httpStatus: bootstrap.status,
         errorCode: typeof bootstrap.payload?.error === "string" ? bootstrap.payload.error : "UNKNOWN",
