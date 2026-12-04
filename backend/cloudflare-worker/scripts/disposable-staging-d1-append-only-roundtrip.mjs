@@ -351,7 +351,7 @@ async function waitForWorker(child) {
   throw new Error("Wrangler local preview health check timed out");
 }
 
-export function makeTemporaryWranglerConfig(original, databaseName, databaseId, runId, previewWorkerName = null) {
+export function makeTemporaryWranglerConfig(original, databaseName, databaseId, runId, previewWorkerName = null, previewEntrypoint = "src/index.ts") {
   const mainDatabaseName = "faneva-v2-staging-db";
   const mainDatabaseId = "db0a27e3-898c-4116-8730-7bd1da0a1a10";
   const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
@@ -367,7 +367,11 @@ export function makeTemporaryWranglerConfig(original, databaseName, databaseId, 
   const dbNamePattern = /^\s*database_name\s*=\s*"([^"]+)"\s*$/gm;
   const dbIdPattern = /^\s*database_id\s*=\s*"([^"]+)"\s*$/gm;
   const remoteSettingPattern = /^\s*remote\s*=\s*(?:true|false)\s*$/gm;
-  if (count(d1BlockPattern, original) !== 1 ||
+  const mainPattern = /^main\s*=\s*"[^"]+"\s*$/gm;
+  if (!["src/index.ts", "scripts/disposable-staging-roundtrip-preview-worker.ts"].includes(previewEntrypoint)) {
+    throw new Error("Unapproved Wrangler preview entrypoint");
+  }
+  if (count(mainPattern, original) !== 1 || count(d1BlockPattern, original) !== 1 ||
       count(bindingPattern, original) !== 1 ||
       count(namePattern, original) !== 1 ||
       count(dbNamePattern, original) !== 1 ||
@@ -389,14 +393,17 @@ export function makeTemporaryWranglerConfig(original, databaseName, databaseId, 
   }
   const selectedPreviewName = previewWorkerName ?? generatedPreviewName;
   const rewritten = original
+    .replace(mainPattern, `main = "${previewEntrypoint}"`)
     .replace(namePattern, `name = "${selectedPreviewName}"`)
     .replace(dbNamePattern, `database_name = "${databaseName}"`)
     .replace(dbIdPattern, `database_id = "${databaseId}"`)
     .replace(bindingPattern, "$&\nremote = true");
+  const outputMain = rewritten.match(/^main\s*=\s*"[^"]+"\s*$/gm) ?? [];
   const outputWorkerNames = rewritten.match(/^name\s*=\s*"[^"]+"\s*$/gm) ?? [];
   const outputNames = rewritten.match(/^\s*database_name\s*=\s*"[^"]+"\s*$/gm) ?? [];
   const outputIds = rewritten.match(/^\s*database_id\s*=\s*"[^"]+"\s*$/gm) ?? [];
   if (count(remoteSettingPattern, rewritten) !== 1 || rewritten.includes(mainDatabaseId) || rewritten.includes(mainDatabaseName) ||
+      outputMain.length !== 1 || outputMain[0] !== `main = "${previewEntrypoint}"` ||
       outputWorkerNames.length !== 1 || outputWorkerNames[0] !== `name = "${selectedPreviewName}"` ||
       outputNames.length !== 1 || !outputNames[0].includes(databaseName) ||
       outputIds.length !== 1 || !outputIds[0].includes(databaseId)) {
@@ -473,6 +480,7 @@ async function main() {
   console.log("DISPOSABLE_D1_ACCOUNT_AND_DATABASE_IDENTITY=PASS");
 
   const runId = crypto.randomUUID();
+  const quarantineToken = randomBytes(32).toString("base64url");
   const { publicKey, privateKey } = generateKeyPairSync("ec", { namedCurve: "prime256v1" });
   const spki = publicKey.export({ format: "der", type: "spki" });
   const deviceId = `dev_${sha256Hex(spki)}`;
@@ -508,6 +516,7 @@ async function main() {
     const originalConfig = await readFile("wrangler.toml", "utf8");
     await writeFile(configPath, makeTemporaryWranglerConfig(
       originalConfig, identity.databaseName, identity.databaseId, runId, PREVIEW_WORKER_NAME,
+      "scripts/disposable-staging-roundtrip-preview-worker.ts",
     ), { mode: 0o600 });
     const expectedMigrationNames = await readExpectedMigrationNames();
 
@@ -580,7 +589,11 @@ async function main() {
       detached: process.platform !== "win32",
       // Worker code runs locally; only the explicitly pinned disposable D1 binding is remote.
       // No temporary Worker is created or deployed, so Workers Scripts permissions are unnecessary.
-      env: { ...createWranglerLocalPreviewEnv(process.env), FANEVA_ENVIRONMENT: "staging" },
+      env: {
+        ...createWranglerLocalPreviewEnv(process.env),
+        FANEVA_ENVIRONMENT: "staging",
+        FANEVA_DISPOSABLE_ADMIN_QUARANTINE_TOKEN: quarantineToken,
+      },
     });
     preview.stdout.on("data", chunk => { previewLog = (previewLog + chunk.toString()).slice(-12000); });
     preview.stderr.on("data", chunk => { previewLog = (previewLog + chunk.toString()).slice(-12000); });
@@ -594,6 +607,7 @@ async function main() {
         process.env.CLOUDFLARE_REMOTE_PREVIEW_TOKEN,
         process.env.CLOUDFLARE_WORKER_DEPLOY_TOKEN,
         process.env.CLOUDFLARE_ACCOUNT_ID,
+        quarantineToken,
       ]);
       console.error("DISPOSABLE_D1_WRANGLER_PREVIEW_DIAGNOSTIC=" + JSON.stringify({
         failure: error instanceof Error ? error.message : "unknown preview failure",
@@ -621,6 +635,38 @@ async function main() {
       "Expired unused ISSUED bootstrap rows remain after guarded quarantine");
     console.log("DISPOSABLE_D1_EXPIRED_BOOTSTRAPS_QUARANTINED=" +
       Number(quarantineResult.meta?.changes ?? 0));
+
+    // Disable only the one existing ACTIVE ADMIN test principal. The isolated
+    // preview entrypoint delegates normal API routes to src/index.ts and adds
+    // this temporary local-only operation; src/index.ts is not modified.
+    const activeAdmins = await d1Query(accountId, identity.databaseId,
+      "SELECT principal_id FROM auth_principals WHERE role='ADMIN' AND status='ACTIVE'");
+    assert.equal(activeAdmins.results?.length, 1,
+      "Expected exactly one ACTIVE ADMIN before disposable ADMIN quarantine");
+    const adminQuarantineResponse = await fetch(WORKER_URL + "/__internal/disposable/admin-quarantine", {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        authorization: `Bearer ${quarantineToken}`,
+      },
+      body: JSON.stringify({
+        databaseName: identity.databaseName,
+        databaseId: identity.databaseId,
+        principalId: activeAdmins.results[0].principal_id,
+      }),
+    });
+    const adminQuarantine = await adminQuarantineResponse.json().catch(() => ({}));
+    assert.equal(adminQuarantineResponse.status, 200,
+      "Guarded disposable ADMIN quarantine failed: " + JSON.stringify(adminQuarantine));
+    assert.equal(adminQuarantine.result, "SUCCESS");
+    assert.equal(adminQuarantine.principalStatus, "DISABLED");
+    assert.equal(adminQuarantine.auditEventPersisted, true);
+    assert.ok(Number.isSafeInteger(adminQuarantine.sessionsRevoked) &&
+      adminQuarantine.sessionsRevoked >= 0, "ADMIN session revocation count is invalid");
+    console.log("DISPOSABLE_D1_EXISTING_ADMIN_QUARANTINED=PASS");
+    console.log("DISPOSABLE_D1_EXISTING_ADMIN_SESSIONS_REVOKED=" + adminQuarantine.sessionsRevoked);
+    console.log("DISPOSABLE_D1_ADMIN_QUARANTINE_AUDIT_EVENT=PASS");
+
     // Continue with a fresh one-time bootstrap fixture.
     const insertedBootstrap = await d1Query(accountId, identity.databaseId,
       "INSERT INTO owner_bootstrap (bootstrap_id,code_sha256_hex,status,issued_at,expires_at,failed_attempts,max_attempts) VALUES (?,?, 'ISSUED', ?, ?, 0, 5)",

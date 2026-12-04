@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { securityAuditEventHashForTest } from "../src/audit";
+import { prepareSecurityAuditEvent, securityAuditEventHashForTest } from "../src/audit";
 
 const base = {
   eventId: "evt_0123456789abcdef",
@@ -31,5 +31,56 @@ describe("security audit canonical hashing", () => {
     const hash = await securityAuditEventHashForTest({ ...base, metadata: { reason: "owner approval" } });
     expect(hash).not.toContain("password");
     expect(hash).not.toContain("token");
+  });
+});
+
+describe("security audit principal guards", () => {
+  it("guards ADMIN disable events on the disabled principal and complete session revocation", async () => {
+    const statements: Array<{ sql: string; values: unknown[] }> = [];
+    const DB = {
+      prepare(sql: string) {
+        return {
+          first: async () => ({ last_event_hash: "0".repeat(64), last_sequence: 0 }),
+          bind(...values: unknown[]) {
+            statements.push({ sql, values });
+            return { sql, values };
+          },
+        };
+      },
+    } as unknown as D1Database;
+
+    await prepareSecurityAuditEvent({ DB }, {
+      eventId: "evt_0123456789abcdef0123456789abcdef",
+      eventType: "ADMIN_TEST_PRINCIPAL_DISABLED",
+      occurredAt: 100,
+      outcome: "SUCCESS",
+      metadata: { targetPrincipalId: "usr_0123456789abcdef0123456789abcdef" },
+    }, {
+      targetPrincipalId: "usr_0123456789abcdef0123456789abcdef",
+      targetPrincipalStatus: "DISABLED",
+      targetPrincipalHasNoActiveSessions: true,
+    });
+
+    expect(statements).toHaveLength(1);
+    expect(statements[0].sql).toContain("role='ADMIN' AND status=?");
+    expect(statements[0].sql).toContain("NOT EXISTS (SELECT 1 FROM auth_sessions");
+    expect(statements[0].sql).toContain("revoked_at IS NULL");
+    expect(statements[0].values).toContain("usr_0123456789abcdef0123456789abcdef");
+    expect(statements[0].values).toContain("DISABLED");
+  });
+
+  it("rejects principal-state guards without an explicit principal ID", async () => {
+    const DB = {
+      prepare() {
+        return { first: async () => ({ last_event_hash: "0".repeat(64), last_sequence: 0 }) };
+      },
+    } as unknown as D1Database;
+
+    await expect(prepareSecurityAuditEvent({ DB }, {
+      eventId: "evt_0123456789abcdef0123456789abcdef",
+      eventType: "ADMIN_TEST_PRINCIPAL_DISABLED",
+      occurredAt: 100,
+      outcome: "SUCCESS",
+    }, { targetPrincipalStatus: "DISABLED" })).rejects.toThrow("AUDIT_TARGET_PRINCIPAL_REQUIRED");
   });
 });

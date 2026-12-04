@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
-import { verifyAppendOnlyBaseline, buildExpiredBootstrapLockQuery } from "./disposable-staging-d1-append-only-roundtrip.mjs";
+import { verifyAppendOnlyBaseline, buildExpiredBootstrapLockQuery, makeTemporaryWranglerConfig } from "./disposable-staging-d1-append-only-roundtrip.mjs";
 
 const nowSeconds = 200;
 const base = {
@@ -131,4 +131,46 @@ test("preview failure classifier does not guess when no runtime exception was ca
     failureClass: "NO_WORKER_EXCEPTION_CAPTURED",
     exceptionType: "NOT_CAPTURED",
   });
+});
+
+test("temporary Wrangler config pins the disposable DB and isolated preview entrypoint", async () => {
+  const original = await readFile(new URL("../wrangler.toml", import.meta.url), "utf8");
+  const config = makeTemporaryWranglerConfig(
+    original,
+    "faneva-v2-disposable-46154399479-1",
+    "6ea4e62c-d611-4217-a198-bb88d276b1e9",
+    "12345678-1234-4123-8123-123456789abc",
+    "faneva-v2-staging-api",
+    "scripts/disposable-staging-roundtrip-preview-worker.ts",
+  );
+  assert.match(config, /^main = "scripts\/disposable-staging-roundtrip-preview-worker\.ts"$/m);
+  assert.match(config, /database_name = "faneva-v2-disposable-46154399479-1"/);
+  assert.match(config, /database_id = "6ea4e62c-d611-4217-a198-bb88d276b1e9"/);
+  assert.doesNotMatch(config, /faneva-v2-staging-db|db0a27e3-898c-4116-8730-7bd1da0a1a10/);
+  assert.throws(() => makeTemporaryWranglerConfig(
+    original, "faneva-v2-disposable-46154399479-1",
+    "6ea4e62c-d611-4217-a198-bb88d276b1e9",
+    "12345678-1234-4123-8123-123456789abc",
+    "faneva-v2-staging-api", "src/unapproved.ts",
+  ), /Unapproved Wrangler preview entrypoint/);
+});
+
+test("ADMIN quarantine exists only in the isolated preview wrapper and is append-only", async () => {
+  const wrapper = await readFile(new URL("./disposable-staging-roundtrip-preview-worker.ts", import.meta.url), "utf8");
+  assert.match(wrapper, /faneva-v2-disposable-46154399479-1/);
+  assert.match(wrapper, /6ea4e62c-d611-4217-a198-bb88d276b1e9/);
+  assert.match(wrapper, /FANEVA_DISPOSABLE_ADMIN_QUARANTINE_TOKEN/);
+  assert.match(wrapper, /env\.DB\.batch\(/);
+  assert.match(wrapper, /UPDATE auth_principals SET status='DISABLED'/);
+  assert.match(wrapper, /UPDATE auth_sessions SET revoked_at=/);
+  assert.match(wrapper, /ADMIN_TEST_PRINCIPAL_DISABLED/);
+  assert.match(wrapper, /targetPrincipalHasNoActiveSessions: true/);
+  assert.doesNotMatch(wrapper, /DELETE\s+FROM/i);
+  assert.doesNotMatch(wrapper, /d1\s+migrations\s+apply/i);
+  assert.doesNotMatch(wrapper, /DROP\s+(TABLE|INDEX)/i);
+  const runner = await readFile(new URL("./disposable-staging-d1-append-only-roundtrip.mjs", import.meta.url), "utf8");
+  assert.match(runner, /__internal\/disposable\/admin-quarantine/);
+  assert.match(runner, /FANEVA_DISPOSABLE_ADMIN_QUARANTINE_TOKEN/);
+  assert.doesNotMatch(runner, /UPDATE\s+auth_principals/i);
+  assert.doesNotMatch(runner, /UPDATE\s+auth_sessions/i);
 });

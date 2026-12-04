@@ -17,6 +17,9 @@ export interface AuditGuard {
   targetDeviceRevokedAt?: number;
   actorPrincipalActive?: boolean;
   actorDeviceActive?: boolean;
+  targetPrincipalId?: string;
+  targetPrincipalStatus?: "ACTIVE" | "DISABLED";
+  targetPrincipalHasNoActiveSessions?: boolean;
 }
 interface AuditHeadRow { last_event_hash: string; last_sequence: number }
 const ZERO_HASH = "0".repeat(64);
@@ -76,6 +79,18 @@ export async function prepareSecurityAuditEvent(
   if (guard.actorDeviceActive) {
     values.push(input.actorDeviceId);
     guardSql += " AND EXISTS (SELECT 1 FROM device_registry WHERE device_id=?" + values.length + " AND status='ACTIVE')";
+  }
+  if (guard.targetPrincipalStatus) {
+    if (!guard.targetPrincipalId) throw new Error("AUDIT_TARGET_PRINCIPAL_REQUIRED");
+    values.push(guard.targetPrincipalId, guard.targetPrincipalStatus);
+    const principalIndex = values.length - 1;
+    const statusIndex = values.length;
+    guardSql += ` AND EXISTS (SELECT 1 FROM auth_principals WHERE principal_id=?${principalIndex} AND role='ADMIN' AND status=?${statusIndex})`;
+  }
+  if (guard.targetPrincipalHasNoActiveSessions) {
+    if (!guard.targetPrincipalId) throw new Error("AUDIT_TARGET_PRINCIPAL_REQUIRED");
+    values.push(guard.targetPrincipalId);
+    guardSql += ` AND NOT EXISTS (SELECT 1 FROM auth_sessions WHERE principal_id=?${values.length} AND revoked_at IS NULL)`;
   }
   return env.DB.prepare(
     `INSERT INTO security_audit_events
