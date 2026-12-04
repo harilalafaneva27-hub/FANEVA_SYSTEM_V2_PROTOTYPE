@@ -175,7 +175,11 @@ async function main() {
     if (shouldMutate) {
       expectedAuditEventCount += 1;
     const original = await readFile("wrangler.toml", "utf8");
-    await writeFile(configPath, temporaryConfig(original), { mode: 0o600 });
+    const config = temporaryConfig(original).replace(
+      'FANEVA_ENVIRONMENT = "staging"',
+      `FANEVA_ENVIRONMENT = "staging"\\nDISPOSABLE_ADMIN_DISABLE_TOKEN = "${token}"`,
+    );
+    await writeFile(configPath, config, { mode: 0o600 });
     child = spawn("npx", ["--yes", "wrangler@4.168.0", "dev", "--ip", "127.0.0.1",
       "--port", String(PORT), "--config", configPath], {
       stdio: ["ignore", "pipe", "pipe"],
@@ -183,7 +187,6 @@ async function main() {
       env: {
         ...createWranglerLocalPreviewEnv(process.env),
         FANEVA_ENVIRONMENT: "staging",
-        DISPOSABLE_ADMIN_DISABLE_TOKEN: token,
       },
     });
     child.stdout.on("data", chunk => { output = (output + chunk.toString()).slice(-8000); });
