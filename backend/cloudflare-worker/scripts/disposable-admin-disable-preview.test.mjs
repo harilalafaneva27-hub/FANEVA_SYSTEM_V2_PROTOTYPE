@@ -7,7 +7,7 @@ const worker = await readFile(new URL("./disposable-admin-disable-preview-worker
 const runner = await readFile(new URL("./disposable-admin-disable-preview.mjs", import.meta.url), "utf8");
 const workflow = await readFile(new URL("../../../.github/workflows/disposable-d1-append-only-roundtrip.yml", import.meta.url), "utf8");
 
-test("ADMIN quarantine uses one atomic D1 batch for principal, sessions, and audit", () => {
+test("ADMIN quarantine uses one atomic D1 batch and authoritative SELECT readback", () => {
   assert.match(worker, /db\.batch\(\[disable,revoke,append\]\)/);
   assert.match(worker, /role='ADMIN' AND status='ACTIVE'/);
   assert.match(worker, /username!=="admin" && !\/\^rt_admin_/);
@@ -15,6 +15,12 @@ test("ADMIN quarantine uses one atomic D1 batch for principal, sessions, and aud
   assert.match(worker, /CASE WHEN changes\(\)=\?6/);
   assert.match(worker, /SECURITY-AUDIT/);
   assert.match(worker, /triggers abort the D1 batch|append-only/i);
+  assert.match(worker, /D1 meta\.changes is not a reliable audit-INSERT success signal/);
+  assert.match(worker, /ATOMIC_BATCH_RESULT_INVALID/);
+  assert.match(worker, /SELECT sequence,event_id,event_type,outcome,metadata_json FROM security_audit_events/);
+  assert.match(worker, /activeAdminsAfter\.count\)===0/);
+  assert.match(worker, /AUDIT_CHAIN_READBACK_FAILED/);
+  assert.doesNotMatch(worker, /changes\[2\]!==1/);
   assert.match(worker, /PRAGMA foreign_key_check/);
 });
 
