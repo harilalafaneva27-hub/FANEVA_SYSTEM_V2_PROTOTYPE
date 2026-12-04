@@ -49,6 +49,21 @@ async function query(sql, params = []) {
     "D1 read-only preflight query failed");
   return result[0];
 }
+export function injectQuarantineToken(config, token) {
+  assert.match(token, /^[a-f0-9]{64}$/);
+  const environmentLine = 'FANEVA_ENVIRONMENT = "staging"';
+  assert.equal(config.split(environmentLine).length - 1, 1,
+    "Expected exactly one staging environment variable line");
+  assert.doesNotMatch(config, /^DISPOSABLE_ADMIN_DISABLE_TOKEN\s*=/m,
+    "Quarantine token must not already exist in Wrangler vars");
+  const injected = config.replace(environmentLine,
+    environmentLine + "\nDISPOSABLE_ADMIN_DISABLE_TOKEN = \"" + token + "\"");
+  assert.ok(injected.includes(environmentLine + "\nDISPOSABLE_ADMIN_DISABLE_TOKEN = \"" + token + "\""),
+    "Quarantine token must be placed on its own TOML line");
+  assert.doesNotMatch(injected, /\\nDISPOSABLE_ADMIN_DISABLE_TOKEN/,
+    "Wrangler TOML must not contain a literal backslash-n sequence");
+  return injected;
+}
 function temporaryConfig(original) {
   assert.equal((original.match(/^name\s*=\s*"[^"]+"\s*$/gm) ?? []).length, 1);
   assert.equal((original.match(/^main\s*=\s*"src\/index\.ts"\s*$/gm) ?? []).length, 1);
@@ -125,6 +140,7 @@ async function main() {
   assert.ok(principals.results.length >= 1, "No existing ADMIN principal; refusing unexpected baseline");
   const activeAdmins = principals.results.filter(row => row.status === "ACTIVE");
   let shouldMutate = false;
+  let expectedSessionCount = 0;
   const now = Math.floor(Date.now() / 1000);
   if (activeAdmins.length === 1) {
     const username = String(activeAdmins[0].username_normalized ?? "");
@@ -141,6 +157,7 @@ async function main() {
       assert.equal(row.device_status, "ACTIVE");
       assert.equal(Number(row.device_key_version), Number(row.current_key_version));
     }
+    expectedSessionCount = sessions.results.length;
     shouldMutate = true;
   } else {
     assert.equal(activeAdmins.length, 0, "Multiple ACTIVE ADMIN principals; refusing mutation");
@@ -175,10 +192,7 @@ async function main() {
     if (shouldMutate) {
       expectedAuditEventCount += 1;
     const original = await readFile("wrangler.toml", "utf8");
-    const config = temporaryConfig(original).replace(
-      'FANEVA_ENVIRONMENT = "staging"',
-      `FANEVA_ENVIRONMENT = "staging"\\nDISPOSABLE_ADMIN_DISABLE_TOKEN = "${token}"`,
-    );
+    const config = injectQuarantineToken(temporaryConfig(original), token);
     await writeFile(configPath, config, { mode: 0o600 });
     child = spawn("npx", ["--yes", "wrangler@4.168.0", "dev", "--ip", "127.0.0.1",
       "--port", String(PORT), "--config", configPath], {
@@ -203,7 +217,7 @@ async function main() {
     assert.equal(result.ok, true);
     assert.equal(result.targetDatabase, DB_NAME);
     assert.equal(result.principalDisabled, 1);
-    assert.equal(result.sessionsRevoked, sessions.results.length);
+    assert.equal(result.sessionsRevoked, expectedSessionCount);
     assert.equal(result.foreignKeyViolations, 0);
     console.log("ADMIN_QUARANTINE_ATOMIC_RESULT=PASS");
     console.log("ADMIN_QUARANTINE_SESSIONS_REVOKED=" + result.sessionsRevoked);

@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
+import { injectQuarantineToken } from "./disposable-admin-disable-preview.mjs";
 
 const worker = await readFile(new URL("./disposable-admin-disable-preview-worker.mjs", import.meta.url), "utf8");
 const runner = await readFile(new URL("./disposable-admin-disable-preview.mjs", import.meta.url), "utf8");
@@ -43,4 +44,24 @@ test("live quarantine step remains behind existing explicit dispatch and environ
   assert.match(workflow, /environment: faneva-v2-staging/);
   assert.match(workflow, /Run guarded ADMIN quarantine/);
   assert.match(workflow, /node scripts\/disposable-admin-disable-preview\.mjs/);
+});
+
+
+test("temporary Wrangler vars use a real newline for the quarantine token", () => {
+  const token = "a".repeat(64);
+  const original = '[vars]\nFANEVA_ENVIRONMENT = "staging"\n';
+  const config = injectQuarantineToken(original, token);
+  assert.ok(config.includes('FANEVA_ENVIRONMENT = "staging"\nDISPOSABLE_ADMIN_DISABLE_TOKEN = "' + token + '"'));
+  assert.equal(config.split("\n").filter(line => line.startsWith("DISPOSABLE_ADMIN_DISABLE_TOKEN = ")).length, 1);
+  assert.doesNotMatch(config, /\\nDISPOSABLE_ADMIN_DISABLE_TOKEN/);
+  assert.throws(() => injectQuarantineToken(original, "not-a-token"), /64/);
+  assert.throws(() => injectQuarantineToken(original + 'DISPOSABLE_ADMIN_DISABLE_TOKEN = "existing"\n', token),
+    /must not already exist/);
+});
+
+test("ADMIN quarantine readback compares the session count captured during preflight", () => {
+  assert.match(runner, /let expectedSessionCount = 0/);
+  assert.match(runner, /expectedSessionCount = sessions\.results\.length/);
+  assert.match(runner, /result\.sessionsRevoked, expectedSessionCount/);
+  assert.doesNotMatch(runner, /result\.sessionsRevoked, sessions\.results\.length/);
 });
