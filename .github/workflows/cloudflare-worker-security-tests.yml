@@ -60,6 +60,11 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: "22"
+      - name: Auth forensic audit SQL safety regression tests
+        run: |
+          set -euo pipefail
+          node --check scripts/audit-disposable-46154399479-auth-forensics.mjs
+          node --test scripts/audit-disposable-46154399479-auth-forensics.test.mjs
       - name: CI validate pinned Argon2id package and WASM assets
         shell: bash
         run: |
