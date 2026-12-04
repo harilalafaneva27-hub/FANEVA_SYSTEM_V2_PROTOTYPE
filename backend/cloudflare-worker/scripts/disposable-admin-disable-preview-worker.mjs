@@ -65,18 +65,28 @@ async function perform(db) {
     "INSERT INTO security_audit_events(event_id,event_type,occurred_at,actor_principal_id,actor_device_id,target_device_id,request_id,outcome,metadata_json,previous_hash,event_hash) SELECT ?1,?2,?3,NULL,NULL,NULL,NULL,?4,?5,CASE WHEN changes()=?6 AND EXISTS(SELECT 1 FROM auth_principals WHERE principal_id=?7 AND role='ADMIN' AND status='DISABLED') THEN ?8 ELSE ?9 END,?10"
   ).bind(eventId,eventType,occurredAt,outcome,metadataJson,sessionCount,principalId,head.last_event_hash,invalidPrevious,eventHash);
   const result=await db.batch([disable,revoke,append]);
-  const changes=result.map(x=>Number(x.meta?.changes??0));
-  if(changes[0]!==1 || changes[1]!==sessionCount || changes[2]!==1) throw new Error("ATOMIC_RESULT_INVALID");
+  // D1 meta.changes is not a reliable audit-INSERT success signal when
+  // AFTER INSERT triggers update the audit head. The batch either commits
+  // atomically or rejects; verify every durable effect with SELECT readback.
+  if(!Array.isArray(result) || result.length!==3) throw new Error("ATOMIC_BATCH_RESULT_INVALID");
 
-  const [principalAfter,sessionsAfter,eventAfter]=await Promise.all([
+  const [principalAfter,sessionsAfter,eventAfter,activeAdminsAfter]=await Promise.all([
     db.prepare("SELECT COUNT(*) AS count FROM auth_principals WHERE principal_id=? AND role='ADMIN' AND status='DISABLED'").bind(principalId).first(),
     db.prepare("SELECT COUNT(*) AS count FROM auth_sessions WHERE principal_id=? AND revoked_at IS NULL").bind(principalId).first(),
-    db.prepare("SELECT COUNT(*) AS count FROM security_audit_events WHERE event_id=? AND event_type=? AND outcome='SUCCESS'").bind(eventId,eventType).first(),
+    db.prepare("SELECT sequence,event_id,event_type,outcome,metadata_json FROM security_audit_events WHERE event_id=? AND event_type=? AND outcome='SUCCESS'").bind(eventId,eventType).all(),
+    db.prepare("SELECT COUNT(*) AS count FROM auth_principals WHERE role='ADMIN' AND status='ACTIVE'").first(),
   ]);
-  if(Number(principalAfter?.count)!==1 || Number(sessionsAfter?.count)!==0 || Number(eventAfter?.count)!==1) throw new Error("READBACK_FAILED");
+  const appended=activeAdminsAfter && Number(principalAfter?.count)===1 &&
+    Number(sessionsAfter?.count)===0 && Number(activeAdminsAfter.count)===0 &&
+    Array.isArray(eventAfter?.results) && eventAfter.results.length===1 &&
+    eventAfter.results[0].event_id===eventId && eventAfter.results[0].event_type===eventType &&
+    eventAfter.results[0].outcome===outcome &&
+    eventAfter.results[0].metadata_json===metadataJson;
+  if(!appended) throw new Error("READBACK_FAILED");
   const fk=await db.prepare("PRAGMA foreign_key_check").all();
   if((fk.results??[]).length) throw new Error("FOREIGN_KEY_CHECK_FAILED");
   const chain=await verifyChain(db);
+  if(Number(eventAfter.results[0].sequence)!==chain) throw new Error("AUDIT_CHAIN_READBACK_FAILED");
   return {alreadyDisabled:false,principalDisabled:1,sessionsRevoked:sessionCount,auditEventAppended:1,auditEventsVerified:chain,foreignKeyViolations:0};
 }
 export default {
