@@ -337,7 +337,7 @@ async function waitForWorker(child) {
   throw new Error("Wrangler local preview health check timed out");
 }
 
-export function makeTemporaryWranglerConfig(original, databaseName, databaseId, runId) {
+export function makeTemporaryWranglerConfig(original, databaseName, databaseId, runId, previewWorkerName = null) {
   const mainDatabaseName = "faneva-v2-staging-db";
   const mainDatabaseId = "db0a27e3-898c-4116-8730-7bd1da0a1a10";
   const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
@@ -365,15 +365,21 @@ export function makeTemporaryWranglerConfig(original, databaseName, databaseId, 
   if (configuredName !== mainDatabaseName || configuredId !== "REPLACE_WITH_VERIFIED_STAGING_DATABASE_ID") {
     throw new Error("Source wrangler.toml does not match the independently pinned main-staging D1; refusing rewrite");
   }
+  const generatedPreviewName = `faneva-v2-disposable-preview-${runId.slice(0, 12)}`;
+  if (previewWorkerName !== null) {
+    assert.equal(previewWorkerName, "faneva-v2-staging-api",
+      "Worker-scoped preview must target the existing approved staging Worker");
+  }
+  const selectedPreviewName = previewWorkerName ?? generatedPreviewName;
   const rewritten = original
-    .replace(namePattern, `name = "faneva-v2-disposable-preview-${runId.slice(0, 12)}"`)
+    .replace(namePattern, `name = "${selectedPreviewName}"`)
     .replace(dbNamePattern, `database_name = "${databaseName}"`)
     .replace(dbIdPattern, `database_id = "${databaseId}"`)
     .replace(bindingPattern, "$&\nremote = true");
   const outputNames = rewritten.match(/^\s*database_name\s*=\s*"[^"]+"\s*$/gm) ?? [];
   const outputIds = rewritten.match(/^\s*database_id\s*=\s*"[^"]+"\s*$/gm) ?? [];
   if (count(remoteSettingPattern, rewritten) !== 1 || rewritten.includes(mainDatabaseId) || rewritten.includes(mainDatabaseName) ||
-      outputNames.length !== 1 || !outputNames[0].includes(databaseName) ||
+      outputNames.length !== 1 || outputNames[0] !== `name = "${selectedPreviewName}"` ||
       outputIds.length !== 1 || !outputIds[0].includes(databaseId)) {
     throw new Error("Temporary Wrangler config failed disposable-only post-rewrite verification");
   }
