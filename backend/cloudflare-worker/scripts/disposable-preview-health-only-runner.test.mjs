@@ -35,7 +35,7 @@ test("health-only runner contains no D1 query, migration, or fixture-write path"
 });
 
 test("workflow exposes preview-health-only without live-write or admin-bootstrap approval", async () => {
-  const source = await readFile(new URL("../../../../.github/workflows/disposable-preview-health-only.yml", import.meta.url), "utf8");
+  const source = await readFile(new URL("../../../.github/workflows/disposable-preview-health-only.yml", import.meta.url), "utf8");
   assert.match(source, /PREVIEW_ONLY/);
   assert.doesNotMatch(source, /allow_live_writes|allow_disposable_admin_bootstrap/i);
   assert.match(source, /disposable-preview-health-only-runner\.mjs/);
