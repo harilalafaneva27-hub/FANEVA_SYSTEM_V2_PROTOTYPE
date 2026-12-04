@@ -13,6 +13,7 @@ import {
 const ACCOUNT_ID = "b348dbb1c44604771fe12727de99b560";
 const DATABASE_NAME = "faneva-v2-disposable-46154399479-1";
 const DATABASE_ID = "6ea4e62c-d611-4217-a198-bb88d276b1e9";
+const PREVIEW_WORKER_NAME = "faneva-v2-staging-api";
 const PORT = 8787;
 const URL = `http://127.0.0.1:${PORT}`;
 const API = "https://api.cloudflare.com/client/v4";
@@ -94,7 +95,7 @@ async function main() {
   try {
     const sourceConfig = await readFile("wrangler.toml", "utf8");
     const config = makeTemporaryWranglerConfig(sourceConfig,
-      target.databaseName, target.databaseId, runId);
+      target.databaseName, target.databaseId, runId, PREVIEW_WORKER_NAME);
     await writeFile(configPath, config, { mode: 0o600 });
     const previewBaseEnv = { ...process.env, CLOUDFLARE_API_TOKEN: process.env.CLOUDFLARE_D1_READ_TOKEN };
     delete previewBaseEnv.CLOUDFLARE_D1_READ_TOKEN;
