@@ -51,7 +51,7 @@ async function cfRequest(path, options = {}) {
   const body = await response.json().catch(() => ({}));
   if (!response.ok || body.success !== true) {
     const detail = Array.isArray(body.errors) ? body.errors.map(item => item.message ?? item.code).join("; ") : "";
-    throw new Error(`Cloudflare read request failed (HTTP ${response.status})${detail ? `: ${detail}` : ""}`);
+    throw new Error(`Cloudflare read request failed for ${options.method ?? "GET"} ${path} (HTTP ${response.status})${detail ? `: ${detail}` : ""}`);
   }
   return body.result;
 }
@@ -81,8 +81,8 @@ async function main() {
   const accountId = required("CLOUDFLARE_ACCOUNT_ID");
   assert.match(accountId, /^[0-9a-f]{32}$/i);
 
-  const account = await cfRequest(`/accounts/${accountId}`);
-  assert.equal(account.id, accountId, "Cloudflare account identity mismatch");
+  // The account ID is supplied by the protected staging variable and format-checked above.
+  // Do not call GET /accounts/{id}: D1 Read tokens need not include account-level read access.
   const database = await cfRequest(`/accounts/${accountId}/d1/database/${target.databaseId}`);
   assert.equal(database.uuid, target.databaseId, "D1 UUID mismatch");
   assert.equal(database.name, target.databaseName, "D1 name mismatch");
