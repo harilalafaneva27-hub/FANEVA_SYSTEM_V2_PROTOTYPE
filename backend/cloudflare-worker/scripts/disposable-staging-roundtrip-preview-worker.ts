@@ -21,7 +21,7 @@ function json(body: unknown, status = 200): Response {
 async function quarantineAdmin(request: Request, env: Env): Promise<Response> {
   if (env.FANEVA_ENVIRONMENT !== "staging") return json({ error: "STAGING_ONLY" }, 503);
   const expectedToken = env.FANEVA_DISPOSABLE_ADMIN_QUARANTINE_TOKEN;
-  const suppliedToken = request.headers.get("authorization")?.replace(/^Bearer\\s+/i, "");
+  const suppliedToken = request.headers.get("authorization")?.replace(/^Bearer\s+/i, "");
   if (!expectedToken || suppliedToken !== expectedToken) return json({ error: "UNAUTHORIZED" }, 401);
 
   let input: { databaseName?: unknown; databaseId?: unknown; principalId?: unknown };
