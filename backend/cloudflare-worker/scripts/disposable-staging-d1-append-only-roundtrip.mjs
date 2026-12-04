@@ -404,7 +404,6 @@ export function makeTemporaryWranglerConfig(original, databaseName, databaseId, 
   const outputIds = rewritten.match(/^\s*database_id\s*=\s*"[^"]+"\s*$/gm) ?? [];
   if (count(remoteSettingPattern, rewritten) !== 1 || rewritten.includes(mainDatabaseId) || rewritten.includes(mainDatabaseName) ||
       outputMain.length !== 1 || outputMain[0] !== `main = "${previewEntrypoint}"` ||
-      outputMain.length !== 1 || outputMain[0] !== `main = "${previewEntrypoint}"` ||
       outputWorkerNames.length !== 1 || outputWorkerNames[0] !== `name = "${selectedPreviewName}"` ||
       outputNames.length !== 1 || !outputNames[0].includes(databaseName) ||
       outputIds.length !== 1 || !outputIds[0].includes(databaseId)) {
@@ -608,6 +607,7 @@ async function main() {
         process.env.CLOUDFLARE_REMOTE_PREVIEW_TOKEN,
         process.env.CLOUDFLARE_WORKER_DEPLOY_TOKEN,
         process.env.CLOUDFLARE_ACCOUNT_ID,
+        quarantineToken,
       ]);
       console.error("DISPOSABLE_D1_WRANGLER_PREVIEW_DIAGNOSTIC=" + JSON.stringify({
         failure: error instanceof Error ? error.message : "unknown preview failure",
