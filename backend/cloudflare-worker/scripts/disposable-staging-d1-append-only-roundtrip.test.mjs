@@ -53,3 +53,25 @@ test("runner has no D1 delete, bootstrap update, or migration execution path", a
   assert.doesNotMatch(source, /d1\s+migrations\s+apply/i);
   assert.doesNotMatch(source, /applyMigrations\s*\(/);
 });
+
+
+test("preview failure classifier exposes only safe error categories", async () => {
+  const { classifyWranglerPreviewFailure } = await import("./disposable-staging-d1-append-only-roundtrip.mjs");
+  const result = classifyWranglerPreviewFailure(
+    "D1_ERROR: no such column: private_column\npassword=super-secret",
+    ["super-secret"],
+  );
+  assert.deepEqual(result, {
+    failureClass: "SQLITE_NO_SUCH_COLUMN",
+    exceptionType: "D1_ERROR",
+  });
+  assert.equal(JSON.stringify(result).includes("super-secret"), false);
+});
+
+test("preview failure classifier does not guess when no runtime exception was captured", async () => {
+  const { classifyWranglerPreviewFailure } = await import("./disposable-staging-d1-append-only-roundtrip.mjs");
+  assert.deepEqual(classifyWranglerPreviewFailure("wrangler ready"), {
+    failureClass: "NO_WORKER_EXCEPTION_CAPTURED",
+    exceptionType: "NOT_CAPTURED",
+  });
+});
