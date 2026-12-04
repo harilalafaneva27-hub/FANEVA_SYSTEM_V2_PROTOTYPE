@@ -8,10 +8,13 @@ on:
     paths:
       - ".github/workflows/disposable-d1-readonly-audit-offline.yml"
       - ".github/workflows/disposable-staging-d1-live.yml"
+      - ".github/workflows/disposable-preview-health-only.yml"
       - "backend/cloudflare-worker/scripts/audit-disposable-d1-orphan-readonly.mjs"
       - "backend/cloudflare-worker/scripts/audit-disposable-d1-orphan-readonly.test.mjs"
       - "backend/cloudflare-worker/scripts/disposable-staging-d1-live-runner.mjs"
       - "backend/cloudflare-worker/scripts/disposable-staging-d1-live-runner.test.mjs"
+      - "backend/cloudflare-worker/scripts/disposable-preview-health-only-runner.mjs"
+      - "backend/cloudflare-worker/scripts/disposable-preview-health-only-runner.test.mjs"
       - "backend/cloudflare-worker/scripts/disposable-staging-roundtrip-harness.mjs"
       - "backend/cloudflare-worker/scripts/disposable-staging-roundtrip-harness.test.mjs"
       - "backend/cloudflare-worker/**"
@@ -52,9 +55,14 @@ jobs:
           node --check scripts/audit-disposable-46154399479-readonly.test.mjs
           node --check scripts/disposable-staging-d1-live-runner.mjs
           node --check scripts/disposable-staging-d1-live-runner.test.mjs
+          node --check scripts/disposable-preview-health-only-runner.mjs
+          node --check scripts/disposable-preview-health-only-runner.test.mjs
       - name: Validate new read-only workflow YAML and shell syntax
         run: |
-          ruby -e 'require "yaml"; YAML.load_file(".github/workflows/disposable-d1-current-readonly-audit.yml")'
+          ruby -e 'require "yaml"; YAML.load_file(".github/workflows/disposable-d1-current-readonly-audit.yml"); YAML.load_file(".github/workflows/disposable-preview-health-only.yml")'
+      - name: Validate and run preview health-only safety tests
+        working-directory: backend/cloudflare-worker
+        run: node --test scripts/disposable-preview-health-only-runner.test.mjs
       - name: Run offline read-only audit safety tests
         run: |
           node --test backend/cloudflare-worker/scripts/audit-disposable-d1-orphan-readonly.test.mjs
