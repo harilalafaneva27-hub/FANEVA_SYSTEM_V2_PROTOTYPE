@@ -157,6 +157,34 @@ test("rewrites only the isolated preview name and disposable D1 binding", () => 
   assert.doesNotMatch(output, /faneva-v2-staging-db/);
 });
 
+test("pins authenticated roundtrip preview to the existing Worker-scoped resource", () => {
+  const source = [
+    'name = "faneva-v2-staging-api"',
+    'main = "src/index.ts"',
+    'compatibility_date = "2026-11-18"',
+    "",
+    "[[d1_databases]]",
+    'binding = "DB"',
+    'database_name = "faneva-v2-staging-db"',
+    'database_id = "REPLACE_WITH_VERIFIED_STAGING_DATABASE_ID"',
+    'migrations_dir = "migrations"',
+    "",
+  ].join("\\n");
+  const output = makeTemporaryWranglerConfig(
+    source, valid.databaseName, valid.databaseId,
+    "12345678-1234-4234-8234-123456789abc", "faneva-v2-staging-api",
+  );
+  assert.match(output, /^name = "faneva-v2-staging-api"$/m);
+  assert.match(output, /database_name = "faneva-v2-disposable-qa-20261121"/);
+  assert.match(output, /database_id = "123e4567-e89b-42d3-a456-426614174000"/);
+  assert.equal((output.match(/^remote = true$/gm) ?? []).length, 1);
+  assert.doesNotMatch(output, /faneva-v2-disposable-preview-/);
+  assert.throws(() => makeTemporaryWranglerConfig(
+    source, valid.databaseName, valid.databaseId,
+    "12345678-1234-4234-8234-123456789abc", "faneva-v2-unapproved-worker",
+  ), /Worker-scoped preview must target the existing approved staging Worker/);
+});
+
 test("refuses unexpected Wrangler D1 binding layouts", () => {
   assert.throws(() => makeTemporaryWranglerConfig('name = "worker"\n', valid.databaseName,
     valid.databaseId, "12345678-1234-4234-8234-123456789abc"), /Unexpected Wrangler D1 binding layout/);
