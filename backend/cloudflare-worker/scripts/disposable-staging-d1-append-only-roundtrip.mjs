@@ -414,13 +414,23 @@ export function verifyAppendOnlyBaseline({
   assert.ok(Array.isArray(bootstrapRows), "Bootstrap baseline rows are missing");
   assert.ok(Number.isSafeInteger(nowSeconds) && nowSeconds > 0, "Baseline timestamp is invalid");
   for (const row of bootstrapRows) {
-    assert.ok(row.status === "LOCKED" || row.status === "CONSUMED",
-      "Existing bootstrap rows must be locked or consumed; refusing to proceed");
+    assert.ok(row.status === "ISSUED" || row.status === "LOCKED" || row.status === "CONSUMED",
+      "Existing bootstrap row has an unsupported status; refusing append-only test");
     assert.ok(Number(row.expires_at) <= nowSeconds,
-      "Existing bootstrap row is not expired; refusing to proceed");
+      "Existing bootstrap row is not expired; refusing append-only test");
     assert.ok(Number.isSafeInteger(Number(row.failed_attempts)) && Number(row.failed_attempts) >= 0 &&
       Number(row.failed_attempts) <= 5, "Existing bootstrap failure count is invalid");
     assert.equal(Number(row.max_attempts), 5, "Existing bootstrap attempt limit is unexpected");
+    if (row.status === "ISSUED") {
+      assert.ok(Number.isSafeInteger(Number(row.issued_at)), "Expired ISSUED bootstrap has an invalid issue timestamp");
+      assert.equal(Number(row.expires_at), Number(row.issued_at) + 1800,
+        "Expired ISSUED bootstrap lifetime is invalid");
+      assert.equal(Number(row.failed_attempts), 0,
+        "Expired ISSUED bootstrap must not have failed attempts");
+      assert.equal(row.consumed_at, null, "Expired ISSUED bootstrap must not be consumed");
+      assert.equal(row.consumed_by_principal_id ?? null, null,
+        "Expired ISSUED bootstrap must not have a consuming principal");
+    }
     if (row.status === "CONSUMED") assert.ok(row.consumed_at !== null,
       "Consumed bootstrap must have a consumption timestamp");
     if (row.status === "LOCKED") assert.equal(row.consumed_at, null,
@@ -437,7 +447,6 @@ export function verifyAppendOnlyBaseline({
     foreignKeyViolations: 0,
   });
 }
-
 async function main() {
   const target = validateInputs({
     environment: requireEnv("INPUT_ENVIRONMENT"),
@@ -520,7 +529,7 @@ async function main() {
     // Append-only mode preserves all pre-existing auth/business rows.
     // Require quarantined historical bootstraps, an intact audit chain, and no FK violations.
     const bootstrapRows = await d1Query(accountId, identity.databaseId,
-      "SELECT status,expires_at,failed_attempts,max_attempts,consumed_at FROM owner_bootstrap ORDER BY issued_at");
+      "SELECT status,issued_at,expires_at,failed_attempts,max_attempts,consumed_at,consumed_by_principal_id FROM owner_bootstrap ORDER BY issued_at");
     const tableNames = [
       "owner_bootstrap", "auth_principals", "auth_sessions", "auth_store_grants",
       "device_registry", "request_nonces", "auth_login_throttles", "business_products",
