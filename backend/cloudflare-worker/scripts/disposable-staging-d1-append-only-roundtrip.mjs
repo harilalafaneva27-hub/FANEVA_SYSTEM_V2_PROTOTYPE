@@ -604,9 +604,12 @@ async function main() {
       throw error;
     }
     console.log("DISPOSABLE_D1_REMOTE_PREVIEW_HEALTH=PASS");
-    // The selected disposable D1 may contain expired, unused ISSUED rows from failed
-    // attempts. Quarantine only those exact rows; never touch active, consumed,
-    // attempted, malformed, or otherwise historical bootstrap records.
+    // From this point onward the selected disposable D1 may be mutated; ensure
+    // the finally block performs the read-only audit/FK verification even if a
+    // guarded quarantine or subsequent fixture insert fails.
+    fixtureStarted = true;
+    // Quarantine only expired, unused, zero-attempt ISSUED rows; never touch
+    // active, consumed, attempted, malformed, or otherwise historical records.
     const quarantineNow = Math.floor(Date.now() / 1000);
     const quarantineQuery = buildExpiredBootstrapLockQuery(quarantineNow);
     const quarantineResult = await d1Query(accountId, identity.databaseId,
@@ -618,8 +621,7 @@ async function main() {
       "Expired unused ISSUED bootstrap rows remain after guarded quarantine");
     console.log("DISPOSABLE_D1_EXPIRED_BOOTSTRAPS_QUARANTINED=" +
       Number(quarantineResult.meta?.changes ?? 0));
-    fixtureStarted = true;
-    // Only begin fixture tracking after the preview is healthy and the INSERT succeeds.
+    // Continue with a fresh one-time bootstrap fixture.
     const insertedBootstrap = await d1Query(accountId, identity.databaseId,
       "INSERT INTO owner_bootstrap (bootstrap_id,code_sha256_hex,status,issued_at,expires_at,failed_attempts,max_attempts) VALUES (?,?, 'ISSUED', ?, ?, 0, 5)",
       [bootstrapId, bootstrapDigest, issuedAt, issuedAt + 1800]);
