@@ -30,3 +30,35 @@ test("forensic audit reports only sanitized auth, device, session and grant stat
     assert.ok(script.includes(marker), `Missing safe audit marker: ${marker}`);
   }
 });
+
+test("forensic audit columns are present in the checked-in D1 migrations", async () => {
+  const migrationPaths = [
+    "../../migrations/0001_device_registry.sql",
+    "../../migrations/0002_owner_bootstrap_sessions.sql",
+    "../../migrations/0004_auth_credential_hardening.sql",
+  ];
+  const migrations = (await Promise.all(migrationPaths.map(path =>
+    readFile(new URL(path, import.meta.url), "utf8")
+  ))).join("\\n");
+
+  for (const fragment of [
+    "CREATE TABLE IF NOT EXISTS device_registry",
+    "key_algorithm TEXT NOT NULL",
+    "key_version INTEGER NOT NULL",
+    "CREATE TABLE IF NOT EXISTS auth_principals",
+    "role TEXT NOT NULL",
+    "CREATE TABLE IF NOT EXISTS auth_sessions",
+    "last_seen_at INTEGER",
+    "device_key_version INTEGER NOT NULL",
+    "CREATE TABLE IF NOT EXISTS auth_store_grants",
+    "store_id TEXT NOT NULL",
+    "CREATE TABLE IF NOT EXISTS owner_bootstrap",
+    "failed_attempts INTEGER NOT NULL",
+    "consumed_by_principal_id TEXT",
+    "ALTER TABLE auth_principals ADD COLUMN locked_until INTEGER",
+  ]) {
+    assert.ok(migrations.includes(fragment), `Migration schema is missing: ${fragment}`);
+  }
+  assert.match(script, /s\\.device_key_version AS session_key_version/);
+  assert.match(script, /d\\.key_version AS current_device_key_version/);
+});
