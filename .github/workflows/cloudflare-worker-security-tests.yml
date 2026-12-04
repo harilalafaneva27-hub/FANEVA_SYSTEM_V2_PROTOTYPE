@@ -40,7 +40,7 @@ jobs:
       - name: Validate protected staging workflow YAML and shell scripts
         shell: bash
         run: |
-          ruby - ../../.github/workflows/staging-d1-apply-migrations.yml ../../.github/workflows/staging-d1-backup.yml ../../.github/workflows/staging-worker-deploy.yml ../../.github/workflows/disposable-staging-d1-live.yml ../../.github/workflows/disposable-preview-health-only.yml ../../.github/workflows/argon2id-single-request-smoke.yml ../../.github/workflows/disposable-d1-current-readonly-audit.yml ../../.github/workflows/disposable-46154399479-d1-backup.yml ../../.github/workflows/cloudflare-staging-access-check.yml ../../.github/workflows/staging-d1-readonly-preflight.yml <<'RUBY'
+          ruby - ../../.github/workflows/staging-d1-apply-migrations.yml ../../.github/workflows/staging-d1-backup.yml ../../.github/workflows/staging-worker-deploy.yml ../../.github/workflows/disposable-staging-d1-live.yml ../../.github/workflows/disposable-preview-health-only.yml ../../.github/workflows/argon2id-single-request-smoke.yml ../../.github/workflows/disposable-d1-current-readonly-audit.yml ../../.github/workflows/disposable-46154399479-d1-backup.yml ../../.github/workflows/cloudflare-staging-access-check.yml ../../.github/workflows/staging-d1-readonly-preflight.yml ../../.github/workflows/disposable-d1-append-only-roundtrip.yml <<'RUBY'
           require "yaml"
           require "open3"
           ARGV.each do |file|
@@ -104,7 +104,7 @@ jobs:
       - name: D1-backed business handler integration tests
         run: npm run test:business-d1
       - name: Disposable staging runner safety tests
-        run: node --test scripts/disposable-staging-d1-live-runner.test.mjs scripts/disposable-staging-roundtrip-harness.test.mjs scripts/disposable-preview-health-only-runner.test.mjs
+        run: node --test scripts/disposable-staging-d1-live-runner.test.mjs scripts/disposable-staging-roundtrip-harness.test.mjs scripts/disposable-preview-health-only-runner.test.mjs scripts/disposable-staging-d1-append-only-roundtrip.test.mjs
       - name: D1 migration tests
         run: python scripts/test-migrations.py
       - name: Business migration regression tests
