@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
-import { verifyAppendOnlyBaseline } from "./disposable-staging-d1-append-only-roundtrip.mjs";
+import { verifyAppendOnlyBaseline, buildExpiredBootstrapLockQuery } from "./disposable-staging-d1-append-only-roundtrip.mjs";
 
 const nowSeconds = 200;
 const base = {
@@ -86,10 +86,27 @@ test("append-only preflight refuses a broken security audit chain", () => {
   assert.throws(() => verifyAppendOnlyBaseline(value), /sequence does not match/);
 });
 
-test("runner has no D1 delete, bootstrap update, or migration execution path", async () => {
+test("expired bootstrap quarantine is narrowly scoped and timestamp-bound", () => {
+  const query = buildExpiredBootstrapLockQuery(5000);
+  assert.deepEqual(query.params, [5000]);
+  assert.match(query.sql, /^UPDATE owner_bootstrap SET status='LOCKED'/);
+  assert.match(query.sql, /status='ISSUED'/);
+  assert.match(query.sql, /expires_at<=\?/);
+  assert.match(query.sql, /expires_at=issued_at\+1800/);
+  assert.match(query.sql, /failed_attempts=0/);
+  assert.match(query.sql, /max_attempts=5/);
+  assert.match(query.sql, /consumed_at IS NULL/);
+  assert.match(query.sql, /consumed_by_principal_id IS NULL/);
+  assert.throws(() => buildExpiredBootstrapLockQuery(0), /timestamp is invalid/);
+});
+
+test("runner has no D1 delete or migration execution path and only one guarded bootstrap update", async () => {
   const source = await readFile(new URL("./disposable-staging-d1-append-only-roundtrip.mjs", import.meta.url), "utf8");
   assert.doesNotMatch(source, /DELETE\s+FROM/i);
-  assert.doesNotMatch(source, /UPDATE\s+owner_bootstrap/i);
+  const updates = source.match(/UPDATE\s+owner_bootstrap/gi) ?? [];
+  assert.equal(updates.length, 1);
+  assert.match(source, /expires_at<=\?/);
+  assert.match(source, /consumed_by_principal_id IS NULL/);
   assert.doesNotMatch(source, /d1\s+migrations\s+apply/i);
   assert.doesNotMatch(source, /applyMigrations\s*\(/);
 });
