@@ -48,8 +48,8 @@ test("append-only preflight refuses a broken security audit chain", () => {
 
 test("runner has no D1 delete, bootstrap update, or migration execution path", async () => {
   const source = await readFile(new URL("./disposable-staging-d1-append-only-roundtrip.mjs", import.meta.url), "utf8");
-  assert.doesNotMatch(source, /DELETE\\s+FROM/i);
-  assert.doesNotMatch(source, /UPDATE\\s+owner_bootstrap/i);
-  assert.doesNotMatch(source, /d1\\s+migrations\\s+apply/i);
-  assert.doesNotMatch(source, /applyMigrations\\s*\\(/);
+  assert.doesNotMatch(source, /DELETE\s+FROM/i);
+  assert.doesNotMatch(source, /UPDATE\s+owner_bootstrap/i);
+  assert.doesNotMatch(source, /d1\s+migrations\s+apply/i);
+  assert.doesNotMatch(source, /applyMigrations\s*\(/);
 });
