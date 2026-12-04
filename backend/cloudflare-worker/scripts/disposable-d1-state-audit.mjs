@@ -11,6 +11,7 @@ const EXPECTED_MIGRATIONS = [
   "0005_store_attributed_customer_ledger.sql",
   "0006_security_audit_chain.sql",
   "0007_auth_password_hash_iterations.sql",
+  "0008_customer_store_accounts.sql",
 ];
 const TABLES = [
   "owner_bootstrap", "auth_principals", "auth_sessions", "auth_store_grants",
@@ -19,6 +20,7 @@ const TABLES = [
   "business_sale_lines", "business_customer_ledger", "business_debt_payments",
   "business_transfers", "business_stock_movements", "sync_events",
   "sync_mutations", "sync_entity_versions", "security_audit_events",
+  "business_customer_store_accounts",
 ];
 
 function required(name) {
