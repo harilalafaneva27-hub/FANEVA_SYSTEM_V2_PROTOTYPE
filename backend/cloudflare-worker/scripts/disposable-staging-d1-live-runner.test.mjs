@@ -3,7 +3,7 @@ import test from "node:test";
 import { mkdtemp, writeFile, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { validateInputs, makeTemporaryWranglerConfig, checkResult, shouldVerifyDisposableD1AfterFixture, createRestCleanupAdapter, readExpectedMigrationNames, readExpectedSchemaObjects, verifyAppliedMigrationNames, verifyAppliedMigrationPrefix, classifyExpiredBootstrapRows, verifyEmptyPreMigrationSchema, verifyExistingMigratedSchema, assertPinnedCloudflareAccountId, redactWranglerPreviewOutput, createWranglerLocalPreviewEnv } from "./disposable-staging-d1-live-runner.mjs";
+import { validateInputs, makeTemporaryWranglerConfig, checkResult, shouldVerifyDisposableD1AfterFixture, createRestCleanupAdapter, readExpectedMigrationNames, readExpectedSchemaObjects, verifyAppliedMigrationNames, verifyAppliedMigrationPrefix, classifyExpiredBootstrapRows, verifyEmptyPreMigrationSchema, verifyExistingMigratedSchema, assertPinnedCloudflareAccountId, redactWranglerPreviewOutput, createWranglerLocalPreviewEnv, buildCustomerStoreAccountFixture } from "./disposable-staging-d1-live-runner.mjs";
 import { buildCleanupPlan, cleanupAndVerify, createFixtureManifest } from "./disposable-staging-roundtrip-harness.mjs";
 
 
@@ -204,6 +204,17 @@ test("accepts the documented HTTP 201 owner-bootstrap success response", () => {
 test("fails with response details when an endpoint returns an unexpected status", () => {
   assert.throws(() => checkResult({ status: 401, payload: { error: "DEVICE_NOT_ACTIVE" } }, 201, "owner bootstrap"),
     /owner bootstrap: unexpected HTTP status/);
+});
+
+test("builds a valid active A1 customer store-account fixture with MGA integer credit limit", () => {
+  const customerId = "123e4567-e89b-42d3-a456-426614174000";
+  const fixture = buildCustomerStoreAccountFixture(customerId, 2_000_000_000, 10000);
+  assert.equal(fixture.sql,
+    "INSERT INTO business_customer_store_accounts(customer_id,store_id,credit_limit_mga,status,version,created_at,updated_at) VALUES(?,'A1',?,'ACTIVE',1,?,?)");
+  assert.deepEqual(fixture.params, [customerId, 10000, 2_000_000_000, 2_000_000_000]);
+  assert.throws(() => buildCustomerStoreAccountFixture("not-a-uuid", 2_000_000_000), /UUID customer ID/);
+  assert.throws(() => buildCustomerStoreAccountFixture(customerId, 0), /timestamp is invalid/);
+  assert.throws(() => buildCustomerStoreAccountFixture(customerId, 2_000_000_000, -1), /non-negative MGA integer/);
 });
 
 test("does not run fixture cleanup when preflight rejects a non-empty disposable D1", () => {
