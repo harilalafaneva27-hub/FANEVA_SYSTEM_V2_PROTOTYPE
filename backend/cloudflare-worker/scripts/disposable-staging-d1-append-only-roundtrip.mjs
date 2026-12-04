@@ -8,7 +8,6 @@ import { pathToFileURL } from "node:url";
 import {
   assertDisposableStagingTarget,
   createFixtureManifest,
-  buildCleanupPlan,
 } from "./disposable-staging-roundtrip-harness.mjs";
 
 const API = "https://api.cloudflare.com/client/v4";
@@ -273,40 +272,6 @@ async function d1Query(accountId, databaseId, sql, params = []) {
     throw new Error("Cloudflare D1 query did not return one successful result");
   }
   return result[0];
-}
-
-export function createRestCleanupAdapter(accountId, databaseId, manifest, queryD1 = d1Query) {
-  const allowedSteps = new Map(buildCleanupPlan(manifest).map(step => [
-    `${step.table}.${step.column}`,
-    step.values,
-  ]));
-  function validatedStep(step) {
-    const key = step && `${step.table}.${step.column}`;
-    const expectedValues = allowedSteps.get(key);
-    const valuesMatchManifest = Array.isArray(step?.values) &&
-      Array.isArray(expectedValues) &&
-      step.values.length === expectedValues.length &&
-      step.values.every((value, index) => value === expectedValues[index]);
-    if (!expectedValues || !valuesMatchManifest ||
-        step.values.some(value => typeof value !== "string" || value.length === 0)) {
-      throw new Error("Cleanup rejected a non-manifest table, column, or fixture identifier");
-    }
-    const placeholders = expectedValues.map(() => "?").join(",");
-    return { table: step.table, column: step.column, placeholders, params: [...expectedValues] };
-  }
-  return Object.freeze({
-    async deleteRows(step) {
-      const query = validatedStep(step);
-      await queryD1(accountId, databaseId,
-        `DELETE FROM ${query.table} WHERE ${query.column} IN (${query.placeholders})`, query.params);
-    },
-    async countRows(step) {
-      const query = validatedStep(step);
-      const result = await queryD1(accountId, databaseId,
-        `SELECT COUNT(*) AS count FROM ${query.table} WHERE ${query.column} IN (${query.placeholders})`, query.params);
-      return Number(result.results?.[0]?.count ?? NaN);
-    },
-  });
 }
 
 function makeSignedRequest(method, pathname, body, deviceId, privateKey, nonce, token) {
