@@ -7,6 +7,9 @@ on:
       - "backend/cloudflare-worker/scripts/disposable-staging-d1-append-only-roundtrip.mjs"
       - "backend/cloudflare-worker/scripts/disposable-staging-d1-append-only-roundtrip.test.mjs"
       - "backend/cloudflare-worker/scripts/disposable-staging-roundtrip-harness.mjs"
+      - "backend/cloudflare-worker/scripts/disposable-admin-disable-preview.mjs"
+      - "backend/cloudflare-worker/scripts/disposable-admin-disable-preview-worker.mjs"
+      - "backend/cloudflare-worker/scripts/disposable-admin-disable-preview.test.mjs"
       - "backend/cloudflare-worker/migrations/**"
   workflow_dispatch:
     inputs:
@@ -69,9 +72,14 @@ jobs:
         with:
           node-version: 22
       - name: Syntax check
-        run: node --check scripts/disposable-staging-d1-append-only-roundtrip.mjs
-      - name: Append-only safety regression tests
-        run: node --test scripts/disposable-staging-d1-append-only-roundtrip.test.mjs
+        run: |
+          node --check scripts/disposable-staging-d1-append-only-roundtrip.mjs
+          node --check scripts/disposable-admin-disable-preview.mjs
+          node --check scripts/disposable-admin-disable-preview-worker.mjs
+      - name: Append-only and ADMIN quarantine safety regression tests
+        run: |
+          node --test scripts/disposable-staging-d1-append-only-roundtrip.test.mjs
+          node --test scripts/disposable-admin-disable-preview.test.mjs
 
   authenticated-roundtrip:
     if: github.event_name == 'workflow_dispatch' && inputs.environment == 'staging' && inputs.allow_live_writes == 'YES' && inputs.allow_disposable_admin_bootstrap == 'YES' && github.ref_name == 'feature/product-edit-delete'
@@ -116,5 +124,7 @@ jobs:
           test -n "$CLOUDFLARE_REMOTE_PREVIEW_TOKEN"
           test -n "$CLOUDFLARE_ACCOUNT_ID"
           echo "Pinned append-only runner and protected credentials verified; secrets are not displayed."
+      - name: Run guarded ADMIN quarantine
+        run: node scripts/disposable-admin-disable-preview.mjs
       - name: Run append-only authenticated business and sync roundtrip
         run: node scripts/disposable-staging-d1-append-only-roundtrip.mjs
