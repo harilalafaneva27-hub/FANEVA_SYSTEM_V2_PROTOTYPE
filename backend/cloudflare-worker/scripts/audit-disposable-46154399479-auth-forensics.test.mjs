@@ -59,6 +59,6 @@ test("forensic audit columns are present in the checked-in D1 migrations", async
   ]) {
     assert.ok(migrations.includes(fragment), `Migration schema is missing: ${fragment}`);
   }
-  assert.match(script, /s\\.device_key_version AS session_key_version/);
-  assert.match(script, /d\\.key_version AS current_device_key_version/);
+  assert.match(script, /s\.device_key_version AS session_key_version/);
+  assert.match(script, /d\.key_version AS current_device_key_version/);
 });
