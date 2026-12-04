@@ -1,0 +1,868 @@
+import assert from "node:assert/strict";
+import { createHash, generateKeyPairSync, randomBytes, sign } from "node:crypto";
+import { spawn, execFileSync } from "node:child_process";
+import { mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { pathToFileURL } from "node:url";
+import {
+  assertDisposableStagingTarget,
+  createFixtureManifest,
+  buildCleanupPlan,
+} from "./disposable-staging-roundtrip-harness.mjs";
+
+const API = "https://api.cloudflare.com/client/v4";
+const WORKER_PORT = 8787;
+const WORKER_URL = `http://127.0.0.1:${WORKER_PORT}`;
+const PREVIEW_WORKER_NAME = "faneva-v2-staging-api";
+function sha256Hex(value) { return createHash("sha256").update(value).digest("hex"); }
+function requireEnv(name) {
+  const value = process.env[name];
+  if (!value) throw new Error(`Required protected environment value is missing: ${name}`);
+  return value;
+}
+
+export function redactWranglerPreviewOutput(output, secrets = []) {
+  let safe = String(output ?? "");
+  for (const secret of secrets) {
+    if (typeof secret === "string" && secret.length > 0) safe = safe.split(secret).join("[REDACTED]");
+  }
+  return safe
+    .replace(/Bearer\s+[^\s"'<>]+/gi, "Bearer [REDACTED]")
+    .replace(/(["']?)(api[_-]?token|access[_-]?token|secret|password|bootstrap[_-]?code)\1(\s*[:=]\s*)(["'])(?:(?:\\.)|(?!\4)[^\\])*\4/gi, "$1$2$1$3$4[REDACTED]$4")
+    .replace(/(api[_-]?token|access[_-]?token|secret|password|bootstrap[_-]?code)(\s*[:=]\s*)[^\s"',;]+/gi, "$1$2[REDACTED]")
+    .slice(-12000);
+}
+export function createWranglerLocalPreviewEnv(baseEnv) {
+  assert.ok(baseEnv && typeof baseEnv === "object", "Wrangler local preview environment is missing");
+  const d1Token = baseEnv.CLOUDFLARE_API_TOKEN;
+  const previewToken = baseEnv.CLOUDFLARE_REMOTE_PREVIEW_TOKEN;
+  assert.ok(typeof d1Token === "string" && d1Token.length > 0,
+    "D1 API token is required for the isolated disposable workflow");
+  assert.ok(typeof previewToken === "string" && previewToken.length > 0,
+    "Remote preview token is required for the Worker-scoped preview and remote D1 binding");
+  // Wrangler uses one API token for both the Worker-scoped preview session and remote D1 binding.
+  // Keep the D1 REST credential separate; pass only the combined D1 Edit + selected-Worker Editor
+  // credential to the local preview process. This does not create or deploy a Worker.
+  const {
+    CLOUDFLARE_API_TOKEN: _d1Token,
+    CLOUDFLARE_REMOTE_PREVIEW_TOKEN: _previewToken,
+    CLOUDFLARE_WORKER_DEPLOY_TOKEN: _legacyWorkerToken,
+    ...environment
+  } = baseEnv;
+  return { ...environment, CLOUDFLARE_API_TOKEN: previewToken };
+}
+
+export function validateInputs(input) {
+  return assertDisposableStagingTarget({
+    environment: input.environment,
+    databaseName: input.databaseName,
+    databaseId: input.databaseId,
+    confirmDatabaseName: input.confirmDatabaseName,
+    confirmDatabaseId: input.confirmDatabaseId,
+    allowLiveWrites: input.allowLiveWrites,
+  });
+}
+
+// Cleanup is allowed only after empty-target preflight and fixture setup.
+export function buildCustomerStoreAccountFixture(customerId, now, creditLimitMga = 10000) {
+  assert.match(customerId, /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i,
+    "Customer store-account fixture requires a UUID customer ID");
+  assert.ok(Number.isSafeInteger(now) && now > 0, "Customer store-account fixture timestamp is invalid");
+  assert.ok(Number.isSafeInteger(creditLimitMga) && creditLimitMga >= 0,
+    "Customer store-account credit limit must be a non-negative MGA integer");
+  return {
+    sql: "INSERT INTO business_customer_store_accounts(customer_id,store_id,credit_limit_mga,status,version,created_at,updated_at) VALUES(?,'A1',?,'ACTIVE',1,?,?)",
+    params: [customerId, creditLimitMga, now, now],
+  };
+}
+
+export function shouldVerifyDisposableD1AfterFixture({ migrationsApplied, fixtureStarted }) {
+  return migrationsApplied === true && fixtureStarted === true;
+}
+
+export async function readExpectedMigrationNames(directory = "migrations") {
+  const entries = await readdir(directory, { withFileTypes: true });
+  assert.ok(entries.every(entry => entry.isFile() && entry.name.endsWith(".sql")),
+    "Migrations directory must contain only SQL migration files");
+  const names = entries.map(entry => entry.name).sort();
+  const versions = names.map(name => Number(name.slice(0, 4)));
+  assert.equal(names.length, 8, "Expected exactly eight disposable roundtrip migrations");
+  assert.deepEqual(versions, [1, 2, 3, 4, 5, 6, 7, 8],
+    "Migration files must contain exactly the contiguous versions 0001 through 0008");
+  const approved = [
+    "0001_device_registry.sql",
+    "0002_owner_bootstrap_sessions.sql",
+    "0003_authoritative_business_ledger.sql",
+    "0004_auth_credential_hardening.sql",
+    "0005_store_attributed_customer_ledger.sql",
+    "0006_security_audit_chain.sql",
+    "0007_auth_password_hash_iterations.sql",
+    "0008_customer_store_accounts.sql",
+  ];
+  assert.deepEqual(names, approved, "Disposable runner requires the exact reviewed migration set 0001-0008");
+  return names;
+}
+
+export function verifyEmptyPreMigrationSchema(schemaObjects) {
+  assert.ok(Array.isArray(schemaObjects), "D1 sqlite_master preflight result is not an array");
+  assert.deepEqual(schemaObjects, [],
+    "Disposable D1 must have no pre-existing user schema objects before migrations");
+  return true;
+}
+
+export async function readExpectedSchemaObjects(directory = "migrations", migrationNames = null) {
+  const entries = await readdir(directory, { withFileTypes: true });
+  assert.ok(entries.every(entry => entry.isFile() && entry.name.endsWith(".sql")),
+    "Migrations directory must contain only SQL migration files");
+  const availableNames = entries.map(entry => entry.name).sort();
+  const selectedNames = migrationNames ?? availableNames;
+  assert.ok(Array.isArray(selectedNames) && selectedNames.length > 0,
+    "At least one applied migration is required to derive the expected schema");
+  assert.ok(selectedNames.every(name => availableNames.includes(name)),
+    "Applied migration history references a missing checked-out SQL file");
+  const objects = new Map();
+  const pattern = /\bCREATE\s+(?:UNIQUE\s+)?(TABLE|INDEX|VIEW|TRIGGER)\s+(?:IF\s+NOT\s+EXISTS\s+)?(?:"([^"]+)"|\[([^\]]+)\]|([A-Za-z_][A-Za-z0-9_]*))/gi;
+  for (const name of selectedNames) {
+    const sql = await readFile(join(directory, name), "utf8");
+    for (const match of sql.matchAll(pattern)) {
+      const type = match[1].toLowerCase();
+      const objectName = match.slice(2).find(Boolean);
+      assert.ok(objectName, `Could not parse a schema object name in ${name}`);
+      objects.set(`${type}:${objectName}`, { type, name: objectName });
+    }
+  }
+  // Wrangler creates and maintains this table to record the applied migration set.
+  objects.set("table:d1_migrations", { type: "table", name: "d1_migrations" });
+  return [...objects.values()].sort((a, b) =>
+    a.type.localeCompare(b.type) || a.name.localeCompare(b.name));
+}
+
+export function verifyExistingMigratedSchema(schemaObjects, expectedNames, appliedRows, expectedSchemaObjects) {
+  assert.ok(Array.isArray(schemaObjects), "D1 sqlite_master preflight result is not an array");
+  assert.ok(Array.isArray(expectedSchemaObjects), "Expected migration schema manifest is not an array");
+  const visibleObjects = schemaObjects.filter(object =>
+    typeof object?.name === "string" &&
+    !object.name.startsWith("sqlite_") &&
+    !object.name.startsWith("_cf_"));
+  const normalize = objects => objects.map(({ type, name }) => ({ type, name }))
+    .sort((a, b) => a.type.localeCompare(b.type) || a.name.localeCompare(b.name));
+  const applied = verifyAppliedMigrationPrefix(expectedNames, appliedRows);
+  assert.deepEqual(normalize(visibleObjects), normalize(expectedSchemaObjects),
+    "Existing Disposable D1 schema does not exactly match the checked-out migration files");
+  return Object.freeze({ appliedNames: applied, schemaObjects: visibleObjects.length });
+}
+
+export function verifyAppliedMigrationNames(expectedNames, appliedRows) {
+  assert.ok(Array.isArray(appliedRows), "D1 migration history is not an array");
+  const appliedNames = appliedRows.map(row => row.name).sort();
+  assert.deepEqual(appliedNames, [...expectedNames].sort(),
+    "D1 applied migration history does not exactly match the checked-out migration files");
+  return appliedNames;
+}
+
+export function verifyAppliedMigrationPrefix(expectedNames, appliedRows) {
+  assert.ok(Array.isArray(appliedRows), "D1 migration history is not an array");
+  const appliedNames = appliedRows.map(row => row.name);
+  assert.ok(appliedNames.length > 0, "D1 migration history is empty for a non-empty schema");
+  assert.ok(appliedNames.length <= expectedNames.length,
+    "D1 migration history contains migrations newer than the reviewed runner");
+  assert.deepEqual(appliedNames, expectedNames.slice(0, appliedNames.length),
+    "D1 applied migration history is not an exact contiguous prefix of reviewed migrations");
+  return appliedNames;
+}
+
+export function classifyExpiredBootstrapRows(rows, nowSeconds) {
+  assert.ok(Array.isArray(rows), "Owner bootstrap preflight result is not an array");
+  assert.ok(Number.isSafeInteger(nowSeconds) && nowSeconds > 0, "Current timestamp is invalid");
+  const seenIds = new Set();
+  return Object.freeze(rows.map(row => {
+    assert.equal(typeof row.bootstrap_id, "string");
+    assert.ok(row.bootstrap_id.length > 0, "Expired bootstrap identifier is missing");
+    assert.ok(!seenIds.has(row.bootstrap_id), "Duplicate owner bootstrap identifier was returned");
+    seenIds.add(row.bootstrap_id);
+    assert.ok(row.status === "ISSUED" || row.status === "LOCKED",
+      "Pre-existing bootstrap must be an unused ISSUED or already LOCKED record");
+    const issuedAt = Number(row.issued_at);
+    const expiresAt = Number(row.expires_at);
+    assert.ok(Number.isSafeInteger(issuedAt) && Number.isSafeInteger(expiresAt),
+      "Pre-existing bootstrap timestamps are invalid");
+    assert.equal(expiresAt, issuedAt + 1800, "Pre-existing bootstrap lifetime is invalid");
+    assert.ok(expiresAt <= nowSeconds, "Pre-existing bootstrap has not expired");
+    assert.equal(Number(row.failed_attempts), 0, "Pre-existing bootstrap has unexpected failed attempts");
+    assert.equal(Number(row.max_attempts), 5, "Pre-existing bootstrap has unexpected max attempts");
+    assert.equal(row.consumed_at, null, "Pre-existing bootstrap must not be consumed");
+    assert.equal(row.consumed_by_principal_id, null, "Pre-existing bootstrap must not have a consuming principal");
+    return Object.freeze({
+      bootstrapId: row.bootstrap_id,
+      disposition: row.status === "ISSUED" ? "LOCK_REQUIRED" : "ALREADY_LOCKED",
+    });
+  }));
+}
+
+export function verifySecurityAuditChain(events, heads) {
+  assert.ok(Array.isArray(events), "Security audit event read-back is not an array");
+  assert.ok(Array.isArray(heads) && heads.length === 1, "Security audit chain must have exactly one head row");
+  let previousHash = "0".repeat(64);
+  for (let index = 0; index < events.length; index++) {
+    const row = events[index];
+    assert.equal(Number(row.sequence), index + 1, "Security audit sequence is not contiguous");
+    assert.equal(row.previous_hash, previousHash, "Security audit previous hash does not match chain");
+    const parsedMetadata = JSON.parse(row.metadata_json);
+    const canonicalMetadata = JSON.stringify(Object.fromEntries(
+      Object.entries(parsedMetadata).sort(([a], [b]) => a.localeCompare(b)),
+    ));
+    assert.equal(row.metadata_json, canonicalMetadata, "Security audit metadata is not canonical JSON");
+    const canonical = JSON.stringify([
+      "FANEVA-SECURITY-AUDIT", 1, row.event_id, row.event_type, Number(row.occurred_at),
+      row.actor_principal_id ?? null, row.actor_device_id ?? null,
+      row.target_device_id ?? null, row.request_id ?? null, row.outcome,
+      row.metadata_json, previousHash,
+    ]);
+    const expectedHash = sha256Hex(Buffer.from(canonical, "utf8"));
+    assert.equal(row.event_hash, expectedHash, "Security audit event SHA-256 mismatch");
+    previousHash = expectedHash;
+  }
+  assert.equal(heads[0].last_event_hash, previousHash, "Security audit head hash does not match final event");
+  assert.equal(Number(heads[0].last_sequence), events.length, "Security audit head sequence does not match event count");
+  return Object.freeze({ eventCount: events.length, lastSequence: events.length, lastEventHash: previousHash });
+}
+
+async function cloudflareRequest(path, options = {}) {
+  const token = requireEnv("CLOUDFLARE_API_TOKEN");
+  const response = await fetch(API + path, {
+    ...options,
+    headers: {
+      authorization: `Bearer ${token}`,
+      "content-type": "application/json",
+      ...(options.headers ?? {}),
+    },
+  });
+  const body = await response.json().catch(() => ({}));
+  if (!response.ok || body.success !== true) {
+    const errors = Array.isArray(body.errors) ? body.errors.map(x => x.message ?? x.code).join("; ") : "";
+    throw new Error(`Cloudflare API request failed (HTTP ${response.status})${errors ? ": " + errors : ""}`);
+  }
+  return body.result;
+}
+
+export function assertPinnedCloudflareAccountId(accountId) {
+  assert.equal(accountId, "b348dbb1c44604771fe12727de99b560",
+    "Cloudflare account ID does not match the approved isolated V2 account");
+  return accountId;
+}
+
+async function verifyCloudflareIdentity(accountId, target) {
+  // The approved D1-scoped token does not need Account:Read. The protected
+  // account ID is pinned above; the D1 identity endpoint enforces D1 access.
+  assertPinnedCloudflareAccountId(accountId);
+  const database = await cloudflareRequest(`/accounts/${accountId}/d1/database/${target.databaseId}`);
+  assert.equal(database.uuid, target.databaseId, "Cloudflare D1 UUID mismatch");
+  assert.equal(database.name, target.databaseName, "Cloudflare D1 name mismatch");
+  assert.match(database.name, /^faneva-v2-disposable-[a-z0-9-]{8,48}$/,
+    "D1 target is not a disposable V2 database");
+  return Object.freeze({ accountId, databaseId: database.uuid, databaseName: database.name });
+}
+
+async function d1Query(accountId, databaseId, sql, params = []) {
+  const result = await cloudflareRequest(`/accounts/${accountId}/d1/database/${databaseId}/query`, {
+    method: "POST",
+    body: JSON.stringify({ sql, params: params.map(value => String(value)) }),
+  });
+  if (!Array.isArray(result) || result.length !== 1 || result[0].success !== true) {
+    throw new Error("Cloudflare D1 query did not return one successful result");
+  }
+  return result[0];
+}
+
+export function createRestCleanupAdapter(accountId, databaseId, manifest, queryD1 = d1Query) {
+  const allowedSteps = new Map(buildCleanupPlan(manifest).map(step => [
+    `${step.table}.${step.column}`,
+    step.values,
+  ]));
+  function validatedStep(step) {
+    const key = step && `${step.table}.${step.column}`;
+    const expectedValues = allowedSteps.get(key);
+    const valuesMatchManifest = Array.isArray(step?.values) &&
+      Array.isArray(expectedValues) &&
+      step.values.length === expectedValues.length &&
+      step.values.every((value, index) => value === expectedValues[index]);
+    if (!expectedValues || !valuesMatchManifest ||
+        step.values.some(value => typeof value !== "string" || value.length === 0)) {
+      throw new Error("Cleanup rejected a non-manifest table, column, or fixture identifier");
+    }
+    const placeholders = expectedValues.map(() => "?").join(",");
+    return { table: step.table, column: step.column, placeholders, params: [...expectedValues] };
+  }
+  return Object.freeze({
+    async deleteRows(step) {
+      const query = validatedStep(step);
+      await queryD1(accountId, databaseId,
+        `DELETE FROM ${query.table} WHERE ${query.column} IN (${query.placeholders})`, query.params);
+    },
+    async countRows(step) {
+      const query = validatedStep(step);
+      const result = await queryD1(accountId, databaseId,
+        `SELECT COUNT(*) AS count FROM ${query.table} WHERE ${query.column} IN (${query.placeholders})`, query.params);
+      return Number(result.results?.[0]?.count ?? NaN);
+    },
+  });
+}
+
+function makeSignedRequest(method, pathname, body, deviceId, privateKey, nonce, token) {
+  const timestamp = Math.floor(Date.now() / 1000).toString().padStart(10, "0");
+  const bytes = Buffer.from(body, "utf8");
+  const canonical = [
+    "FANEVA-V2-REQUEST", "1", method.toUpperCase(), pathname, timestamp,
+    nonce, deviceId, sha256Hex(bytes),
+  ].join("\n");
+  const signature = sign("sha256", Buffer.from(canonical, "utf8"), privateKey).toString("base64url");
+  const headers = {
+    "content-type": "application/json",
+    "X-Faneva-Device-Id": deviceId,
+    "X-Faneva-Timestamp": timestamp,
+    "X-Faneva-Nonce": nonce,
+    "X-Faneva-Signature": signature,
+  };
+  if (token) headers.authorization = `Bearer ${token}`;
+  const init = { method, headers };
+  if (method !== "GET") init.body = body;
+  return { url: WORKER_URL + pathname, init };
+}
+
+async function workerCall(method, pathname, body, deviceId, privateKey, nonce, token) {
+  const request = makeSignedRequest(method, pathname, body, deviceId, privateKey, nonce, token);
+  const response = await fetch(request.url, request.init);
+  const payload = await response.json().catch(() => ({}));
+  return { status: response.status, payload };
+}
+
+async function waitForWorker(child) {
+  for (let attempt = 0; attempt < 60; attempt++) {
+    if (child.exitCode !== null) throw new Error("Wrangler local preview exited before health check");
+    try {
+      const response = await fetch(WORKER_URL + "/health");
+      const payload = await response.json();
+      if (response.status === 200 && payload.environment === "staging") return;
+    } catch {}
+    await new Promise(resolve => setTimeout(resolve, 2000));
+  }
+  throw new Error("Wrangler local preview health check timed out");
+}
+
+export function makeTemporaryWranglerConfig(original, databaseName, databaseId, runId, previewWorkerName = null) {
+  const mainDatabaseName = "faneva-v2-staging-db";
+  const mainDatabaseId = "db0a27e3-898c-4116-8730-7bd1da0a1a10";
+  const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+  if (!/^faneva-v2-disposable-[a-z0-9-]{8,48}$/.test(databaseName) ||
+      !uuidPattern.test(databaseId) || databaseId.toLowerCase() === mainDatabaseId ||
+      !uuidPattern.test(runId)) {
+    throw new Error("Refusing temporary Wrangler config for a non-disposable or main-staging D1 target");
+  }
+  const count = (pattern, value) => (value.match(pattern) ?? []).length;
+  const d1BlockPattern = /^\s*\[\[d1_databases\]\]\s*$/gm;
+  const bindingPattern = /^\s*binding\s*=\s*"DB"\s*$/gm;
+  const namePattern = /^name\s*=\s*"[^"]+"\s*$/gm;
+  const dbNamePattern = /^\s*database_name\s*=\s*"([^"]+)"\s*$/gm;
+  const dbIdPattern = /^\s*database_id\s*=\s*"([^"]+)"\s*$/gm;
+  const remoteSettingPattern = /^\s*remote\s*=\s*(?:true|false)\s*$/gm;
+  if (count(d1BlockPattern, original) !== 1 ||
+      count(bindingPattern, original) !== 1 ||
+      count(namePattern, original) !== 1 ||
+      count(dbNamePattern, original) !== 1 ||
+      count(dbIdPattern, original) !== 1 || count(remoteSettingPattern, original) !== 0) {
+    throw new Error("Unexpected Wrangler D1 binding layout; refusing automatic rewrite");
+  }
+  const configuredName = original.match(/^\s*database_name\s*=\s*"([^"]+)"\s*$/m)?.[1];
+  const configuredId = original.match(/^\s*database_id\s*=\s*"([^"]+)"\s*$/m)?.[1];
+  if (configuredName !== mainDatabaseName || configuredId !== "REPLACE_WITH_VERIFIED_STAGING_DATABASE_ID") {
+    throw new Error("Source wrangler.toml does not match the independently pinned main-staging D1; refusing rewrite");
+  }
+  const generatedPreviewName = `faneva-v2-disposable-preview-${runId.slice(0, 12)}`;
+  if (previewWorkerName !== null) {
+    assert.equal(previewWorkerName, "faneva-v2-staging-api",
+      "Worker-scoped preview must target the existing approved staging Worker");
+    const configuredWorkerName = original.match(/^name\s*=\s*"([^"]+)"\s*$/m)?.[1];
+    assert.equal(configuredWorkerName, previewWorkerName,
+      "Source Wrangler config must already identify the approved existing staging Worker");
+  }
+  const selectedPreviewName = previewWorkerName ?? generatedPreviewName;
+  const rewritten = original
+    .replace(namePattern, `name = "${selectedPreviewName}"`)
+    .replace(dbNamePattern, `database_name = "${databaseName}"`)
+    .replace(dbIdPattern, `database_id = "${databaseId}"`)
+    .replace(bindingPattern, "$&\nremote = true");
+  const outputWorkerNames = rewritten.match(/^name\s*=\s*"[^"]+"\s*$/gm) ?? [];
+  const outputNames = rewritten.match(/^\s*database_name\s*=\s*"[^"]+"\s*$/gm) ?? [];
+  const outputIds = rewritten.match(/^\s*database_id\s*=\s*"[^"]+"\s*$/gm) ?? [];
+  if (count(remoteSettingPattern, rewritten) !== 1 || rewritten.includes(mainDatabaseId) || rewritten.includes(mainDatabaseName) ||
+      outputWorkerNames.length !== 1 || outputWorkerNames[0] !== `name = "${selectedPreviewName}"` ||
+      outputNames.length !== 1 || !outputNames[0].includes(databaseName) ||
+      outputIds.length !== 1 || !outputIds[0].includes(databaseId)) {
+    throw new Error("Temporary Wrangler config failed disposable-only post-rewrite verification");
+  }
+  return rewritten;
+}
+
+async function applyMigrations(databaseName, configPath) {
+  const args = ["--yes", "wrangler@4.168.0", "d1", "migrations", "apply", databaseName,
+    "--remote", "--config", configPath];
+  execFileSync("npx", args, { stdio: "inherit", env: process.env });
+}
+
+export function checkResult(result, expectedStatus, label) {
+  assert.equal(result.status, expectedStatus, `${label}: unexpected HTTP status; response=${JSON.stringify(result.payload)}`);
+  return result.payload;
+}
+
+export function verifyAppendOnlyBaseline({
+  tableCounts, bootstrapRows, events, heads, foreignKeyViolations, nowSeconds,
+}) {
+  assert.ok(tableCounts && typeof tableCounts === "object" && !Array.isArray(tableCounts),
+    "Append-only baseline table counts are missing");
+  for (const [table, count] of Object.entries(tableCounts)) {
+    assert.match(table, /^[a-z_]+$/);
+    assert.ok(Number.isSafeInteger(count) && count >= 0 && count <= 100000,
+      "Append-only baseline contains an invalid or unexpectedly large table count");
+  }
+  assert.ok(Array.isArray(bootstrapRows), "Bootstrap baseline rows are missing");
+  assert.ok(Number.isSafeInteger(nowSeconds) && nowSeconds > 0, "Baseline timestamp is invalid");
+  for (const row of bootstrapRows) {
+    assert.ok(row.status === "LOCKED" || row.status === "CONSUMED",
+      "Existing bootstrap rows must be locked or consumed; refusing to proceed");
+    assert.ok(Number(row.expires_at) <= nowSeconds,
+      "Existing bootstrap row is not expired; refusing to proceed");
+    assert.ok(Number.isSafeInteger(Number(row.failed_attempts)) && Number(row.failed_attempts) >= 0 &&
+      Number(row.failed_attempts) <= 5, "Existing bootstrap failure count is invalid");
+    assert.equal(Number(row.max_attempts), 5, "Existing bootstrap attempt limit is unexpected");
+    if (row.status === "CONSUMED") assert.ok(row.consumed_at !== null,
+      "Consumed bootstrap must have a consumption timestamp");
+    if (row.status === "LOCKED") assert.equal(row.consumed_at, null,
+      "Locked historical bootstrap must not be marked consumed");
+  }
+  assert.ok(Array.isArray(foreignKeyViolations), "Foreign-key preflight result is missing");
+  assert.equal(foreignKeyViolations.length, 0,
+    "Existing disposable D1 has foreign-key violations; refusing append-only test");
+  const chain = verifySecurityAuditChain(events, heads);
+  return Object.freeze({
+    tableCount: Object.keys(tableCounts).length,
+    existingBootstrapRows: bootstrapRows.length,
+    auditEventCount: chain.eventCount,
+    foreignKeyViolations: 0,
+  });
+}
+
+async function main() {
+  const target = validateInputs({
+    environment: requireEnv("INPUT_ENVIRONMENT"),
+    databaseName: requireEnv("INPUT_DATABASE_NAME"),
+    databaseId: requireEnv("INPUT_DATABASE_ID"),
+    confirmDatabaseName: requireEnv("INPUT_CONFIRM_DATABASE_NAME"),
+    confirmDatabaseId: requireEnv("INPUT_CONFIRM_DATABASE_ID"),
+    allowLiveWrites: requireEnv("INPUT_ALLOW_LIVE_WRITES"),
+  });
+  // Validate the D1-only credential before any D1 write or remote binding connection.
+  createWranglerLocalPreviewEnv(process.env);
+  const accountId = requireEnv("CLOUDFLARE_ACCOUNT_ID");
+  assert.match(accountId, /^[0-9a-f]{32}$/i, "Cloudflare account ID format is invalid");
+  const identity = await verifyCloudflareIdentity(accountId, target);
+  console.log("DISPOSABLE_D1_ACCOUNT_AND_DATABASE_IDENTITY=PASS");
+
+  const runId = crypto.randomUUID();
+  const { publicKey, privateKey } = generateKeyPairSync("ec", { namedCurve: "prime256v1" });
+  const spki = publicKey.export({ format: "der", type: "spki" });
+  const deviceId = `dev_${sha256Hex(spki)}`;
+  const username = `rt_admin_${runId.replaceAll("-", "").slice(0, 12)}`;
+  const manifestBase = await createFixtureManifest(runId, { deviceId, username, requestNonceCount: 12 });
+  const password = randomBytes(24).toString("base64url");
+  const bootstrapCode = randomBytes(32).toString("base64url");
+  const bootstrapDigest = sha256Hex(Buffer.from(bootstrapCode, "utf8"));
+  const issuedAt = Math.floor(Date.now() / 1000);
+  const bootstrapId = manifestBase.bootstrapId;
+  const nonces = [...manifestBase.requestNonces];
+  const nextNonce = () => {
+    const nonce = nonces.shift();
+    if (!nonce) throw new Error("Fixture request nonce manifest exhausted");
+    return nonce;
+  };
+
+  const tempDir = await mkdtemp(join(tmpdir(), "faneva-disposable-d1-"));
+  const configPath = join(process.cwd(), ".wrangler-disposable-" + runId + ".toml");
+  let preview = null;
+  let migrationsApplied = false;
+  let fixtureStarted = false;
+  let manifest = {
+    ...manifestBase,
+    username,
+    bootstrapId,
+  };
+  let testFailure = null;
+  let cleanupFailure = null;
+
+  try {
+    const originalConfig = await readFile("wrangler.toml", "utf8");
+    await writeFile(configPath, makeTemporaryWranglerConfig(
+      originalConfig, identity.databaseName, identity.databaseId, runId, PREVIEW_WORKER_NAME,
+    ), { mode: 0o600 });
+    const expectedMigrationNames = await readExpectedMigrationNames();
+
+    // Read-only preflight supports exactly two safe states:
+    // (1) an empty target, where Wrangler applies the eight reviewed migrations;
+    // (2) an already-migrated target whose full schema and migration history
+    // exactly match the checked-out SQL files. No schema mutation or reset is
+    // attempted for any other state. Cloudflare-owned _cf_* objects are ignored.
+    const preMigrationSchema = await d1Query(accountId, identity.databaseId,
+      "SELECT type,name FROM sqlite_master WHERE name NOT LIKE 'sqlite_%' ORDER BY type,name");
+    const visibleSchema = preMigrationSchema.results.filter(object =>
+      typeof object?.name === "string" && !object.name.startsWith("_cf_"));
+    if (visibleSchema.length === 0) {
+      verifyEmptyPreMigrationSchema(visibleSchema);
+      console.log("DISPOSABLE_D1_PRE_MIGRATION_EMPTY_SCHEMA=PASS")    // Append-only mode: preserve all pre-existing auth/business rows. The selected
+    // D1 already contains an audited ADMIN/device and prior failed-run fixtures.
+    // Require only quarantined historical bootstrap records, a valid audit chain,
+    // and zero FK violations before creating fresh UUID-scoped fixtures.
+    const bootstrapRows = await d1Query(accountId, identity.databaseId,
+      "SELECT status,expires_at,failed_attempts,max_attempts,consumed_at FROM owner_bootstrap ORDER BY issued_at");
+    const tableNames = [
+      "owner_bootstrap", "auth_principals", "auth_sessions", "auth_store_grants",
+      "device_registry", "request_nonces", "auth_login_throttles", "business_products",
+      "business_customers", "business_customer_store_accounts", "business_stock",
+      "business_sales", "business_sale_lines", "business_customer_ledger",
+      "business_debt_payments", "business_transfers", "business_stock_movements",
+      "sync_events", "sync_mutations", "sync_entity_versions", "security_audit_events",
+    ];
+    const baselineCounts = {};
+    for (const table of tableNames) {
+      const result = await d1Query(accountId, identity.databaseId,
+        `SELECT COUNT(*) AS count FROM ${table}`);
+      baselineCounts[table] = Number(result.results?.[0]?.count ?? NaN);
+    }
+    const [baselineEvents, baselineHead, baselineFk] = await Promise.all([
+      d1Query(accountId, identity.databaseId,
+        "SELECT sequence,event_id,event_type,occurred_at,actor_principal_id,actor_device_id,target_device_id,request_id,outcome,metadata_json,previous_hash,event_hash FROM security_audit_events ORDER BY sequence"),
+      d1Query(accountId, identity.databaseId,
+        "SELECT last_event_hash,last_sequence FROM security_audit_head WHERE singleton_id=1"),
+      d1Query(accountId, identity.databaseId, "PRAGMA foreign_key_check"),
+    ]);
+    verifyAppendOnlyBaseline({
+      tableCounts: baselineCounts,
+      bootstrapRows: bootstrapRows.results,
+      events: baselineEvents.results,
+      heads: baselineHead.results,
+      foreignKeyViolations: baselineFk.results,
+      nowSeconds: Math.floor(Date.now() / 1000),
+    });
+    console.log("DISPOSABLE_D1_APPEND_ONLY_BASELINE=PASS");
+    console.log("DISPOSABLE_D1_EXISTING_ROWS_PRESERVED=" + JSON.stringify(baselineCounts));
+    console.log("DISPOSABLE_D1_BASELINE_AUDIT_CHAIN_AND_FK=PASS");
+
+reated_at")).results,
+      securityAuditHead: (await d1Query(accountId, identity.databaseId,
+        "SELECT last_event_hash,last_sequence FROM security_audit_head WHERE singleton_id=1")).results,
+    };
+    assert.equal(preFixtureRecords.securityAuditHead?.length, 1, "Security audit head singleton is missing");
+    assert.equal(preFixtureRecords.securityAuditHead[0].last_event_hash, "0".repeat(64),
+      "Disposable D1 security audit chain must be pristine before fixture setup");
+    assert.equal(Number(preFixtureRecords.securityAuditHead[0].last_sequence), 0,
+      "Disposable D1 security audit sequence must start at zero");
+    console.log("DISPOSABLE_D1_PRE_FIXTURE_RECORDS=" + JSON.stringify({
+      ownerBootstrap: preFixtureRecords.ownerBootstrap.map(row => ({
+        reference: sha256Hex(String(row.bootstrap_id)).slice(0, 12),
+        status: row.status,
+        issuedAt: row.issued_at,
+        expiresAt: row.expires_at,
+      })),
+      deviceRegistry: preFixtureRecords.deviceRegistry,
+      requestNonces: preFixtureRecords.requestNonces,
+      securityAuditHead: preFixtureRecords.securityAuditHead,
+    }));
+    assert.equal(preFixtureRecords.ownerBootstrap.length, bootstrapDisposition.length,
+      "Owner bootstrap record count changed after preflight");
+    const expectedBootstrapIds = bootstrapDisposition.map(row => row.bootstrapId).sort();
+    const actualBootstrapIds = preFixtureRecords.ownerBootstrap.map(row => row.bootstrap_id).sort();
+    assert.deepEqual(actualBootstrapIds, expectedBootstrapIds,
+      "Owner bootstrap records changed after preflight");
+    const verifiedBootstrapRows = classifyExpiredBootstrapRows(
+      preFixtureRecords.ownerBootstrap, Math.floor(Date.now() / 1000));
+    assert.ok(verifiedBootstrapRows.every(row => row.disposition === "ALREADY_LOCKED"),
+      "Every pre-existing expired bootstrap record must be LOCKED before fixture setup");
+    assert.equal(Number(existing.results?.[0]?.count), 0,
+      "Disposable D1 auth, business, and sync fixture tables must be empty before fixture setup");
+
+    preview = spawn("npx", ["--yes", "wrangler@4.168.0", "dev", "--ip", "127.0.0.1",
+      "--port", String(WORKER_PORT), "--config", configPath], {
+      stdio: ["ignore", "pipe", "pipe"],
+      // Isolate Wrangler and its workerd descendants so timeout/error cleanup
+      // can terminate the entire preview process tree on the Linux runner.
+      detached: process.platform !== "win32",
+      // Worker code runs locally; only the explicitly pinned disposable D1 binding is remote.
+      // No temporary Worker is created or deployed, so Workers Scripts permissions are unnecessary.
+      env: { ...createWranglerLocalPreviewEnv(process.env), FANEVA_ENVIRONMENT: "staging" },
+    });
+    let previewLog = "";
+    preview.stdout.on("data", chunk => { previewLog = (previewLog + chunk.toString()).slice(-12000); });
+    preview.stderr.on("data", chunk => { previewLog = (previewLog + chunk.toString()).slice(-12000); });
+    try {
+      await waitForWorker(preview);
+    } catch (error) {
+      // Wrangler output is diagnostic data, never trusted as safe for CI logs.
+      // Redact protected values and common credential forms before emitting it.
+      const safeLog = redactWranglerPreviewOutput(previewLog, [
+        process.env.CLOUDFLARE_API_TOKEN,
+        process.env.CLOUDFLARE_REMOTE_PREVIEW_TOKEN,
+        process.env.CLOUDFLARE_WORKER_DEPLOY_TOKEN,
+        process.env.CLOUDFLARE_ACCOUNT_ID,
+      ]);
+      console.error("DISPOSABLE_D1_WRANGLER_PREVIEW_DIAGNOSTIC=" + JSON.stringify({
+        failure: error instanceof Error ? error.message : "unknown preview failure",
+        exitCode: preview.exitCode,
+        signalCode: preview.signalCode,
+        output: safeLog || "[Wrangler produced no captured output]",
+      }));
+      throw error;
+    }
+    console.log("DISPOSABLE_D1_REMOTE_PREVIEW_HEALTH=PASS");
+    fixtureStarted = true;
+    // Only begin fixture tracking after the preview is healthy and the INSERT succeeds.
+    const insertedBootstrap = await d1Query(accountId, identity.databaseId,
+      "INSERT INTO owner_bootstrap (bootstrap_id,code_sha256_hex,status,issued_at,expires_at,failed_attempts,max_attempts) VALUES (?,?, 'ISSUED', ?, ?, 0, 5)",
+      [bootstrapId, bootstrapDigest, issuedAt, issuedAt + 1800]);
+    assert.equal(insertedBootstrap.meta?.changes, 1, "One-time bootstrap fixture was not inserted");
+
+    manifest = { ...manifest, deviceId };
+    const enrollmentBody = JSON.stringify({ deviceId, publicKeySpkiB64Url: spki.toString("base64url") });
+    const enrollmentNonce = nextNonce();
+    const enrollment = await workerCall("POST", "/v1/devices/enroll", enrollmentBody,
+      deviceId, privateKey, enrollmentNonce);
+    const enrollmentJson = checkResult(enrollment, 202, "device enrollment");
+    assert.equal(enrollmentJson.enrollmentStatus, "PENDING_OWNER_VERIFICATION");
+    const replayEnrollment = await workerCall("POST", "/v1/devices/enroll", enrollmentBody,
+      deviceId, privateKey, enrollmentNonce);
+    assert.equal(replayEnrollment.status, 409, "Enrollment nonce replay must be rejected");
+    assert.equal(replayEnrollment.payload.error, "REPLAY_DETECTED");
+    console.log("DISPOSABLE_D1_DEVICE_ENROLLMENT_PENDING=PASS");
+
+    const bootstrapBody = JSON.stringify({
+      bootstrapCode, username, password, displayName: "Disposable Roundtrip ADMIN",
+    });
+    const bootstrap = await workerCall("POST", "/v1/auth/bootstrap", bootstrapBody,
+      deviceId, privateKey, nextNonce());
+    if (bootstrap.status !== 201) {
+      // Read-only, redacted diagnostics: never log bootstrap code, password, token,
+      // request nonce, raw device key, or full principal identifiers.
+      const [bootstrapState, principalState, deviceState, nonceState, throttleState, auditState, sessionState, grantState, auditEventState] = await Promise.all([
+        d1Query(accountId, identity.databaseId,
+          "SELECT status,failed_attempts,expires_at,consumed_at FROM owner_bootstrap WHERE bootstrap_id=?",
+          [bootstrapId]),
+        d1Query(accountId, identity.databaseId,
+          "SELECT COUNT(*) AS count FROM auth_principals WHERE created_by_bootstrap_id=?",
+          [bootstrapId]),
+        d1Query(accountId, identity.databaseId,
+          "SELECT status,key_version,enrolled_at FROM device_registry WHERE device_id=?",
+          [deviceId]),
+        d1Query(accountId, identity.databaseId,
+          "SELECT COUNT(*) AS count FROM request_nonces WHERE device_id=?",
+          [deviceId]),
+        d1Query(accountId, identity.databaseId,
+          "SELECT failed_attempts,locked_until FROM auth_login_throttles WHERE throttle_key_sha256=?",
+          [sha256Hex(Buffer.from("owner-bootstrap:" + deviceId, "utf8"))]),
+        d1Query(accountId, identity.databaseId,
+          "SELECT last_sequence FROM security_audit_head WHERE singleton_id=1"),
+        d1Query(accountId, identity.databaseId,
+          "SELECT COUNT(*) AS count FROM auth_sessions WHERE device_id=?",
+          [deviceId]),
+        d1Query(accountId, identity.databaseId,
+          "SELECT COUNT(*) AS count FROM auth_store_grants WHERE principal_id IN (SELECT principal_id FROM auth_principals WHERE created_by_bootstrap_id=?)",
+          [bootstrapId]),
+        d1Query(accountId, identity.databaseId,
+          "SELECT COUNT(*) AS count FROM security_audit_events WHERE event_type='OWNER_BOOTSTRAP_COMPLETED' AND actor_device_id=?",
+          [deviceId]),
+      ]);
+      console.error("DISPOSABLE_D1_BOOTSTRAP_SAFE_DIAGNOSTIC=" + JSON.stringify({
+        httpStatus: bootstrap.status,
+        errorCode: typeof bootstrap.payload?.error === "string" ? bootstrap.payload.error : "UNKNOWN",
+        failedBatchSteps: Array.isArray(bootstrap.payload?.failedSteps)
+          ? bootstrap.payload.failedSteps.filter(step => typeof step === "string" && /^[a-z0-9_]+$/.test(step)).slice(0, 16)
+          : [],
+        bootstrap: bootstrapState.results?.[0] ?? null,
+        principalCount: Number(principalState.results?.[0]?.count ?? 0),
+        device: deviceState.results?.[0] ?? null,
+        nonceCount: Number(nonceState.results?.[0]?.count ?? 0),
+        throttle: throttleState.results?.[0] ?? null,
+        auditSequence: Number(auditState.results?.[0]?.last_sequence ?? -1),
+        sessionCount: Number(sessionState.results?.[0]?.count ?? -1),
+        storeGrantCount: Number(grantState.results?.[0]?.count ?? -1),
+        bootstrapAuditEventCount: Number(auditEventState.results?.[0]?.count ?? -1),
+      }));
+    }
+    const bootstrapJson = checkResult(bootstrap, 201, "owner bootstrap");
+    assert.equal(bootstrapJson.principal?.role, "ADMIN");
+    assert.equal(bootstrapJson.principal?.username, username);
+    manifest = { ...manifest, principalId: bootstrapJson.principal.principalId };
+
+    const loginBody = JSON.stringify({ username, password });
+    const login = await workerCall("POST", "/v1/auth/login", loginBody,
+      deviceId, privateKey, nextNonce());
+    const loginJson = checkResult(login, 200, "ADMIN login");
+    const accessToken = loginJson.session?.accessToken;
+    assert.match(accessToken ?? "", /^[A-Za-z0-9_-]{43}$/);
+    assert.equal(loginJson.principal?.role, "ADMIN");
+    console.log("DISPOSABLE_D1_OWNER_BOOTSTRAP_AND_LOGIN=PASS");
+
+    const session = await workerCall("GET", "/v1/auth/session", "",
+      deviceId, privateKey, nextNonce(), accessToken);
+    checkResult(session, 200, "authenticated session validation");
+    console.log("DISPOSABLE_D1_AUTHENTICATED_SESSION=PASS");
+
+    const now = Math.floor(Date.now() / 1000);
+    await d1Query(accountId, identity.databaseId,
+      "INSERT INTO business_products(product_id,product_code,name,category,purchase_price_mga,selling_price_mga,is_active,version,created_at,updated_at) VALUES(?,?,?,'TEST',500,1000,1,1,?,?)",
+      [manifest.productId, `RT-${runId.slice(0, 8)}`, "Disposable roundtrip product", now, now]);
+    await d1Query(accountId, identity.databaseId,
+      "INSERT INTO business_customers(customer_id,display_name,phone,address,credit_limit_mga,version,created_at,updated_at) VALUES(?,?, '', '', 10000,1,?,?)",
+      [manifest.customerId, "Disposable roundtrip customer", now, now]);
+    const customerStoreAccount = buildCustomerStoreAccountFixture(manifest.customerId, now);
+    await d1Query(accountId, identity.databaseId, customerStoreAccount.sql, customerStoreAccount.params);
+    await d1Query(accountId, identity.databaseId,
+      "INSERT INTO business_stock(store_id,product_id,quantity,version,updated_at) VALUES('A1',?,20,1,?),('A2',?,5,1,?)",
+      [manifest.productId, now, manifest.productId, now]);
+    console.log("DISPOSABLE_D1_FIXTURE_MASTER_DATA=PASS");
+
+    const saleMutation = {
+      mutationId: manifest.mutationIds[0], idempotencyKey: manifest.idempotencyKeys[0],
+      entityType: "SALE", action: "CREATE", entityId: manifest.saleId, expectedVersion: 0, storeId: "A1",
+      payload: { saleNumber: `RT-${runId.slice(0, 12)}`, storeId: "A1", customerId: manifest.customerId,
+        saleType: "CREDIT", paidMga: 0, paymentMethod: "CASH",
+        items: [{ productId: manifest.productId, quantity: 2 }] },
+    };
+    const push = async mutation => workerCall("POST", "/v1/sync/push",
+      JSON.stringify({ protocolVersion: 1, mutations: [mutation] }), deviceId, privateKey, nextNonce(), accessToken);
+    const saleResponse = await push(saleMutation);
+    const saleResult = checkResult(saleResponse, 200, "SALE push");
+    const saleOutcome = saleResult.results?.[0] ?? null;
+    console.log("DISPOSABLE_D1_SALE_RESPONSE=" + JSON.stringify({
+      httpStatus: saleResponse.status,
+      status: typeof saleOutcome?.status === "string" ? saleOutcome.status : "UNKNOWN",
+      errorCode: typeof saleOutcome?.error === "string" && /^[A-Z0-9_]+$/.test(saleOutcome.error)
+        ? saleOutcome.error : "NONE",
+    }));
+    assert.equal(saleOutcome?.status, "APPLIED", "SALE was not applied");
+    const saleReplay = checkResult(await push(saleMutation), 200, "SALE idempotency replay");
+    assert.equal(saleReplay.results?.[0]?.status, "APPLIED");
+    assert.equal(saleReplay.results?.[0]?.replayed, true, "SALE replay did not return the stored response");
+    console.log("DISPOSABLE_D1_AUTHENTICATED_SALE_AND_REPLAY=PASS");
+
+    const transferMutation = {
+      mutationId: manifest.mutationIds[1], idempotencyKey: manifest.idempotencyKeys[1],
+      entityType: "TRANSFER", action: "CREATE", entityId: manifest.transferId, expectedVersion: 0, storeId: "A1",
+      payload: { productId: manifest.productId, fromStoreId: "A1", toStoreId: "A2",
+        quantity: 3, reason: "disposable authenticated roundtrip" },
+    };
+    const transferResult = checkResult(await push(transferMutation), 200, "TRANSFER push");
+    assert.equal(transferResult.results?.[0]?.status, "APPLIED", "TRANSFER was not applied");
+    console.log("DISPOSABLE_D1_AUTHENTICATED_TRANSFER=PASS");
+
+    const paymentMutation = {
+      mutationId: manifest.mutationIds[2], idempotencyKey: manifest.idempotencyKeys[2],
+      entityType: "DEBT_PAYMENT", action: "CREATE", entityId: manifest.paymentId, expectedVersion: 0, storeId: "A1",
+      payload: { customerId: manifest.customerId, amountMga: 500, paymentMethod: "CASH",
+        note: "disposable authenticated roundtrip" },
+    };
+    const paymentResult = checkResult(await push(paymentMutation), 200, "DEBT_PAYMENT push");
+    assert.equal(paymentResult.results?.[0]?.status, "APPLIED", "DEBT_PAYMENT was not applied");
+    console.log("DISPOSABLE_D1_AUTHENTICATED_DEBT_PAYMENT=PASS");
+
+    const pullBody = JSON.stringify({ afterCursor: 0, limit: 200, storeId: "A1" });
+    const pull = checkResult(await workerCall("POST", "/v1/sync/pull", pullBody,
+      deviceId, privateKey, nextNonce(), accessToken), 200, "authenticated sync pull");
+    assert.ok(Array.isArray(pull.events));
+    assert.ok(pull.events.some(event => event.entityType === "SALE" && event.entityId === manifest.saleId));
+    assert.ok(pull.events.some(event => event.entityType === "TRANSFER" && event.entityId === manifest.transferId));
+    assert.ok(pull.events.some(event => event.entityType === "DEBT_PAYMENT" && event.entityId === manifest.paymentId));
+    console.log("DISPOSABLE_D1_AUTHENTICATED_PULL=PASS");
+
+    const saleCount = await d1Query(accountId, identity.databaseId,
+      "SELECT COUNT(*) AS count FROM business_sales WHERE sale_id=?", [manifest.saleId]);
+    const transferCount = await d1Query(accountId, identity.databaseId,
+      "SELECT COUNT(*) AS count FROM business_transfers WHERE transfer_id=?", [manifest.transferId]);
+    const paymentCount = await d1Query(accountId, identity.databaseId,
+      "SELECT COUNT(*) AS count FROM business_debt_payments WHERE payment_id=?", [manifest.paymentId]);
+    const mutationCount = await d1Query(accountId, identity.databaseId,
+      "SELECT COUNT(*) AS count FROM sync_mutations WHERE principal_id=? AND device_id=? AND idempotency_key IN (?,?,?)",
+      [manifest.principalId, deviceId, ...manifest.idempotencyKeys]);
+    const eventCount = await d1Query(accountId, identity.databaseId,
+      "SELECT COUNT(*) AS count FROM sync_events WHERE entity_id IN (?,?,?)",
+      [manifest.saleId, manifest.transferId, manifest.paymentId]);
+    const debt = await d1Query(accountId, identity.databaseId,
+      "SELECT COALESCE(SUM(delta_mga),0) AS balance FROM business_customer_ledger WHERE customer_id=?", [manifest.customerId]);
+    const stock = await d1Query(accountId, identity.databaseId,
+      "SELECT store_id,quantity FROM business_stock WHERE product_id=? ORDER BY store_id", [manifest.productId]);
+    assert.equal(saleCount.results?.[0]?.count, 1, "SALE must be persisted once");
+    assert.equal(transferCount.results?.[0]?.count, 1, "TRANSFER must be persisted once");
+    assert.equal(paymentCount.results?.[0]?.count, 1, "DEBT_PAYMENT must be persisted once");
+    assert.equal(Number(mutationCount.results?.[0]?.count), 3, "Exactly three durable idempotency records must exist");
+    assert.equal(Number(eventCount.results?.[0]?.count), 4, "SALE, two TRANSFER legs, and DEBT_PAYMENT events must exist");
+    assert.equal(Number(debt.results?.[0]?.balance), 1500, "Ledger balance after partial payment is incorrect");
+    assert.deepEqual(stock.results?.map(row => [row.store_id, Number(row.quantity)]), [["A1", 15], ["A2", 8]]);
+    console.log("DISPOSABLE_D1_BUSINESS_STATE_AND_IDEMPOTENCY_READBACK=PASS");
+  } catch (error) {
+    testFailure = error;
+  } finally {
+    if (preview) {
+      const child = preview;
+      const signalTree = signal => {
+        try {
+          if (process.platform !== "win32" && child.pid) process.kill(-child.pid, signal);
+          else child.kill(signal);
+        } catch {}
+      };
+      await new Promise(resolve => {
+        let settled = false;
+        const finish = () => { if (!settled) { settled = true; clearTimeout(timeout); resolve(); } };
+        const timeout = setTimeout(() => { signalTree("SIGKILL"); finish(); }, 5000);
+        child.once("exit", finish);
+        signalTree("SIGTERM");
+      });
+      preview = null;
+    }
+    if (shouldVerifyDisposableD1AfterFixture({ migrationsApplied, fixtureStarted })) {
+      let auditFailure = null;
+      let auditVerified = false;
+      try {
+        const [events, heads, fk] = await Promise.all([
+          d1Query(accountId, identity.databaseId,
+            "SELECT sequence,event_id,event_type,occurred_at,actor_principal_id,actor_device_id,target_device_id,request_id,outcome,metadata_json,previous_hash,event_hash FROM security_audit_events ORDER BY sequence"),
+          d1Query(accountId, identity.databaseId,
+            "SELECT last_event_hash,last_sequence FROM security_audit_head WHERE singleton_id=1"),
+          d1Query(accountId, identity.databaseId, "PRAGMA foreign_key_check"),
+        ]);
+        verifySecurityAuditChain(events.results, heads.results);
+        assert.equal(fk.results?.length ?? 0, 0, "Foreign-key violations exist before disposable cleanup");
+        auditVerified = true;
+        console.log("DISPOSABLE_D1_SECURITY_AUDIT_CHAIN_VERIFIED=PASS");
+      } catch (error) {
+        auditFailure = error;
+      }
+      console.log("DISPOSABLE_D1_DELETE_GATE=REMOVED; DATABASE_PRESERVED");
+      if (!auditVerified) {
+        cleanupFailure = new Error("Audit chain or foreign-key verification failed; disposable D1 preserved as evidence");
+      }
+      if (auditFailure && !cleanupFailure) cleanupFailure = auditFailure;
+    }
+    await rm(tempDir, { recursive: true, force: true });
+    await rm(configPath, { force: true });
+  }
+
+  if (testFailure && cleanupFailure) throw new AggregateError([testFailure, cleanupFailure],
+    "Authenticated round-trip failed and cleanup was not verified");
+  if (cleanupFailure) throw cleanupFailure;
+  if (testFailure) throw testFailure;
+  console.log("DISPOSABLE_D1_AUTHENTICATED_ROUNDTRIP=SUCCESS");
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
+  main().catch(error => {
+    console.error(error instanceof Error ? error.message : String(error));
+    process.exitCode = 1;
+  });
+}
