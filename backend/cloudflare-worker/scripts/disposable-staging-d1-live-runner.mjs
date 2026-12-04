@@ -369,6 +369,9 @@ export function makeTemporaryWranglerConfig(original, databaseName, databaseId, 
   if (previewWorkerName !== null) {
     assert.equal(previewWorkerName, "faneva-v2-staging-api",
       "Worker-scoped preview must target the existing approved staging Worker");
+    const configuredWorkerName = original.match(/^name\s*=\s*"([^"]+)"\s*$/m)?.[1];
+    assert.equal(configuredWorkerName, previewWorkerName,
+      "Source Wrangler config must already identify the approved existing staging Worker");
   }
   const selectedPreviewName = previewWorkerName ?? generatedPreviewName;
   const rewritten = original
@@ -376,10 +379,12 @@ export function makeTemporaryWranglerConfig(original, databaseName, databaseId, 
     .replace(dbNamePattern, `database_name = "${databaseName}"`)
     .replace(dbIdPattern, `database_id = "${databaseId}"`)
     .replace(bindingPattern, "$&\nremote = true");
+  const outputWorkerNames = rewritten.match(/^name\s*=\s*"[^"]+"\s*$/gm) ?? [];
   const outputNames = rewritten.match(/^\s*database_name\s*=\s*"[^"]+"\s*$/gm) ?? [];
   const outputIds = rewritten.match(/^\s*database_id\s*=\s*"[^"]+"\s*$/gm) ?? [];
   if (count(remoteSettingPattern, rewritten) !== 1 || rewritten.includes(mainDatabaseId) || rewritten.includes(mainDatabaseName) ||
-      outputNames.length !== 1 || outputNames[0] !== `name = "${selectedPreviewName}"` ||
+      outputWorkerNames.length !== 1 || outputWorkerNames[0] !== `name = "${selectedPreviewName}"` ||
+      outputNames.length !== 1 || !outputNames[0].includes(databaseName) ||
       outputIds.length !== 1 || !outputIds[0].includes(databaseId)) {
     throw new Error("Temporary Wrangler config failed disposable-only post-rewrite verification");
   }
