@@ -35,11 +35,21 @@ export function redactWranglerPreviewOutput(output, secrets = []) {
 export function createWranglerLocalPreviewEnv(baseEnv) {
   assert.ok(baseEnv && typeof baseEnv === "object", "Wrangler local preview environment is missing");
   const d1Token = baseEnv.CLOUDFLARE_API_TOKEN;
+  const previewToken = baseEnv.CLOUDFLARE_REMOTE_PREVIEW_TOKEN;
   assert.ok(typeof d1Token === "string" && d1Token.length > 0,
     "D1 API token is required for the isolated disposable workflow");
-  // Local Worker execution with a remote D1 binding needs D1 access, not Workers Scripts Edit.
-  const { CLOUDFLARE_WORKER_DEPLOY_TOKEN: _unusedWorkerToken, ...environment } = baseEnv;
-  return { ...environment, CLOUDFLARE_API_TOKEN: d1Token };
+  assert.ok(typeof previewToken === "string" && previewToken.length > 0,
+    "Remote preview token is required for the Worker-scoped preview and remote D1 binding");
+  // Wrangler uses one API token for both the Worker-scoped preview session and remote D1 binding.
+  // Keep the D1 REST credential separate; pass only the combined D1 Edit + selected-Worker Editor
+  // credential to the local preview process. This does not create or deploy a Worker.
+  const {
+    CLOUDFLARE_API_TOKEN: _d1Token,
+    CLOUDFLARE_REMOTE_PREVIEW_TOKEN: _previewToken,
+    CLOUDFLARE_WORKER_DEPLOY_TOKEN: _legacyWorkerToken,
+    ...environment
+  } = baseEnv;
+  return { ...environment, CLOUDFLARE_API_TOKEN: previewToken };
 }
 
 export function validateInputs(input) {
@@ -586,6 +596,7 @@ async function main() {
       // Redact protected values and common credential forms before emitting it.
       const safeLog = redactWranglerPreviewOutput(previewLog, [
         process.env.CLOUDFLARE_API_TOKEN,
+        process.env.CLOUDFLARE_REMOTE_PREVIEW_TOKEN,
         process.env.CLOUDFLARE_WORKER_DEPLOY_TOKEN,
         process.env.CLOUDFLARE_ACCOUNT_ID,
       ]);

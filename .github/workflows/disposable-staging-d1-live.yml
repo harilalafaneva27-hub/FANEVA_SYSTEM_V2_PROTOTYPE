@@ -62,6 +62,7 @@ jobs:
         working-directory: source/backend/cloudflare-worker
     env:
       CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      CLOUDFLARE_REMOTE_PREVIEW_TOKEN: ${{ secrets.CLOUDFLARE_REMOTE_PREVIEW_TOKEN }}
       CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
       INPUT_ENVIRONMENT: ${{ inputs.environment }}
       INPUT_DATABASE_NAME: ${{ inputs.database_name }}
@@ -96,7 +97,8 @@ jobs:
           test "$(find migrations -maxdepth 1 -type f -name '*.sql' | wc -l)" -eq 8
           test "${{ inputs.allow_disposable_admin_bootstrap }}" = "YES"
           test -n "$CLOUDFLARE_API_TOKEN"
+          test -n "$CLOUDFLARE_REMOTE_PREVIEW_TOKEN"
           test -n "$CLOUDFLARE_ACCOUNT_ID"
-          echo "Pinned runner, selected backend source, and D1-scoped credential verified; secrets are not displayed."
+          echo "Pinned runner, selected backend source, D1 REST credential, and scoped remote-preview credential verified; secrets are not displayed."
       - name: Run guarded migrations and authenticated roundtrip; preserve disposable D1
         run: node scripts/disposable-staging-d1-live-runner.mjs

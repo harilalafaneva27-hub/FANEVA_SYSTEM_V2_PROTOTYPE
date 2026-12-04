@@ -350,21 +350,27 @@ test("redacts credentials and protected values from Wrangler preview diagnostics
 });
 
 
-test("uses only the D1-scoped token for local Worker execution with a remote D1 binding", () => {
+test("uses a combined D1 and selected-Worker token only for Wrangler remote preview", () => {
   const d1Token = "d1-only-token";
-  const workerToken = "workers-edit-token";
+  const previewToken = "d1-plus-selected-worker-token";
+  const workerToken = "legacy-workers-edit-token";
   const env = createWranglerLocalPreviewEnv({
     CLOUDFLARE_API_TOKEN: d1Token,
+    CLOUDFLARE_REMOTE_PREVIEW_TOKEN: previewToken,
     CLOUDFLARE_WORKER_DEPLOY_TOKEN: workerToken,
     CLOUDFLARE_ACCOUNT_ID: "account-id",
     INPUT_ENVIRONMENT: "staging",
   });
-  assert.equal(env.CLOUDFLARE_API_TOKEN, d1Token);
-  assert.equal(env.CLOUDFLARE_ACCOUNT_ID, "account-id");
+  assert.equal(env.CLOUDFLARE_API_TOKEN, previewToken);
+  assert.equal(env.CLOUDFLARE_REMOTE_PREVIEW_TOKEN, undefined);
   assert.equal(env.CLOUDFLARE_WORKER_DEPLOY_TOKEN, undefined);
-  assert.doesNotThrow(() => createWranglerLocalPreviewEnv({
+  assert.equal(env.CLOUDFLARE_ACCOUNT_ID, "account-id");
+  assert.throws(() => createWranglerLocalPreviewEnv({
     CLOUDFLARE_API_TOKEN: d1Token,
-  }));
+  }), /Remote preview token is required/);
+  assert.throws(() => createWranglerLocalPreviewEnv({
+    CLOUDFLARE_REMOTE_PREVIEW_TOKEN: previewToken,
+  }), /D1 API token is required/);
   assert.throws(() => createWranglerLocalPreviewEnv({}), /D1 API token is required/);
 });
 
