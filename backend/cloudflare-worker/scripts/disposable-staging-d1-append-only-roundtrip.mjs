@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { createHash, generateKeyPairSync, randomBytes, sign } from "node:crypto";
-import { spawn, execFileSync } from "node:child_process";
+import { spawn } from "node:child_process";
 import { mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -369,12 +369,6 @@ export function makeTemporaryWranglerConfig(original, databaseName, databaseId, 
   return rewritten;
 }
 
-async function applyMigrations(databaseName, configPath) {
-  const args = ["--yes", "wrangler@4.168.0", "d1", "migrations", "apply", databaseName,
-    "--remote", "--config", configPath];
-  execFileSync("npx", args, { stdio: "inherit", env: process.env });
-}
-
 export function checkResult(result, expectedStatus, label) {
   assert.equal(result.status, expectedStatus, `${label}: unexpected HTTP status; response=${JSON.stringify(result.payload)}`);
   return result.payload;
@@ -481,11 +475,22 @@ async function main() {
     const visibleSchema = preMigrationSchema.results.filter(object =>
       typeof object?.name === "string" && !object.name.startsWith("_cf_"));
     if (visibleSchema.length === 0) {
-      verifyEmptyPreMigrationSchema(visibleSchema);
-      console.log("DISPOSABLE_D1_PRE_MIGRATION_EMPTY_SCHEMA=PASS")    // Append-only mode: preserve all pre-existing auth/business rows. The selected
-    // D1 already contains an audited ADMIN/device and prior failed-run fixtures.
-    // Require only quarantined historical bootstrap records, a valid audit chain,
-    // and zero FK violations before creating fresh UUID-scoped fixtures.
+      throw new Error("Append-only roundtrip requires the existing reviewed schema; migrations are prohibited");
+    }
+    const migrationHistory = await d1Query(accountId, identity.databaseId,
+      "SELECT name FROM d1_migrations ORDER BY name");
+    const appliedNames = verifyAppliedMigrationPrefix(expectedMigrationNames, migrationHistory.results);
+    assert.deepEqual(appliedNames, expectedMigrationNames,
+      "Append-only roundtrip requires all eight reviewed migrations already applied");
+    const expectedSchema = await readExpectedSchemaObjects("migrations", appliedNames);
+    verifyExistingMigratedSchema(visibleSchema, expectedMigrationNames,
+      migrationHistory.results, expectedSchema);
+    migrationsApplied = true; // Gate post-fixture verification; no migration is executed.
+    console.log("DISPOSABLE_D1_EXISTING_SCHEMA_AND_ALL_MIGRATIONS_VERIFIED=PASS");
+    console.log("DISPOSABLE_D1_MIGRATION_SET_EXACT_MATCH=PASS");
+
+    // Append-only mode preserves all pre-existing auth/business rows.
+    // Require quarantined historical bootstraps, an intact audit chain, and no FK violations.
     const bootstrapRows = await d1Query(accountId, identity.databaseId,
       "SELECT status,expires_at,failed_attempts,max_attempts,consumed_at FROM owner_bootstrap ORDER BY issued_at");
     const tableNames = [
@@ -520,39 +525,6 @@ async function main() {
     console.log("DISPOSABLE_D1_APPEND_ONLY_BASELINE=PASS");
     console.log("DISPOSABLE_D1_EXISTING_ROWS_PRESERVED=" + JSON.stringify(baselineCounts));
     console.log("DISPOSABLE_D1_BASELINE_AUDIT_CHAIN_AND_FK=PASS");
-
-reated_at")).results,
-      securityAuditHead: (await d1Query(accountId, identity.databaseId,
-        "SELECT last_event_hash,last_sequence FROM security_audit_head WHERE singleton_id=1")).results,
-    };
-    assert.equal(preFixtureRecords.securityAuditHead?.length, 1, "Security audit head singleton is missing");
-    assert.equal(preFixtureRecords.securityAuditHead[0].last_event_hash, "0".repeat(64),
-      "Disposable D1 security audit chain must be pristine before fixture setup");
-    assert.equal(Number(preFixtureRecords.securityAuditHead[0].last_sequence), 0,
-      "Disposable D1 security audit sequence must start at zero");
-    console.log("DISPOSABLE_D1_PRE_FIXTURE_RECORDS=" + JSON.stringify({
-      ownerBootstrap: preFixtureRecords.ownerBootstrap.map(row => ({
-        reference: sha256Hex(String(row.bootstrap_id)).slice(0, 12),
-        status: row.status,
-        issuedAt: row.issued_at,
-        expiresAt: row.expires_at,
-      })),
-      deviceRegistry: preFixtureRecords.deviceRegistry,
-      requestNonces: preFixtureRecords.requestNonces,
-      securityAuditHead: preFixtureRecords.securityAuditHead,
-    }));
-    assert.equal(preFixtureRecords.ownerBootstrap.length, bootstrapDisposition.length,
-      "Owner bootstrap record count changed after preflight");
-    const expectedBootstrapIds = bootstrapDisposition.map(row => row.bootstrapId).sort();
-    const actualBootstrapIds = preFixtureRecords.ownerBootstrap.map(row => row.bootstrap_id).sort();
-    assert.deepEqual(actualBootstrapIds, expectedBootstrapIds,
-      "Owner bootstrap records changed after preflight");
-    const verifiedBootstrapRows = classifyExpiredBootstrapRows(
-      preFixtureRecords.ownerBootstrap, Math.floor(Date.now() / 1000));
-    assert.ok(verifiedBootstrapRows.every(row => row.disposition === "ALREADY_LOCKED"),
-      "Every pre-existing expired bootstrap record must be LOCKED before fixture setup");
-    assert.equal(Number(existing.results?.[0]?.count), 0,
-      "Disposable D1 auth, business, and sync fixture tables must be empty before fixture setup");
 
     preview = spawn("npx", ["--yes", "wrangler@4.168.0", "dev", "--ip", "127.0.0.1",
       "--port", String(WORKER_PORT), "--config", configPath], {
