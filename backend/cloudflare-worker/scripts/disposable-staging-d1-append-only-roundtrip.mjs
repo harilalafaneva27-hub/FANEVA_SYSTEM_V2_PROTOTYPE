@@ -419,27 +419,46 @@ export function checkResult(result, expectedStatus, label) {
 
 export function decideAdminQuarantine({ principals, unrevokedSessionCount, auditEvents }) {
   assert.ok(Array.isArray(principals), "ADMIN principal preflight must be an array");
-  assert.equal(principals.length, 1, "Expected exactly one historical ADMIN principal");
-  const principal = principals[0];
-  assert.equal(principal.role, "ADMIN", "Unexpected principal role in ADMIN quarantine preflight");
-  assert.equal(typeof principal.principal_id, "string");
-  if (principal.status === "ACTIVE") {
-    return Object.freeze({ action: "QUARANTINE", principalId: principal.principal_id });
+  assert.ok(principals.length >= 1 && principals.length <= 10,
+    "Expected between one and ten historical ADMIN principals");
+  const seenPrincipalIds = new Set();
+  for (const principal of principals) {
+    assert.equal(principal.role, "ADMIN", "Unexpected principal role in ADMIN quarantine preflight");
+    assert.equal(typeof principal.principal_id, "string");
+    assert.ok(principal.principal_id.length > 0, "ADMIN principal identifier is missing");
+    assert.ok(!seenPrincipalIds.has(principal.principal_id), "Duplicate ADMIN principal identifier");
+    seenPrincipalIds.add(principal.principal_id);
+    assert.ok(principal.status === "ACTIVE" || principal.status === "DISABLED",
+      "Historical ADMIN must be ACTIVE or DISABLED");
   }
-  assert.equal(principal.status, "DISABLED", "Historical ADMIN must be ACTIVE or DISABLED");
+
+  const activePrincipals = principals.filter(principal => principal.status === "ACTIVE");
+  // Preserve the original guarded path only for a single ACTIVE ADMIN. Multiple
+  // historical rows with any ACTIVE principal require manual review; never guess.
+  if (activePrincipals.length > 0) {
+    assert.equal(principals.length, 1,
+      "Multiple historical ADMIN principals include an ACTIVE record; manual review required");
+    return Object.freeze({ action: "QUARANTINE", principalId: activePrincipals[0].principal_id });
+  }
+
   assert.ok(Number.isSafeInteger(Number(unrevokedSessionCount)) && Number(unrevokedSessionCount) === 0,
     "Disabled ADMIN still has unrevoked sessions");
   assert.ok(Array.isArray(auditEvents), "ADMIN quarantine audit evidence must be an array");
-  const hasMatchingQuarantineEvent = auditEvents.some(event => {
-    if (event.event_type !== "ADMIN_TEST_PRINCIPAL_DISABLED" || event.outcome !== "SUCCESS") return false;
+  const quarantinedPrincipalIds = new Set();
+  for (const event of auditEvents) {
+    if (event.event_type !== "ADMIN_TEST_PRINCIPAL_DISABLED" || event.outcome !== "SUCCESS") continue;
     let metadata;
-    try { metadata = JSON.parse(event.metadata_json); } catch { return false; }
-    return metadata?.principalId === principal.principal_id ||
-      metadata?.targetPrincipalId === principal.principal_id;
-  });
-  assert.ok(hasMatchingQuarantineEvent,
-    "Disabled ADMIN has no matching successful quarantine audit event");
-  return Object.freeze({ action: "SKIP_ALREADY_QUARANTINED", principalId: principal.principal_id });
+    try { metadata = JSON.parse(event.metadata_json); } catch { continue; }
+    const principalId = metadata?.principalId ?? metadata?.targetPrincipalId;
+    if (typeof principalId === "string") quarantinedPrincipalIds.add(principalId);
+  }
+  for (const principal of principals) {
+    assert.ok(quarantinedPrincipalIds.has(principal.principal_id),
+      "Disabled ADMIN has no matching successful quarantine audit event");
+  }
+  return Object.freeze(principals.length === 1
+    ? { action: "SKIP_ALREADY_QUARANTINED", principalId: principals[0].principal_id }
+    : { action: "SKIP_ALREADY_QUARANTINED", principalIds: principals.map(principal => principal.principal_id) });
 }
 
 export function verifyAppendOnlyBaseline({
@@ -667,7 +686,7 @@ async function main() {
     // then continue without calling the quarantine endpoint again.
     const [adminPrincipals, unrevokedAdminSessions, quarantineAuditEvents] = await Promise.all([
       d1Query(accountId, identity.databaseId,
-        "SELECT principal_id,username_normalized,role,status FROM auth_principals WHERE role='ADMIN' ORDER BY created_at"),
+        "SELECT principal_id,username_normalized,role,status FROM auth_principals WHERE role='ADMIN' ORDER BY created_at,principal_id"),
       d1Query(accountId, identity.databaseId,
         "SELECT COUNT(*) AS count FROM auth_sessions s JOIN auth_principals p ON p.principal_id=s.principal_id WHERE p.role='ADMIN' AND s.revoked_at IS NULL"),
       d1Query(accountId, identity.databaseId,
