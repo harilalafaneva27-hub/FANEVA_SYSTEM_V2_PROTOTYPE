@@ -32,7 +32,7 @@ Verify in **Settings → Environments → faneva-v2-staging**:
 
 Do not paste token values or account secrets into issues, PR comments, workflow logs, or chat.
 
-## Cloudflare API token
+## Cloudflare API credentials
 
 The deployment workflow deploys an existing Worker and performs read-only identity/preflight requests. The token should be account-scoped to the independent V2 staging account and restricted to the named Worker wherever Cloudflare supports per-Worker scoping.
 
