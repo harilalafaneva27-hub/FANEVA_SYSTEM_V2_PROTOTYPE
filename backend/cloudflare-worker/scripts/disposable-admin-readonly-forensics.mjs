@@ -29,6 +29,12 @@ async function cfRequest(path, options = {}) {
   return body.result;
 }
 
+export function buildAdminSessionForensicsQuery() {
+  // COUNT(*) is incorrect with LEFT JOIN: it counts the preserved ADMIN row
+  // even when no unrevoked session exists. Count the non-null child key instead.
+  return "SELECT p.principal_id,COUNT(s.principal_id) AS unrevoked_count FROM auth_principals p LEFT JOIN auth_sessions s ON s.principal_id=p.principal_id AND s.revoked_at IS NULL WHERE p.role='ADMIN' GROUP BY p.principal_id";
+}
+
 async function select(sql) {
   assert.match(sql, /^SELECT\b/i, "Only SELECT statements are permitted");
   assert.ok(!sql.includes(";"), "Multiple SQL statements are forbidden");
@@ -60,7 +66,7 @@ async function main() {
   const principals = await select(
     "SELECT principal_id,role,status FROM auth_principals WHERE role='ADMIN' ORDER BY created_at,principal_id");
   const sessions = await select(
-    "SELECT p.principal_id,COUNT(*) AS unrevoked_count FROM auth_principals p LEFT JOIN auth_sessions s ON s.principal_id=p.principal_id AND s.revoked_at IS NULL WHERE p.role='ADMIN' GROUP BY p.principal_id");
+    buildAdminSessionForensicsQuery());
   const events = await select(
     "SELECT event_type,outcome,metadata_json FROM security_audit_events WHERE event_type='ADMIN_TEST_PRINCIPAL_DISABLED' AND outcome='SUCCESS' ORDER BY sequence");
 
