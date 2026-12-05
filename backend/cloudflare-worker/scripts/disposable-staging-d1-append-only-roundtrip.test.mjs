@@ -235,10 +235,70 @@ test("ADMIN quarantine decision refuses unexpected principal cardinality or stat
     principals: [],
     unrevokedSessionCount: 0,
     auditEvents: [],
-  }), /exactly one historical ADMIN/);
+  }), /between one and ten historical ADMIN/);
   assert.throws(() => decideAdminQuarantine({
     principals: [{ principal_id: "usr_0123456789abcdef0123456789abcdef", role: "ADMIN", status: "PENDING" }],
     unrevokedSessionCount: 0,
     auditEvents: [],
   }), /must be ACTIVE or DISABLED/);
+});
+
+test("multiple disabled ADMIN principals require zero sessions and matching audit evidence for every principal", () => {
+  const principals = [
+    { principal_id: "usr_0123456789abcdef0123456789abcdef", role: "ADMIN", status: "DISABLED" },
+    { principal_id: "usr_abcdef0123456789abcdef0123456789", role: "ADMIN", status: "DISABLED" },
+  ];
+  const auditEvents = principals.map(principal => ({
+    event_type: "ADMIN_TEST_PRINCIPAL_DISABLED",
+    outcome: "SUCCESS",
+    metadata_json: JSON.stringify({ targetPrincipalId: principal.principal_id }),
+  }));
+  const decision = decideAdminQuarantine({ principals, unrevokedSessionCount: 0, auditEvents });
+  assert.deepEqual(decision, {
+    action: "SKIP_ALREADY_QUARANTINED",
+    principalIds: principals.map(principal => principal.principal_id),
+  });
+});
+
+test("multiple disabled ADMIN principals are refused if any audit evidence is missing", () => {
+  const principals = [
+    { principal_id: "usr_0123456789abcdef0123456789abcdef", role: "ADMIN", status: "DISABLED" },
+    { principal_id: "usr_abcdef0123456789abcdef0123456789", role: "ADMIN", status: "DISABLED" },
+  ];
+  assert.throws(() => decideAdminQuarantine({
+    principals,
+    unrevokedSessionCount: 0,
+    auditEvents: [{
+      event_type: "ADMIN_TEST_PRINCIPAL_DISABLED",
+      outcome: "SUCCESS",
+      metadata_json: JSON.stringify({ principalId: principals[0].principal_id }),
+    }],
+  }), /no matching successful quarantine audit event/);
+});
+
+test("multiple ADMIN principals with an ACTIVE record are refused for manual review", () => {
+  assert.throws(() => decideAdminQuarantine({
+    principals: [
+      { principal_id: "usr_0123456789abcdef0123456789abcdef", role: "ADMIN", status: "DISABLED" },
+      { principal_id: "usr_abcdef0123456789abcdef0123456789", role: "ADMIN", status: "ACTIVE" },
+    ],
+    unrevokedSessionCount: 0,
+    auditEvents: [],
+  }), /manual review required/);
+});
+
+test("multiple disabled ADMIN principals are refused if any session remains unrevoked", () => {
+  assert.throws(() => decideAdminQuarantine({
+    principals: [
+      { principal_id: "usr_0123456789abcdef0123456789abcdef", role: "ADMIN", status: "DISABLED" },
+      { principal_id: "usr_abcdef0123456789abcdef0123456789", role: "ADMIN", status: "DISABLED" },
+    ],
+    unrevokedSessionCount: 1,
+    auditEvents: [
+      { event_type: "ADMIN_TEST_PRINCIPAL_DISABLED", outcome: "SUCCESS",
+        metadata_json: JSON.stringify({ principalId: "usr_0123456789abcdef0123456789abcdef" }) },
+      { event_type: "ADMIN_TEST_PRINCIPAL_DISABLED", outcome: "SUCCESS",
+        metadata_json: JSON.stringify({ principalId: "usr_abcdef0123456789abcdef0123456789" }) },
+    ],
+  }), /unrevoked sessions/);
 });
