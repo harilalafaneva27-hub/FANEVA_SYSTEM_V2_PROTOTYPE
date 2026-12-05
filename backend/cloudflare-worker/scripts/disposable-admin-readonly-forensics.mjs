@@ -1,4 +1,6 @@
 import assert from "node:assert/strict";
+import { resolve } from "node:path";
+import { pathToFileURL } from "node:url";
 
 const API = "https://api.cloudflare.com/client/v4";
 const ACCOUNT_ID = process.env.CLOUDFLARE_ACCOUNT_ID;
@@ -27,6 +29,12 @@ async function cfRequest(path, options = {}) {
     throw new Error(`Cloudflare read request failed (HTTP ${response.status})${detail ? ": " + detail : ""}`);
   }
   return body.result;
+}
+
+export function buildAdminSessionForensicsQuery() {
+  // COUNT(*) is incorrect with LEFT JOIN: it counts the preserved ADMIN row
+  // even when no unrevoked session exists. Count the non-null child key instead.
+  return "SELECT p.principal_id,COUNT(s.principal_id) AS unrevoked_count FROM auth_principals p LEFT JOIN auth_sessions s ON s.principal_id=p.principal_id AND s.revoked_at IS NULL WHERE p.role='ADMIN' GROUP BY p.principal_id";
 }
 
 async function select(sql) {
@@ -60,7 +68,7 @@ async function main() {
   const principals = await select(
     "SELECT principal_id,role,status FROM auth_principals WHERE role='ADMIN' ORDER BY created_at,principal_id");
   const sessions = await select(
-    "SELECT p.principal_id,COUNT(*) AS unrevoked_count FROM auth_principals p LEFT JOIN auth_sessions s ON s.principal_id=p.principal_id AND s.revoked_at IS NULL WHERE p.role='ADMIN' GROUP BY p.principal_id");
+    buildAdminSessionForensicsQuery());
   const events = await select(
     "SELECT event_type,outcome,metadata_json FROM security_audit_events WHERE event_type='ADMIN_TEST_PRINCIPAL_DISABLED' AND outcome='SUCCESS' ORDER BY sequence");
 
@@ -94,7 +102,9 @@ async function main() {
   console.log("ADMIN_FORENSIC_RESULT=SUCCESS");
 }
 
-main().catch(error => {
-  console.error(error instanceof Error ? error.message : String(error));
-  process.exitCode = 1;
-});
+if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
+  main().catch(error => {
+    console.error(error instanceof Error ? error.message : String(error));
+    process.exitCode = 1;
+  });
+}

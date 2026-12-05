@@ -70,6 +70,7 @@ jobs:
           test -n "$CLOUDFLARE_D1_READ_TOKEN"
           test -n "$CLOUDFLARE_ACCOUNT_ID"
           node --check scripts/disposable-admin-readonly-forensics.mjs
-          echo "Read-only runner and D1 Read credential verified; secret value hidden."
+          node --test scripts/disposable-admin-readonly-forensics.test.mjs
+          echo "Read-only runner, D1 Read credential, and forensic SQL regression test verified; secret value hidden."
       - name: Inspect ADMIN rows, sessions, and quarantine audit evidence
         run: node scripts/disposable-admin-readonly-forensics.mjs
