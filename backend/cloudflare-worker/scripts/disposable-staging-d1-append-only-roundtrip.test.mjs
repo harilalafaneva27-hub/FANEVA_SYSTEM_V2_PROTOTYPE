@@ -235,7 +235,7 @@ test("ADMIN quarantine decision refuses unexpected principal cardinality or stat
     principals: [],
     unrevokedSessionCount: 0,
     auditEvents: [],
-  }), /exactly one historical ADMIN/);
+  }), /between one and ten historical ADMIN/);
   assert.throws(() => decideAdminQuarantine({
     principals: [{ principal_id: "usr_0123456789abcdef0123456789abcdef", role: "ADMIN", status: "PENDING" }],
     unrevokedSessionCount: 0,
