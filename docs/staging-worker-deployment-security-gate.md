@@ -25,6 +25,7 @@ Verify in **Settings → Environments → faneva-v2-staging**:
 - [ ] Deployment branches are restricted to `feature/product-edit-delete`.
 - [ ] The environment is not configured to allow arbitrary branches or tags.
 - [ ] Secrets `CLOUDFLARE_D1_READ_TOKEN`, `CLOUDFLARE_WORKER_READ_TOKEN`, and `CLOUDFLARE_WORKER_DEPLOY_TOKEN` exist in this environment with the least-privilege scopes below.
+- [ ] Secrets `CLOUDFLARE_STAGING_D1_MIGRATION_TOKEN` and `CLOUDFLARE_DISPOSABLE_D1_TOKEN` exist as separate D1 write credentials; neither workflow uses the generic `CLOUDFLARE_API_TOKEN` secret.
 - [ ] Variable `FANEVA_V2_STAGING_ACCOUNT_ID` identifies the independent V2 staging Cloudflare account.
 - [ ] Variable `FANEVA_V2_STAGING_D1_ID` is exactly `db0a27e3-898c-4116-8730-7bd1da1a1a10`.
 - [ ] No V1 account, Worker, D1 database, or credential is referenced.
@@ -45,6 +46,13 @@ Expected minimum access to validate against Cloudflare's current Developer Platf
 The deployment workflow intentionally separates read and deploy credentials. The deploy token is used only for the Wrangler deployment command; the two read tokens are used for preflight and post-deploy verification. Deploying a Worker with a D1 binding does not itself require D1 write permissions. This workflow queries D1 only for read-only identity and migration checks. No D1 write role is needed.
 
 The separate disposable authenticated roundtrip workflow has its own credentials and authorization gates; do not reuse its D1/admin or remote-preview credentials as the staging deployment token.
+
+D1 write credentials are deliberately separated by workflow:
+
+- `CLOUDFLARE_STAGING_D1_MIGRATION_TOKEN` is used only by the protected staging migration workflow and should be backed by the Cloudflare `FANEVA-V2-D1-EDIT` token.
+- `CLOUDFLARE_DISPOSABLE_D1_TOKEN` is used only by the disposable authenticated roundtrip workflow and should be backed by the Cloudflare `FANEVA-V2-DISPOSABLE-D1-CI` token.
+- `CLOUDFLARE_D1_BACKUP_TOKEN` remains separate for the encrypted staging backup workflow, which requires D1 export capability.
+- Never map both staging and disposable D1 write workflows to one shared generic D1 secret.
 
 Do **not** grant Workers Admin, D1 Editor/Admin, unrelated account-wide product roles, Workers Routes Write, or zone-wide permissions for this workers.dev-only deployment unless a documented feature change proves they are required.
 
