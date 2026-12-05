@@ -26,7 +26,6 @@ Verify in **Settings → Environments → faneva-v2-staging**:
 - [ ] The environment is not configured to allow arbitrary branches or tags.
 - [ ] Secrets `CLOUDFLARE_D1_READ_TOKEN`, `CLOUDFLARE_WORKER_READ_TOKEN`, and `CLOUDFLARE_WORKER_DEPLOY_TOKEN` exist in this environment with the least-privilege scopes below.
 - [ ] Variable `FANEVA_V2_STAGING_ACCOUNT_ID` identifies the independent V2 staging Cloudflare account.
-- [ ] Variable `FANEVA_V2_STAGING_D1_ID` is the approved staging D1 UUID; do not store it as a secret.
 - [ ] Variable `FANEVA_V2_STAGING_D1_ID` is exactly `db0a27e3-898c-4116-8730-7bd1da1a1a10`.
 - [ ] No V1 account, Worker, D1 database, or credential is referenced.
 
