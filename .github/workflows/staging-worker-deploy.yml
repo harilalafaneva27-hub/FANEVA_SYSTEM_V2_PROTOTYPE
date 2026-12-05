@@ -135,7 +135,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          url="https://api.github.com/repos/${GITHUB_REPOSITORY}/actions/workflows/disposable-staging-d1-live.yml/runs?branch=${GITHUB_REF_NAME}&status=success&per_page=100"
+          url="https://api.github.com/repos/${GITHUB_REPOSITORY}/actions/workflows/disposable-d1-append-only-roundtrip.yml/runs?branch=${GITHUB_REF_NAME}&status=success&per_page=100"
           curl --fail --silent --show-error \
             -H "Authorization: Bearer $GH_TOKEN" \
             -H "Accept: application/vnd.github+json" \
@@ -145,7 +145,7 @@ jobs:
             any(.[]; .head_sha == $sha and .conclusion == "success" and
               .event == "workflow_dispatch" and .head_branch == $branch)
           ' "$RUNNER_TEMP/disposable-roundtrip-runs.json" >/dev/null || {
-            echo "No successful disposable authenticated roundtrip exists for this exact commit; refusing deployment." >&2
+            echo "No successful append-only authenticated disposable-D1 roundtrip exists for this exact commit; refusing deployment." >&2
             exit 32
           }
           echo "EXACT_COMMIT_DISPOSABLE_AUTHENTICATED_ROUNDTRIP=VERIFIED"
