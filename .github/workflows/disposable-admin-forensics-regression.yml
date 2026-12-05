@@ -1,0 +1,36 @@
+name: FANEVA V2 Disposable ADMIN Forensics Regression
+
+on:
+  pull_request:
+    branches:
+      - main
+      - feature/product-edit-delete
+    paths:
+      - "backend/cloudflare-worker/scripts/disposable-admin-readonly-forensics.mjs"
+      - "backend/cloudflare-worker/scripts/disposable-admin-readonly-forensics.test.mjs"
+      - ".github/workflows/disposable-admin-forensics-regression.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  regression:
+    name: Read-only ADMIN session count regression
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: backend/cloudflare-worker
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Verify module syntax and LEFT JOIN count behavior
+        run: |
+          set -euo pipefail
+          node --check scripts/disposable-admin-readonly-forensics.mjs
+          node --test scripts/disposable-admin-readonly-forensics.test.mjs
