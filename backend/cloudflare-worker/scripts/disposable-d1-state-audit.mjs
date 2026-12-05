@@ -106,8 +106,14 @@ async function main() {
     "SELECT status,COUNT(*) AS count FROM owner_bootstrap GROUP BY status ORDER BY status");
   const deviceStatuses = await selectD1(accountId, target.databaseId,
     "SELECT status,COUNT(*) AS count FROM device_registry GROUP BY status ORDER BY status");
+  const principalStates = await selectD1(accountId, target.databaseId,
+    "SELECT role,status,COUNT(*) AS count FROM auth_principals GROUP BY role,status ORDER BY role,status");
+  const sessionStates = await selectD1(accountId, target.databaseId,
+    "SELECT CASE WHEN revoked_at IS NULL THEN 'UNREVOKED' ELSE 'REVOKED' END AS status,COUNT(*) AS count FROM auth_sessions GROUP BY CASE WHEN revoked_at IS NULL THEN 'UNREVOKED' ELSE 'REVOKED' END ORDER BY status");
+  const auditEvents = await selectD1(accountId, target.databaseId,
+    "SELECT sequence,event_id,event_type,outcome,actor_principal_id,metadata_json,previous_hash,event_hash FROM security_audit_events ORDER BY sequence");
   const auditHead = await selectD1(accountId, target.databaseId,
-    "SELECT last_sequence FROM security_audit_head WHERE singleton_id=1");
+    "SELECT last_sequence,last_event_hash FROM security_audit_head WHERE singleton_id=1");
 
   console.log("DISPOSABLE_D1_READ_ONLY_AUDIT=PASS");
   console.log(JSON.stringify({
@@ -117,7 +123,13 @@ async function main() {
     tableCounts,
     ownerBootstrapStatuses: bootstrapStatuses,
     deviceStatuses,
-    securityAuditLastSequence: Number(auditHead[0]?.last_sequence ?? -1),
+    principalStates,
+    sessionStates,
+    securityAuditEvents: auditEvents,
+    securityAuditHead: {
+      lastSequence: Number(auditHead[0]?.last_sequence ?? -1),
+      lastEventHash: auditHead[0]?.last_event_hash ?? null,
+    },
     mutationMode: "SELECT_ONLY",
   }, null, 2));
 }
