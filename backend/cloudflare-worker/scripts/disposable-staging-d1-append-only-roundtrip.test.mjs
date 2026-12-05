@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
-import { verifyAppendOnlyBaseline, buildExpiredBootstrapLockQuery, makeTemporaryWranglerConfig } from "./disposable-staging-d1-append-only-roundtrip.mjs";
+import { verifyAppendOnlyBaseline, buildExpiredBootstrapLockQuery, makeTemporaryWranglerConfig, decideAdminQuarantine } from "./disposable-staging-d1-append-only-roundtrip.mjs";
 
 const nowSeconds = 200;
 const base = {
@@ -173,4 +173,72 @@ test("ADMIN quarantine exists only in the isolated preview wrapper and is append
   assert.match(runner, /FANEVA_DISPOSABLE_ADMIN_QUARANTINE_TOKEN/);
   assert.doesNotMatch(runner, /UPDATE\s+auth_principals/i);
   assert.doesNotMatch(runner, /UPDATE\s+auth_sessions/i);
+});
+
+test("already-disabled ADMIN is verified without a second quarantine", () => {
+  const decision = decideAdminQuarantine({
+    principals: [{ principal_id: "usr_0123456789abcdef0123456789abcdef", role: "ADMIN", status: "DISABLED" }],
+    unrevokedSessionCount: 0,
+    auditEvents: [{
+      event_type: "ADMIN_TEST_PRINCIPAL_DISABLED",
+      outcome: "SUCCESS",
+      metadata_json: JSON.stringify({
+        principalId: "usr_0123456789abcdef0123456789abcdef",
+        reason: "DISPOSABLE_AUTHENTICATED_ROUNDTRIP_PREPARATION",
+      }),
+    }],
+  });
+  assert.deepEqual(decision, {
+    action: "SKIP_ALREADY_QUARANTINED",
+    principalId: "usr_0123456789abcdef0123456789abcdef",
+  });
+});
+
+test("active ADMIN is sent through the guarded quarantine path", () => {
+  const decision = decideAdminQuarantine({
+    principals: [{ principal_id: "usr_0123456789abcdef0123456789abcdef", role: "ADMIN", status: "ACTIVE" }],
+    unrevokedSessionCount: 2,
+    auditEvents: [],
+  });
+  assert.deepEqual(decision, {
+    action: "QUARANTINE",
+    principalId: "usr_0123456789abcdef0123456789abcdef",
+  });
+});
+
+test("already-disabled ADMIN is refused if any session remains unrevoked", () => {
+  assert.throws(() => decideAdminQuarantine({
+    principals: [{ principal_id: "usr_0123456789abcdef0123456789abcdef", role: "ADMIN", status: "DISABLED" }],
+    unrevokedSessionCount: 1,
+    auditEvents: [{
+      event_type: "ADMIN_TEST_PRINCIPAL_DISABLED",
+      outcome: "SUCCESS",
+      metadata_json: JSON.stringify({ principalId: "usr_0123456789abcdef0123456789abcdef" }),
+    }],
+  }), /unrevoked sessions/);
+});
+
+test("already-disabled ADMIN is refused without a matching successful quarantine audit event", () => {
+  assert.throws(() => decideAdminQuarantine({
+    principals: [{ principal_id: "usr_0123456789abcdef0123456789abcdef", role: "ADMIN", status: "DISABLED" }],
+    unrevokedSessionCount: 0,
+    auditEvents: [{
+      event_type: "ADMIN_TEST_PRINCIPAL_DISABLED",
+      outcome: "SUCCESS",
+      metadata_json: JSON.stringify({ principalId: "usr_differentprincipal0123456789abcd" }),
+    }],
+  }), /no matching successful quarantine audit event/);
+});
+
+test("ADMIN quarantine decision refuses unexpected principal cardinality or status", () => {
+  assert.throws(() => decideAdminQuarantine({
+    principals: [],
+    unrevokedSessionCount: 0,
+    auditEvents: [],
+  }), /exactly one historical ADMIN/);
+  assert.throws(() => decideAdminQuarantine({
+    principals: [{ principal_id: "usr_0123456789abcdef0123456789abcdef", role: "ADMIN", status: "PENDING" }],
+    unrevokedSessionCount: 0,
+    auditEvents: [],
+  }), /must be ACTIVE or DISABLED/);
 });

@@ -417,6 +417,31 @@ export function checkResult(result, expectedStatus, label) {
   return result.payload;
 }
 
+export function decideAdminQuarantine({ principals, unrevokedSessionCount, auditEvents }) {
+  assert.ok(Array.isArray(principals), "ADMIN principal preflight must be an array");
+  assert.equal(principals.length, 1, "Expected exactly one historical ADMIN principal");
+  const principal = principals[0];
+  assert.equal(principal.role, "ADMIN", "Unexpected principal role in ADMIN quarantine preflight");
+  assert.equal(typeof principal.principal_id, "string");
+  if (principal.status === "ACTIVE") {
+    return Object.freeze({ action: "QUARANTINE", principalId: principal.principal_id });
+  }
+  assert.equal(principal.status, "DISABLED", "Historical ADMIN must be ACTIVE or DISABLED");
+  assert.ok(Number.isSafeInteger(Number(unrevokedSessionCount)) && Number(unrevokedSessionCount) === 0,
+    "Disabled ADMIN still has unrevoked sessions");
+  assert.ok(Array.isArray(auditEvents), "ADMIN quarantine audit evidence must be an array");
+  const hasMatchingQuarantineEvent = auditEvents.some(event => {
+    if (event.event_type !== "ADMIN_TEST_PRINCIPAL_DISABLED" || event.outcome !== "SUCCESS") return false;
+    let metadata;
+    try { metadata = JSON.parse(event.metadata_json); } catch { return false; }
+    return metadata?.principalId === principal.principal_id ||
+      metadata?.targetPrincipalId === principal.principal_id;
+  });
+  assert.ok(hasMatchingQuarantineEvent,
+    "Disabled ADMIN has no matching successful quarantine audit event");
+  return Object.freeze({ action: "SKIP_ALREADY_QUARANTINED", principalId: principal.principal_id });
+}
+
 export function verifyAppendOnlyBaseline({
   tableCounts, bootstrapRows, events, heads, foreignKeyViolations, nowSeconds,
 }) {
@@ -636,36 +661,66 @@ async function main() {
     console.log("DISPOSABLE_D1_EXPIRED_BOOTSTRAPS_QUARANTINED=" +
       Number(quarantineResult.meta?.changes ?? 0));
 
-    // Disable only the one existing ACTIVE ADMIN test principal. The isolated
-    // preview entrypoint delegates normal API routes to src/index.ts and adds
-    // this temporary local-only operation; src/index.ts is not modified.
-    const activeAdmins = await d1Query(accountId, identity.databaseId,
-      "SELECT principal_id FROM auth_principals WHERE role='ADMIN' AND status='ACTIVE'");
-    assert.equal(activeAdmins.results?.length, 1,
-      "Expected exactly one ACTIVE ADMIN before disposable ADMIN quarantine");
-    const adminQuarantineResponse = await fetch(WORKER_URL + "/__internal/disposable/admin-quarantine", {
-      method: "POST",
-      headers: {
-        "content-type": "application/json",
-        authorization: `Bearer ${quarantineToken}`,
-      },
-      body: JSON.stringify({
-        databaseName: identity.databaseName,
-        databaseId: identity.databaseId,
-        principalId: activeAdmins.results[0].principal_id,
-      }),
+    // Quarantine is idempotent across the dedicated preflight step and this
+    // roundtrip runner. If the sole historical ADMIN is already DISABLED,
+    // require zero unrevoked sessions and a matching successful audit event;
+    // then continue without calling the quarantine endpoint again.
+    const [adminPrincipals, unrevokedAdminSessions, quarantineAuditEvents] = await Promise.all([
+      d1Query(accountId, identity.databaseId,
+        "SELECT principal_id,username_normalized,role,status FROM auth_principals WHERE role='ADMIN' ORDER BY created_at"),
+      d1Query(accountId, identity.databaseId,
+        "SELECT COUNT(*) AS count FROM auth_sessions s JOIN auth_principals p ON p.principal_id=s.principal_id WHERE p.role='ADMIN' AND s.revoked_at IS NULL"),
+      d1Query(accountId, identity.databaseId,
+        "SELECT event_type,outcome,metadata_json FROM security_audit_events WHERE event_type='ADMIN_TEST_PRINCIPAL_DISABLED' AND outcome='SUCCESS' ORDER BY sequence"),
+    ]);
+    const quarantineDecision = decideAdminQuarantine({
+      principals: adminPrincipals.results,
+      unrevokedSessionCount: Number(unrevokedAdminSessions.results?.[0]?.count ?? -1),
+      auditEvents: quarantineAuditEvents.results,
     });
-    const adminQuarantine = await adminQuarantineResponse.json().catch(() => ({}));
-    assert.equal(adminQuarantineResponse.status, 200,
-      "Guarded disposable ADMIN quarantine failed: " + JSON.stringify(adminQuarantine));
-    assert.equal(adminQuarantine.result, "SUCCESS");
-    assert.equal(adminQuarantine.principalStatus, "DISABLED");
-    assert.equal(adminQuarantine.auditEventPersisted, true);
-    assert.ok(Number.isSafeInteger(adminQuarantine.sessionsRevoked) &&
-      adminQuarantine.sessionsRevoked >= 0, "ADMIN session revocation count is invalid");
+
+    if (quarantineDecision.action === "QUARANTINE") {
+      const username = String(adminPrincipals.results[0].username_normalized ?? "");
+      assert.ok(username === "admin" || /^rt_admin_[a-z0-9_]{1,32}$/.test(username),
+        "Active ADMIN is not the original or a known disposable roundtrip principal");
+      const activeSessions = await d1Query(accountId, identity.databaseId,
+        "SELECT s.expires_at,s.revoked_at,s.device_key_version,d.status AS device_status,d.key_version AS current_key_version FROM auth_sessions s JOIN device_registry d ON d.device_id=s.device_id WHERE s.principal_id=? AND s.revoked_at IS NULL ORDER BY s.created_at",
+        [quarantineDecision.principalId]);
+      const now = Math.floor(Date.now() / 1000);
+      assert.ok(activeSessions.results.length >= 1 && activeSessions.results.length <= 5,
+        "Unexpected ADMIN session count; refusing mutation");
+      for (const row of activeSessions.results) {
+        assert.ok(Number(row.expires_at) > now);
+        assert.equal(row.device_status, "ACTIVE");
+        assert.equal(Number(row.device_key_version), Number(row.current_key_version));
+      }
+      const adminQuarantineResponse = await fetch(WORKER_URL + "/__internal/disposable/admin-quarantine", {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          authorization: `Bearer ${quarantineToken}`,
+        },
+        body: JSON.stringify({
+          databaseName: identity.databaseName,
+          databaseId: identity.databaseId,
+          principalId: quarantineDecision.principalId,
+        }),
+      });
+      const adminQuarantine = await adminQuarantineResponse.json().catch(() => ({}));
+      assert.equal(adminQuarantineResponse.status, 200,
+        "Guarded disposable ADMIN quarantine failed: " + JSON.stringify(adminQuarantine));
+      assert.equal(adminQuarantine.result, "SUCCESS");
+      assert.equal(adminQuarantine.principalStatus, "DISABLED");
+      assert.equal(adminQuarantine.auditEventPersisted, true);
+      assert.ok(Number.isSafeInteger(adminQuarantine.sessionsRevoked) &&
+        adminQuarantine.sessionsRevoked >= 0, "ADMIN session revocation count is invalid");
+      console.log("DISPOSABLE_D1_EXISTING_ADMIN_QUARANTINE=APPLIED");
+      console.log("DISPOSABLE_D1_EXISTING_ADMIN_SESSIONS_REVOKED=" + adminQuarantine.sessionsRevoked);
+      console.log("DISPOSABLE_D1_ADMIN_QUARANTINE_AUDIT_EVENT=PASS");
+    } else {
+      console.log("DISPOSABLE_D1_EXISTING_ADMIN_QUARANTINE=ALREADY_VERIFIED; SKIPPED");
+    }
     console.log("DISPOSABLE_D1_EXISTING_ADMIN_QUARANTINED=PASS");
-    console.log("DISPOSABLE_D1_EXISTING_ADMIN_SESSIONS_REVOKED=" + adminQuarantine.sessionsRevoked);
-    console.log("DISPOSABLE_D1_ADMIN_QUARANTINE_AUDIT_EVENT=PASS");
 
     // Continue with a fresh one-time bootstrap fixture.
     const insertedBootstrap = await d1Query(accountId, identity.databaseId,
