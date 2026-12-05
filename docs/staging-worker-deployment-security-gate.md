@@ -24,24 +24,27 @@ Verify in **Settings → Environments → faneva-v2-staging**:
 - [ ] Allow administrators to bypass configured protection rules: unchecked.
 - [ ] Deployment branches are restricted to `feature/product-edit-delete`.
 - [ ] The environment is not configured to allow arbitrary branches or tags.
-- [ ] Secret `CLOUDFLARE_API_TOKEN` exists only in this environment, not in a broad repository/org scope unless separately justified.
+- [ ] Secrets `CLOUDFLARE_D1_READ_TOKEN`, `CLOUDFLARE_WORKER_READ_TOKEN`, and `CLOUDFLARE_WORKER_DEPLOY_TOKEN` exist in this environment with the least-privilege scopes below.
 - [ ] Variable `FANEVA_V2_STAGING_ACCOUNT_ID` identifies the independent V2 staging Cloudflare account.
 - [ ] Variable `FANEVA_V2_STAGING_D1_ID` is exactly `db0a27e3-898c-4116-8730-7bd1da1a1a10`.
 - [ ] No V1 account, Worker, D1 database, or credential is referenced.
 
 Do not paste token values or account secrets into issues, PR comments, workflow logs, or chat.
 
-## Cloudflare API token
+## Cloudflare API credentials
 
 The deployment workflow deploys an existing Worker and performs read-only identity/preflight requests. The token should be account-scoped to the independent V2 staging account and restricted to the named Worker wherever Cloudflare supports per-Worker scoping.
 
 Expected minimum access to validate against Cloudflare's current Developer Platform roles and API-token UI:
 
-- **Workers Editor**, scoped to the existing `faneva-v2-staging-api` Worker (needed to deploy an existing Worker and inspect its settings).
-- **D1 Content Read-Only**, scoped to `faneva-v2-staging-db` (the preflight reads the D1 identity and queries only the migration-history table).
-- **Account Metadata Read-Only** only if required by the account workers.dev-subdomain metadata lookup used by the health-check step.
+- Secret `CLOUDFLARE_WORKER_DEPLOY_TOKEN`: **Workers Scripts Edit**, scoped to the existing `faneva-v2-staging-api` Worker (used only by the Wrangler deploy step).
+- Secret `CLOUDFLARE_WORKER_READ_TOKEN`: **Workers Scripts Read**, scoped to the existing `faneva-v2-staging-api` Worker (used to verify the live D1 binding and read the workers.dev subdomain metadata).
+- Secret `CLOUDFLARE_D1_READ_TOKEN`: **D1 Content Read-Only**, scoped to `faneva-v2-staging-db` (used to verify D1 identity and query migration state).
+- Grant **Account Metadata Read-Only** only if Cloudflare requires it for the workers.dev-subdomain lookup; do not broaden permissions pre-emptively.
 
-Cloudflare's current Workers authorization guidance states that deploying an existing Worker requires Editor on that Worker; deploying a Worker with a D1 binding does not by itself require D1 permissions. This workflow separately queries D1 for its read-only preflight, which is why D1 Content Read-Only is needed. No D1 write role is needed.
+The deployment workflow intentionally separates read and deploy credentials. The deploy token is used only for the Wrangler deployment command; the two read tokens are used for preflight and post-deploy verification. Deploying a Worker with a D1 binding does not itself require D1 write permissions. This workflow queries D1 only for read-only identity and migration checks. No D1 write role is needed.
+
+The separate disposable authenticated roundtrip workflow has its own credentials and authorization gates; do not reuse its D1/admin or remote-preview credentials as the staging deployment token.
 
 Do **not** grant Workers Admin, D1 Editor/Admin, unrelated account-wide product roles, Workers Routes Write, or zone-wide permissions for this workers.dev-only deployment unless a documented feature change proves they are required.
 
