@@ -344,7 +344,7 @@ describe("Worker signed-request integration", () => {
       );
       const response=await worker.fetch(request,f.env);
       expect(response.status,path+" must reject a session bound to a revoked device").toBe(401);
-      expect(await response.json()).toEqual({error:"SESSION_INVALID"});
+      expect(await response.json()).toEqual({error:"DEVICE_NOT_ACTIVE"});
     }
   });
 
