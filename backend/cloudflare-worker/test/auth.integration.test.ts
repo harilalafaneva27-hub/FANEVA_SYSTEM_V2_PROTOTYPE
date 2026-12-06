@@ -215,6 +215,20 @@ describe("Auth endpoint integration and transaction safety", () => {
     expect(salt.byteLength).toBe(16);
   });
 
+  it("rejects an authenticated session after its device is revoked", async () => {
+    const f=await fixture("ACTIVE"), salt=generatePasswordSalt(), password="Faneva-Admin-Strong-2026!";
+    const principalId="usr_revoked_device";
+    const passwordHash=await derivePasswordVerifier(password,salt);
+    f.db.principals.set(principalId,{principal_id:principalId,username_normalized:"revoked.admin",password_hash:passwordHash,password_salt_b64url:b64url(salt),password_hash_iterations:100000,status:"ACTIVE",role:"ADMIN",display_name:"Revoked Device Admin",failed_login_attempts:0,locked_until:null});
+    f.db.grants.set(principalId,new Set(["A1","A2","A3","A4","A5"]));
+    const login=await f.signed("/v1/auth/login","POST",JSON.stringify({username:"revoked.admin",password}));
+    expect(login.status,await login.clone().text()).toBe(200);
+    const result=await login.json() as {session:{accessToken:string}};
+    f.db.devices.get(f.deviceId)!.status="REVOKED";
+    const response=await f.signed("/v1/auth/session","GET","",undefined,result.session.accessToken);
+    expect(response.status,await response.clone().text()).toBe(401);
+  });
+
   it("locks an expired issued bootstrap code after five attempts", async () => {
     const f=await fixture("PENDING"), code=generateOwnerBootstrapCode(), now=Math.floor(Date.now()/1000);
     f.db.bootstraps.set("boot_expired",{bootstrap_id:"boot_expired",code_sha256_hex:await hashOwnerBootstrapCode(code),status:"ISSUED",expires_at:now-1,failed_attempts:0});
