@@ -20,8 +20,8 @@ test("forensic audit never selects credential or cryptographic secret fields", (
 });
 
 test("forensic audit allows bounded principal counts and stops on excessive volume", () => {
-  assert.match(script, /principals\\.length <= 10/);
-  assert.doesNotMatch(script, /principals\\.length <= 1/);
+  assert.match(script, /principals\.length <= 10/);
+  assert.doesNotMatch(script, /principals\.length <= 1/);
   assert.match(script, /Unexpected principal volume; stop and inspect manually/);
 });
 
