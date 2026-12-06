@@ -110,7 +110,7 @@ jobs:
 
           # Cloudflare documents Version URLs as <version-prefix>-<worker>.<preview_url_suffix>.
           version_prefix="${VERSION_ID:0:8}"
-          url="https://${version_prefix}-${WORKER}.${suffix}"
+          url="https://${version_prefix}${suffix}"
           echo "version_url=$url" >> "$GITHUB_OUTPUT"
           echo "Cloudflare read-only identity checks: PASS"
           echo "Worker: $WORKER"
