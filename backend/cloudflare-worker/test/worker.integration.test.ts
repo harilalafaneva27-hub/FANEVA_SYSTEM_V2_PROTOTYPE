@@ -23,6 +23,7 @@ class FakeD1Statement {
       return session && session.token_sha256_hex === String(this.values[0]) &&
         session.device_id === String(this.values[1]) && session.expires_at > Number(this.values[2]) &&
         session.revoked_at === null &&
+        (!this.sql.includes("s.device_key_version=d.key_version") || session.device_key_version === device?.key_version) &&
         (!activePrincipalRequired || session.principal_status === "ACTIVE") &&
         (!activeDeviceRequired || device?.status === "ACTIVE")
         ? { principal_id: session.principal_id, device_id: session.device_id, role: session.role } as T
@@ -83,7 +84,7 @@ class FakeD1 {
   syncSession?: {
     principal_id: string; device_id: string; role: "ADMIN" | "GERANT" | "VENDEUR";
     principal_status: "ACTIVE" | "DISABLED";
-    storeIds: string[]; token_sha256_hex: string; expires_at: number; revoked_at: number | null;
+    storeIds: string[]; token_sha256_hex: string; expires_at: number; revoked_at: number | null; device_key_version: number;
   };
   prepare(sql: string) { return new FakeD1Statement(sql, this); }
 }
@@ -271,6 +272,7 @@ describe("Worker signed-request integration", () => {
       token_sha256_hex: await sha256Hex(new TextEncoder().encode(token)),
       expires_at: now + 600,
       revoked_at: null,
+      device_key_version: 1,
     };
     const body = JSON.stringify({
       protocolVersion: 1,
