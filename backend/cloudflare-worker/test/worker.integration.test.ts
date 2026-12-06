@@ -308,6 +308,21 @@ describe("Worker signed-request integration", () => {
         productId: "323e4567-e89b-42d3-a456-426614174000",
       }],
     });
+
+    // A valid device signature must not keep an old Bearer session alive
+    // after the server rotates that device's registered key version.
+    f.db.devices.get(f.deviceId)!.key_version = 2;
+    for (const [index, path] of ["/v1/sync/push", "/v1/sync/pull"].entries()) {
+      const staleSessionRequest = await signedRequest(
+        f.pair, f.spki, f.deviceId, path.endsWith("push")
+          ? '{"protocolVersion":1,"mutations":[]}' : "{}",
+        (80112233445566778899000000000000n + BigInt(index)).toString(16),
+        now.toString(), path, token,
+      );
+      const staleSessionResponse = await worker.fetch(staleSessionRequest, f.env);
+      expect(staleSessionResponse.status, path + " must reject a session bound to an old device key version").toBe(401);
+      expect(await staleSessionResponse.json()).toEqual({ error: "SESSION_INVALID" });
+    }
   });
 
   it("rejects sync when the authenticated principal has been disabled", async () => {
@@ -323,6 +338,7 @@ describe("Worker signed-request integration", () => {
       token_sha256_hex: await sha256Hex(new TextEncoder().encode(token)),
       expires_at: now + 600,
       revoked_at: null,
+      device_key_version: 1,
     };
     const request = await signedRequest(
       f.pair, f.spki, f.deviceId, '{"protocolVersion":1,"mutations":[]}',
