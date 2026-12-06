@@ -44,7 +44,7 @@ jobs:
       run:
         working-directory: source/backend/cloudflare-worker
     env:
-      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_D1_READ_TOKEN }}
       INPUT_ENVIRONMENT: ${{ inputs.environment }}
       INPUT_DATABASE_NAME: ${{ inputs.database_name }}
       INPUT_DATABASE_ID: ${{ inputs.database_id }}
