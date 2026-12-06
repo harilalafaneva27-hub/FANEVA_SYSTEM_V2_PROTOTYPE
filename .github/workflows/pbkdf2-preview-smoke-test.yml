@@ -43,7 +43,7 @@ jobs:
           cache: npm
           cache-dependency-path: backend/cloudflare-worker/package-lock.json
       - name: Install Worker dependencies
-        run: npm ci --prefix backend/cloudflare-worker
+        run: npm install --prefix backend/cloudflare-worker --legacy-peer-deps --no-audit --no-fund
       - name: Typecheck the actual PBKDF2 diagnostic implementation
         working-directory: backend/cloudflare-worker
         run: npx tsc --noEmit -p tsconfig.pbkdf2-preview.json
