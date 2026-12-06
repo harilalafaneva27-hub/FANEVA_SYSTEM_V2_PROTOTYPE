@@ -325,6 +325,29 @@ describe("Worker signed-request integration", () => {
     }
   });
 
+  it("rejects sync push and pull after the authenticated device is revoked", async () => {
+    const f=await fixture();
+    const token="R".repeat(43);
+    const now=Math.floor(Date.now()/1000);
+    f.db.syncSession={
+      principal_id:"usr_revoked_sync",device_id:f.deviceId,role:"ADMIN",principal_status:"ACTIVE",
+      storeIds:["A1"],token_sha256_hex:await sha256Hex(new TextEncoder().encode(token)),
+      expires_at:now+600,revoked_at:null,device_key_version:1,
+    };
+    f.db.devices.get(f.deviceId)!.status="REVOKED";
+    for(const [index,path] of ["/v1/sync/push","/v1/sync/pull"].entries()) {
+      const body=path.endsWith("push") ? '{"protocolVersion":1,"mutations":[]}' : "{}";
+      const request=await signedRequest(
+        f.pair,f.spki,f.deviceId,body,
+        index===0 ? "82112233445566778899aabbccddeeff" : "83112233445566778899aabbccddeeff",
+        now.toString(),path,token,
+      );
+      const response=await worker.fetch(request,f.env);
+      expect(response.status,path+" must reject a session bound to a revoked device").toBe(401);
+      expect(await response.json()).toEqual({error:"SESSION_INVALID"});
+    }
+  });
+
   it("rejects sync when the authenticated principal has been disabled", async () => {
     const f = await fixture();
     const token = "D".repeat(43);
