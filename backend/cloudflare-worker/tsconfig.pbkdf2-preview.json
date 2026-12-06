@@ -1,0 +1,8 @@
+{
+  "extends": "./tsconfig.json",
+  "include": [
+    "scripts/pbkdf2-preview-diagnostic-worker.ts",
+    "src/owner-bootstrap.ts",
+    "src/crypto.ts"
+  ]
+}
