@@ -1,26 +1,39 @@
+import {
+  derivePasswordVerifier,
+  generatePasswordSalt,
+  PASSWORD_PBKDF2_ITERATIONS,
+  PASSWORD_PBKDF2_LEGACY_ITERATIONS,
+} from "../src/owner-bootstrap";
+
 interface Env {
   DIAGNOSTIC_TOKEN: string;
 }
 
-const ITERATIONS = [1_000, 10_000, 100_000, 310_000] as const;
-
-function safeError(error: unknown) {
-  const errorName =
-    error instanceof Error && /^[A-Za-z][A-Za-z0-9]*$/.test(error.name)
-      ? error.name
-      : "UnknownError";
-
-  const errorMessage =
-    error instanceof Error
-      ? error.message.replace(/[\r\n\t]/g, " ").slice(0, 160)
-      : "Unknown error";
-
-  return { errorName, errorMessage };
-}
+const ITERATIONS = [
+  PASSWORD_PBKDF2_ITERATIONS,
+  PASSWORD_PBKDF2_LEGACY_ITERATIONS,
+] as const;
 
 function isAuthorized(request: Request, env: Env): boolean {
   return Boolean(env.DIAGNOSTIC_TOKEN) &&
     request.headers.get("authorization") === `Bearer ${env.DIAGNOSTIC_TOKEN}`;
+}
+
+function failureStage(error: unknown): string {
+  if (!(error instanceof Error)) return "PASSWORD_KDF_UNKNOWN_FAILED";
+  if (
+    error.message === "PASSWORD_KDF_IMPORT_FAILED" ||
+    error.message === "PASSWORD_KDF_DERIVE_FAILED"
+  ) return error.message;
+  return "PASSWORD_KDF_UNKNOWN_FAILED";
+}
+
+function randomHexPassword(): { password: string; bytes: Uint8Array } {
+  const bytes = crypto.getRandomValues(new Uint8Array(32));
+  const password = [...bytes]
+    .map((value) => value.toString(16).padStart(2, "0"))
+    .join("");
+  return { password, bytes };
 }
 
 export default {
@@ -34,7 +47,7 @@ export default {
     if (path === "/health" && request.method === "GET") {
       return Response.json({
         ok: true,
-        diagnostic: "PBKDF2",
+        diagnostic: "PBKDF2_BACKEND_IMPLEMENTATION",
         d1Configured: false,
         kdfExecuted: false,
       });
@@ -44,8 +57,6 @@ export default {
       return Response.json({ ok: false, stage: "NOT_FOUND" }, { status: 404 });
     }
 
-    // No caller-supplied data is accepted. Test password and salt are generated
-    // inside this Worker and are never returned or logged.
     if (request.body !== null) {
       return Response.json(
         { ok: false, stage: "REQUEST_BODY_FORBIDDEN" },
@@ -53,74 +64,41 @@ export default {
       );
     }
 
-    const password = crypto.getRandomValues(new Uint8Array(32));
-    const salt = crypto.getRandomValues(new Uint8Array(16));
-    const passwordBuffer = new Uint8Array(password);
-    const saltBuffer = new Uint8Array(salt);
-    const results: Array<Record<string, unknown>> = [];
+    const { password, bytes } = randomHexPassword();
+    const results: Array<{ iterations: number; ok: boolean; stage: string }> = [];
 
     try {
-      let key: CryptoKey;
-
-      try {
-        key = await crypto.subtle.importKey(
-          "raw",
-          passwordBuffer.buffer,
-          "PBKDF2",
-          false,
-          ["deriveBits"],
-        );
-      } catch (error) {
-        return Response.json({
-          ok: false,
-          stage: "IMPORT_KEY_FAILED",
-          ...safeError(error),
-          d1Configured: false,
-        }, { status: 500 });
-      }
-
       for (const iterations of ITERATIONS) {
+        const salt = generatePasswordSalt();
         try {
-          const bits = await crypto.subtle.deriveBits(
-            {
-              name: "PBKDF2",
-              hash: "SHA-256",
-              salt: saltBuffer.buffer,
-              iterations,
-            },
-            key,
-            256,
-          );
-
-          new Uint8Array(bits).fill(0);
-          results.push({ iterations, ok: true, stage: "DERIVE_PASS" });
-        } catch (error) {
+          const verifier = await derivePasswordVerifier(password, salt, iterations);
+          const valid = /^[a-f0-9]{64}$/.test(verifier);
           results.push({
             iterations,
-            ok: false,
-            stage: "DERIVE_FAILED",
-            ...safeError(error),
+            ok: valid,
+            stage: valid ? "DERIVE_PASS" : "PASSWORD_KDF_OUTPUT_INVALID",
           });
+        } catch (error) {
+          results.push({ iterations, ok: false, stage: failureStage(error) });
+        } finally {
+          salt.fill(0);
         }
       }
 
       const pass = results.length === ITERATIONS.length &&
-        results.every(result => result.ok === true);
+        results.every((result) => result.ok);
 
       return Response.json({
         ok: pass,
-        stage: pass ? "PBKDF2_DIAGNOSTIC_PASS" : "PBKDF2_DIAGNOSTIC_FAIL",
-        importKey: "PASS",
+        stage: pass ? "PBKDF2_BACKEND_DIAGNOSTIC_PASS" : "PBKDF2_BACKEND_DIAGNOSTIC_FAIL",
+        implementation: "derivePasswordVerifier",
         results,
         d1Configured: false,
         passwordOrSaltReturned: false,
-        timingAvailable: false,
+        verifierReturned: false,
       }, { status: pass ? 200 : 500 });
     } finally {
-      password.fill(0);
-      salt.fill(0);
-      passwordBuffer.fill(0);
-      saltBuffer.fill(0);
+      bytes.fill(0);
     }
   },
 };
