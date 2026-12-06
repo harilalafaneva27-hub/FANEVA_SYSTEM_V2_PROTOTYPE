@@ -7,7 +7,7 @@ type DeviceStatus = "PENDING" | "ACTIVE" | "REVOKED";
 type Device = { device_id: string; public_key_spki_b64url: string; status: DeviceStatus; key_version: number; enrolled_at?: number; revoked_at?: number };
 type Bootstrap = { bootstrap_id: string; code_sha256_hex: string; status: "ISSUED" | "CONSUMED" | "LOCKED"; expires_at: number; failed_attempts: number; consumed_by_principal_id?: string; consumed_at?: number };
 type Principal = { created_at?: number; principal_id: string; username_normalized: string; password_hash: string; password_salt_b64url: string; password_hash_iterations: number; status: "ACTIVE" | "DISABLED"; role: "ADMIN" | "GERANT" | "VENDEUR"; display_name: string; failed_login_attempts: number; locked_until: number | null };
-type Session = { session_id: string; token_sha256_hex: string; principal_id: string; device_id: string; created_at: number; expires_at: number; revoked_at: number | null; last_seen_at: number };
+type Session = { session_id: string; token_sha256_hex: string; principal_id: string; device_id: string; created_at: number; expires_at: number; revoked_at: number | null; last_seen_at: number; device_key_version: number };
 type AuditEvent = { event_id: string; event_type: string; actor_principal_id: string | null; actor_device_id: string | null; target_device_id: string | null; outcome: string };
 
 class FakeStatement {
@@ -36,7 +36,7 @@ class FakeStatement {
       const row = [...this.db.sessions.values()].find(s => s.token_sha256_hex === String(v[0]) && s.device_id === String(v[1]) && s.revoked_at === null && s.expires_at > Number(v[2]));
       const principal = row ? this.db.principals.get(row.principal_id) : undefined;
       const device = row ? this.db.devices.get(row.device_id) : undefined;
-      if (!row || !principal || principal.status !== "ACTIVE" || !device || device.status !== "ACTIVE") return null;
+      if (!row || !principal || principal.status !== "ACTIVE" || !device || device.status !== "ACTIVE" || row.device_key_version !== device.key_version) return null;
       return { session_id: row.session_id, principal_id: principal.principal_id, username_normalized: principal.username_normalized, role: principal.role, display_name: principal.display_name } as T;
     }
     return null;
@@ -72,7 +72,7 @@ class FakeStatement {
       const principalId = String(v[2]), deviceId = String(v[3]);
       if (!this.db.principals.has(principalId) || this.db.devices.get(deviceId)?.status !== "ACTIVE") return { meta: { changes: 0 } };
       const id = String(v[0]);
-      this.db.sessions.set(id, { session_id:id, token_sha256_hex:String(v[1]), principal_id:principalId, device_id:deviceId, created_at:Number(v[4]), expires_at:Number(v[5]), last_seen_at:Number(v[4]), revoked_at:null });
+      this.db.sessions.set(id, { session_id:id, token_sha256_hex:String(v[1]), principal_id:principalId, device_id:deviceId, created_at:Number(v[4]), expires_at:Number(v[5]), last_seen_at:Number(v[4]), revoked_at:null, device_key_version:Number(v[6]) });
       return { meta: { changes: 1 } };
     }
     if (sql.includes("DELETE FROM auth_login_throttles")) return { meta: { changes: this.db.throttles.delete(String(v[0])) ? 1 : 0 } };
@@ -256,6 +256,10 @@ describe("Auth endpoint integration and transaction safety", () => {
     const session=await f.signed("/v1/auth/session","GET","",undefined,result.session.accessToken);
     expect(session.status).toBe(200);
     expect((await session.json() as {authenticated:boolean}).authenticated).toBe(true);
+    f.db.devices.get(f.deviceId)!.key_version = 2;
+    const staleKeySession = await f.signed("/v1/auth/session", "GET", "", undefined, result.session.accessToken);
+    expect(staleKeySession.status, "session must be rejected after device key version changes").toBe(401);
+    f.db.devices.get(f.deviceId)!.key_version = 1;
     const logout=await f.signed("/v1/auth/logout","POST","",undefined,result.session.accessToken);
     expect(logout.status).toBe(200);
     const after=await f.signed("/v1/auth/session","GET","",undefined,result.session.accessToken);
