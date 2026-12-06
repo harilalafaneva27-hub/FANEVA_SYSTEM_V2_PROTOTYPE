@@ -316,7 +316,7 @@ describe("Worker signed-request integration", () => {
       const staleSessionRequest = await signedRequest(
         f.pair, f.spki, f.deviceId, path.endsWith("push")
           ? '{"protocolVersion":1,"mutations":[]}' : "{}",
-        (80112233445566778899000000000000n + BigInt(index)).toString(16),
+        index === 0 ? "80112233445566778899aabbccddeeff" : "81112233445566778899aabbccddeeff",
         now.toString(), path, token,
       );
       const staleSessionResponse = await worker.fetch(staleSessionRequest, f.env);
