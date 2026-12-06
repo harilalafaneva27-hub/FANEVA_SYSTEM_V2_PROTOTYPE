@@ -6,7 +6,6 @@ on:
   pull_request:
     branches:
       - feature/product-edit-delete
-      - diagnostic/pbkdf2-preview-smoke-test
     paths:
       - ".github/workflows/pbkdf2-preview-smoke-test.yml"
   workflow_dispatch:
