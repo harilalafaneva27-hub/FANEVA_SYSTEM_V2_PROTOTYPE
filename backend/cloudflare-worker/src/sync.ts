@@ -65,6 +65,7 @@ async function getSession(request: Request, env: SyncEnv): Promise<SessionContex
     FROM auth_sessions s JOIN auth_principals p ON p.principal_id=s.principal_id
     JOIN device_registry d ON d.device_id=s.device_id
     WHERE s.token_sha256_hex=?1 AND s.device_id=?2 AND s.revoked_at IS NULL AND s.expires_at>?3
+      AND s.device_key_version=d.key_version
       AND p.status='ACTIVE' AND d.status='ACTIVE'`)
     .bind(digest, deviceId, now).first<{ principal_id: string; device_id: string; role: SessionContext["role"] }>();
   if (!principal) return json({ error: "SESSION_INVALID" }, 401);

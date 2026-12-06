@@ -261,6 +261,7 @@ export async function validateSession(request:Request,env:AuthEnv):Promise<Respo
     FROM auth_sessions s JOIN auth_principals p ON p.principal_id=s.principal_id
     JOIN device_registry d ON d.device_id=s.device_id
     WHERE s.token_sha256_hex=?1 AND s.device_id=?2 AND s.revoked_at IS NULL AND s.expires_at>?3
+    AND s.device_key_version=d.key_version
     AND p.status='ACTIVE' AND d.status='ACTIVE'`).bind(digest,proof.device.deviceId,now)
     .first<{session_id:string;principal_id:string;username_normalized:string;role:string;display_name:string}>();
   if(!row)return json({error:"SESSION_INVALID"},401);
