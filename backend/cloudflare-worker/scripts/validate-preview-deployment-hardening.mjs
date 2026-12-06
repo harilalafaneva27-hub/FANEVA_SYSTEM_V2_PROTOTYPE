@@ -46,7 +46,8 @@ for (const item of previewCases) {
   assert.ok(config.includes('name = "' + item.worker + '"'), item.path + ": exact Worker name required");
   if (pbkdfWorker) {
     assert.ok(pbkdfWorker.includes("d1Configured: false"), "PBKDF2 diagnostic Worker must explicitly remain D1-free");
-    assert.ok(pbkdfWorker.includes("crypto.subtle.deriveBits"), "PBKDF2 diagnostic must exercise WebCrypto deriveBits");
+    assert.ok(pbkdfWorker.includes("derivePasswordVerifier"), "PBKDF2 diagnostic must call the backend password verifier");
+    assert.ok(pbkdfWorker.includes("PASSWORD_PBKDF2_ITERATIONS") && pbkdfWorker.includes("PASSWORD_PBKDF2_LEGACY_ITERATIONS"), "PBKDF2 diagnostic must use only backend-supported iteration profiles");
   }
 }
 
