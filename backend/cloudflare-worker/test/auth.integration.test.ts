@@ -304,7 +304,7 @@ describe("Auth endpoint integration and transaction safety", () => {
     f.db.sessions.set("ses_sync_contract", {
       session_id: "ses_sync_contract", token_sha256_hex: await sha256Hex(new TextEncoder().encode(token)),
       principal_id: principalId, device_id: f.deviceId, created_at: now, expires_at: now + 600,
-      revoked_at: null, last_seen_at: now,
+      revoked_at: null, last_seen_at: now, device_key_version: 1,
     });
 
     const acceptedAuth = await f.signed(
@@ -318,7 +318,7 @@ describe("Auth endpoint integration and transaction safety", () => {
     otherDevice.db.sessions.set("ses_cross_device", {
       session_id: "ses_cross_device", token_sha256_hex: await sha256Hex(new TextEncoder().encode(token)),
       principal_id: principalId, device_id: f.deviceId, created_at: now, expires_at: now + 600,
-      revoked_at: null, last_seen_at: now,
+      revoked_at: null, last_seen_at: now, device_key_version: 1,
     });
     otherDevice.db.grants.set(principalId, new Set(["A1"]));
     const crossDevice = await otherDevice.signed(
@@ -375,7 +375,7 @@ describe("Auth endpoint integration and transaction safety", () => {
     f.db.sessions.set("ses_android1", {
       session_id: "ses_android1", token_sha256_hex: await sha256Hex(new TextEncoder().encode(token1)),
       principal_id: principalId, device_id: f.deviceId, created_at: now, expires_at: now + 3600,
-      revoked_at: null, last_seen_at: now,
+      revoked_at: null, last_seen_at: now, device_key_version: 1,
     });
 
     const approval = await f.signed("/v1/devices/approve", "POST", JSON.stringify({ targetDeviceId: android2.deviceId }), "11112222333344445555666677778888", token1);
@@ -413,12 +413,12 @@ describe("Auth endpoint integration and transaction safety", () => {
     f.db.sessions.set("ses_revoke_actor", {
       session_id: "ses_revoke_actor", token_sha256_hex: await sha256Hex(new TextEncoder().encode(token1)),
       principal_id: principalId, device_id: f.deviceId, created_at: now, expires_at: now + 3600,
-      revoked_at: null, last_seen_at: now,
+      revoked_at: null, last_seen_at: now, device_key_version: 1,
     });
     f.db.sessions.set("ses_revoke_target", {
       session_id: "ses_revoke_target", token_sha256_hex: await sha256Hex(new TextEncoder().encode("T".repeat(43))),
       principal_id: principalId, device_id: target.deviceId, created_at: now, expires_at: now + 3600,
-      revoked_at: null, last_seen_at: now,
+      revoked_at: null, last_seen_at: now, device_key_version: 1,
     });
     f.db.failNextDeviceRevocation = true;
 
