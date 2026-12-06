@@ -77,7 +77,7 @@ jobs:
 
           settings_status="$(curl --silent --show-error --output "$settings_file" --write-out '%{http_code}' \
             --header "Authorization: Bearer $CLOUDFLARE_WORKER_READ_TOKEN" \
-            "$API/workers/scripts/$WORKER/settings")"
+            "$API/workers/workers/$WORKER")"
           if [ "$settings_status" != "200" ] || [ "$(jq -r '.success' "$settings_file")" != "true" ]; then
             echo "::error::Cloudflare Worker settings GET failed (HTTP $settings_status)."
             exit 1
