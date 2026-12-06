@@ -19,6 +19,12 @@ test("forensic audit never selects credential or cryptographic secret fields", (
   }
 });
 
+test("forensic audit allows bounded principal counts and stops on excessive volume", () => {
+  assert.match(script, /principals\.length <= 10/);
+  assert.doesNotMatch(script, /assert\.ok\(principals\.length <= 1,\s*"Unexpected multiple auth principals in approved disposable D1"\)/);
+  assert.match(script, /Unexpected principal volume; stop and inspect manually/);
+});
+
 test("forensic audit reports only sanitized auth, device, session and grant state", () => {
   for (const marker of [
     "AUTH_FORENSIC_READ_ONLY=PASS",
