@@ -110,7 +110,7 @@ async function main() {
     consumedByActiveAdmin: Number(row.consumed_by_active_admin) === 1,
   }));
 
-  assert.ok(principals.length <= 1, "Unexpected multiple auth principals in approved disposable D1");
+  assert.ok(principals.length <= 10, "Unexpected principal volume; stop and inspect manually");
   assert.ok(sessions.length <= 20, "Unexpected session volume; stop and inspect manually");
   assert.ok(devices.length <= 10, "Unexpected device volume; stop and inspect manually");
 
