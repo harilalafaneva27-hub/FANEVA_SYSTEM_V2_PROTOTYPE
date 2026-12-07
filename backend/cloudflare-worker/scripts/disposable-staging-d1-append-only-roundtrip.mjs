@@ -83,9 +83,9 @@ export function validateInputs(input) {
     confirmDatabaseId: input.confirmDatabaseId,
     allowLiveWrites: input.allowLiveWrites,
   });
-  assert.equal(target.databaseName, "faneva-v2-disposable-46154399479-1",
+  assert.equal(target.databaseName, "faneva-v2-disposable-47779880941-1",
     "Append-only roundtrip is pinned to the one approved disposable D1 name");
-  assert.equal(target.databaseId, "6ea4e62c-d611-4217-a198-bb88d276b1e9",
+  assert.equal(target.databaseId, "60017657-0fd2-43c7-89d4-cad3be6ebaec",
     "Append-only roundtrip is pinned to the one approved disposable D1 UUID");
   return target;
 }
