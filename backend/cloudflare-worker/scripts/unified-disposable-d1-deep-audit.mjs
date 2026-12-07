@@ -83,12 +83,36 @@ async function audit(db, bindings, root){
   const objects=await query(db.uuid,"SELECT type,name,tbl_name,sql FROM sqlite_master WHERE name NOT LIKE 'sqlite_%' ORDER BY type,name");
   const tables=objects.filter(x=>x.type==="table" && !x.name.startsWith("_cf_"));
   const counts={}; let total=0;
+  const columnsByTable={};
   for(const t of tables){
     assert.match(t.name,/^[A-Za-z_][A-Za-z0-9_]*$/);
+    const cols=await query(db.uuid,`SELECT name,type,"notnull" AS notnull_flag,dflt_value,pk FROM pragma_table_info('${t.name}') ORDER BY cid`);
+    columnsByTable[t.name]=cols;
     const rows=await query(db.uuid,`SELECT COUNT(*) AS count FROM "${t.name}"`);
     const n=Number(rows[0]?.count ?? NaN);
     assert.ok(Number.isSafeInteger(n)&&n>=0,`Invalid row count for ${t.name}`);
     counts[t.name]=n; total+=n;
+  }
+  let foreignKeyCheck={status:"NOT_VERIFIED",violations:null,error:null};
+  try {
+    const violations=await query(db.uuid,"SELECT * FROM pragma_foreign_key_check");
+    foreignKeyCheck={status:violations.length===0?"PASS":"FAIL",violations:violations.length,error:null};
+  } catch(e) {
+    foreignKeyCheck={status:"UNAVAILABLE",violations:null,error:String(e?.message??e).slice(0,300)};
+  }
+  const securityDimensions={};
+  const securityTables=new Set(["auth_principals","auth_sessions","device_registry","owner_bootstrap","store_grants","security_audit_events","audit_events"]);
+  const safeDimensionNames=new Set(["role","status","state","revoked","is_revoked","consumed","is_consumed","store_id","scope"]);
+  for(const [table,cols] of Object.entries(columnsByTable)){
+    if(!securityTables.has(table)) continue;
+    const present=cols.map(c=>c.name).filter(c=>safeDimensionNames.has(c));
+    const dimensions={};
+    for(const column of present){
+      assert.match(column,/^[A-Za-z_][A-Za-z0-9_]*$/);
+      const grouped=await query(db.uuid,`SELECT "${column}" AS value,COUNT(*) AS count FROM "${table}" GROUP BY "${column}" ORDER BY count DESC,value LIMIT 50`);
+      dimensions[column]=grouped.map(row=>({value:row.value===null?null:String(row.value).slice(0,80),count:Number(row.count)}));
+    }
+    securityDimensions[table]={rowCount:counts[table],dimensions};
   }
   let migrations=[], migrationStatus="NOT_PRESENT";
   if(tables.some(t=>t.name==="d1_migrations")){
@@ -110,7 +134,7 @@ async function audit(db, bindings, root){
   return {name:db.name,uuid:db.uuid,createdAt:db.created_at??null,verdict,protectedReason,workerBindings:workerRefs,
     schema:{objects:objects.map(({type,name,tbl_name,sql})=>({type,name,table:tbl_name,definition:sql})),tableCount:tables.length},
     migrations:{status:migrationStatus,applied:migrations},data:{totalRows:total,tableCounts:counts},
-    repositoryReferences:refs,foreignKeyIntegrity:foreignKeyCheck,unknowns:unknown,
+    repositoryReferences:refs,foreignKeyIntegrity:foreignKeyCheck,securityDimensions,columnsByTable,unknowns:unknown,
     deletionEligible:false};
 }
 async function main(){
