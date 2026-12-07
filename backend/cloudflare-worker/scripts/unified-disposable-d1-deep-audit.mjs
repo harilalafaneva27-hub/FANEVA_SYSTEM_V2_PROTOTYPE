@@ -24,9 +24,9 @@ async function api(path, token = D1_TOKEN, init = {}) {
 }
 function assertSelect(sql) {
   const s=sql.trim();
-  assert.match(s,/^SELECT\\b/i,"Only SELECT is permitted");
-  assert.ok(!s.includes(";") && !/--|\\/\\*/.test(s),"Multiple statements/comments forbidden");
-  assert.doesNotMatch(s,/\\b(INSERT|UPDATE|DELETE|REPLACE|DROP|ALTER|CREATE|TRUNCATE|VACUUM|ATTACH|DETACH|REINDEX|PRAGMA)\\b/i);
+  assert.match(s,/^SELECT\b/i,"Only SELECT is permitted");
+  assert.ok(!s.includes(";") && !/--|\/\*/.test(s),"Multiple statements/comments forbidden");
+  assert.doesNotMatch(s,/\b(INSERT|UPDATE|DELETE|REPLACE|DROP|ALTER|CREATE|TRUNCATE|VACUUM|ATTACH|DETACH|REINDEX|PRAGMA)\b/i);
 }
 async function query(id, sql) {
   assertSelect(sql);
@@ -67,7 +67,7 @@ async function repoReferences(root, database) {
       if([".git","node_modules","build","dist"].includes(ent.name)) continue;
       const p=join(dir,ent.name);
       if(ent.isDirectory()){await walk(p);continue;}
-      if(!/\\.(yml|yaml|json|toml|sql|mjs|js|ts|kt|md|properties)$/.test(ent.name)) continue;
+      if(!/\.(yml|yaml|json|toml|sql|mjs|js|ts|kt|md|properties)$/.test(ent.name)) continue;
       const content=await readFile(p,"utf8").catch(()=> "");
       if(content.includes(database.uuid)||content.includes(database.name))
         found.push({path:relative(root,p),matches:[...(content.includes(database.uuid)?["uuid"]:[]),...(content.includes(database.name)?["name"]:[])]});
