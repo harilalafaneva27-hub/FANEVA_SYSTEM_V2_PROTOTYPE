@@ -419,8 +419,8 @@ export function checkResult(result, expectedStatus, label) {
 
 export function decideAdminQuarantine({ principals, unrevokedSessionCount, auditEvents }) {
   assert.ok(Array.isArray(principals), "ADMIN principal preflight must be an array");
-  assert.ok(principals.length >= 1 && principals.length <= 10,
-    "Expected between one and ten historical ADMIN principals");
+  assert.ok(principals.length <= 10,
+    "Unexpected historical ADMIN cardinality; manual review required");
   const seenPrincipalIds = new Set();
   for (const principal of principals) {
     assert.equal(principal.role, "ADMIN", "Unexpected principal role in ADMIN quarantine preflight");
@@ -430,6 +430,15 @@ export function decideAdminQuarantine({ principals, unrevokedSessionCount, audit
     seenPrincipalIds.add(principal.principal_id);
     assert.ok(principal.status === "ACTIVE" || principal.status === "DISABLED",
       "Historical ADMIN must be ACTIVE or DISABLED");
+  }
+
+  if (principals.length === 0) {
+    assert.ok(Number.isSafeInteger(Number(unrevokedSessionCount)) && Number(unrevokedSessionCount) === 0,
+      "No historical ADMIN exists but unrevoked ADMIN sessions were found");
+    assert.ok(Array.isArray(auditEvents), "ADMIN quarantine audit evidence must be an array");
+    assert.equal(auditEvents.length, 0,
+      "No historical ADMIN exists but prior ADMIN quarantine audit evidence remains");
+    return Object.freeze({ action: "SKIP_NO_HISTORICAL_ADMIN" });
   }
 
   const activePrincipals = principals.filter(principal => principal.status === "ACTIVE");
@@ -736,10 +745,12 @@ async function main() {
       console.log("DISPOSABLE_D1_EXISTING_ADMIN_QUARANTINE=APPLIED");
       console.log("DISPOSABLE_D1_EXISTING_ADMIN_SESSIONS_REVOKED=" + adminQuarantine.sessionsRevoked);
       console.log("DISPOSABLE_D1_ADMIN_QUARANTINE_AUDIT_EVENT=PASS");
-    } else {
+    } else if (quarantineDecision.action === "SKIP_ALREADY_QUARANTINED") {
       console.log("DISPOSABLE_D1_EXISTING_ADMIN_QUARANTINE=ALREADY_VERIFIED; SKIPPED");
+    } else {
+      console.log("DISPOSABLE_D1_NO_HISTORICAL_ADMIN=SAFE_BASELINE; NO_OP");
     }
-    console.log("DISPOSABLE_D1_EXISTING_ADMIN_QUARANTINED=PASS");
+    console.log("DISPOSABLE_D1_EXISTING_ADMIN_QUARANTINE_GATE=PASS");
 
     // Continue with a fresh one-time bootstrap fixture.
     const insertedBootstrap = await d1Query(accountId, identity.databaseId,
