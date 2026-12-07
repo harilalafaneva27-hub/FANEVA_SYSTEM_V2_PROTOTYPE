@@ -101,7 +101,10 @@ async function buildWrite(env: SyncEnv, m: Mutation, s: SessionContext, now: num
       : env.DB.prepare(`UPDATE business_products SET product_code=?1,name=?2,category=?3,purchase_price_mga=?4,selling_price_mga=?5,is_active=?6,version=?7,updated_at=?8
           WHERE product_id=?9 AND version=?10`)
         .bind(p.productCode,p.name,(p.category as string | undefined) ?? "",p.purchasePriceMga,p.sellingPriceMga,active,nextVersion,now,m.entityId,m.expectedVersion);
-    return { write, storeIds: s.storeIds, version: nextVersion, entityType: "PRODUCT", entityId: m.entityId };
+    // PRODUCT is global catalog data. Emit one event per store so devices in stores
+    // outside the writer's grant set receive updates; Pull still enforces each
+    // recipient's own store grants and VENDEUR redaction.
+    return { write, storeIds: [...STORE_IDS], version: nextVersion, entityType: "PRODUCT", entityId: m.entityId };
   }
   if (m.entityType === "CUSTOMER") {
     if (s.role === "VENDEUR") return { error: "PERMISSION_DENIED", status: 403 };
@@ -115,7 +118,10 @@ async function buildWrite(env: SyncEnv, m: Mutation, s: SessionContext, now: num
       : env.DB.prepare(`UPDATE business_customers SET display_name=?1,phone=?2,address=?3,version=?4,updated_at=?5
           WHERE customer_id=?6 AND version=?7`)
         .bind(p.displayName,(p.phone as string | undefined) ?? "",(p.address as string | undefined) ?? "",nextVersion,now,m.entityId,m.expectedVersion);
-    return { write, storeIds: s.storeIds, version: nextVersion, entityType: "CUSTOMER", entityId: m.entityId };
+    // CUSTOMER is a global identity, while visibility is narrowed by Pull to
+    // stores with a customer-store account. Fan out the event to all stores so
+    // later account assignment can expose the latest customer projection.
+    return { write, storeIds: [...STORE_IDS], version: nextVersion, entityType: "CUSTOMER", entityId: m.entityId };
   }
   if (m.entityType === "CUSTOMER_ACCOUNT") {
     const store = m.storeId!;

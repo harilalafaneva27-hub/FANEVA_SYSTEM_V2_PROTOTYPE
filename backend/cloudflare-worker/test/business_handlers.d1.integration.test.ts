@@ -367,7 +367,7 @@ describe("D1-backed authoritative business handlers", () => {
     expect(await db.prepare("SELECT quantity,version FROM business_stock WHERE store_id='A1' AND product_id=?1")
       .bind(productId).first()).toEqual({ quantity: 7, version: 1 });
     expect(await db.prepare("SELECT COUNT(*) AS n FROM sync_events WHERE entity_id=?1")
-      .bind(productId).first()).toEqual({ n: 3 });
+      .bind(productId).first()).toEqual({ n: 6 });
 
     const pulled = await syncPull(syncRequest("/v1/sync/pull", { afterCursor: 0, limit: 200 }), {
       DB: db, FANEVA_ENVIRONMENT: "staging"
@@ -1152,6 +1152,54 @@ describe("D1-backed authoritative business handlers", () => {
       .bind(mutation.entityId).first()).toEqual({ n: 0 });
     expect(await db.prepare("SELECT quantity FROM business_stock WHERE store_id='A1' AND product_id=?1")
       .bind(f.productId).first()).toEqual({ quantity: 10 });
+  });
+
+
+  it("fans out global PRODUCT and CUSTOMER events to every store while Pull enforces store grants", async () => {
+    const productId = uuid();
+    const customerId = uuid();
+    const pushAuth = { deviceId: sharedAdmin.deviceId, token: sharedAdmin.token };
+    const productMutation = {
+      mutationId: uuid(), idempotencyKey: uuid(), entityType: "PRODUCT", action: "UPSERT",
+      entityId: productId, expectedVersion: 0,
+      payload: { productCode: "GLOBAL-" + uuid().slice(0, 8), name: "Global Catalog Product",
+        category: "Global", purchasePriceMga: 250, sellingPriceMga: 500, isActive: true }
+    };
+    const customerMutation = {
+      mutationId: uuid(), idempotencyKey: uuid(), entityType: "CUSTOMER", action: "UPSERT",
+      entityId: customerId, expectedVersion: 0,
+      payload: { displayName: "Global Customer", phone: "0340000099", address: "Global" }
+    };
+    const pushed = await syncPush(syncRequest("/v1/sync/push", {
+      protocolVersion: 1, mutations: [productMutation, customerMutation]
+    }, pushAuth), { DB: db, FANEVA_ENVIRONMENT: "staging" });
+    expect(pushed.status).toBe(200);
+    expect(await pushed.json()).toMatchObject({
+      results: [{ status: "APPLIED", entityId: productId }, { status: "APPLIED", entityId: customerId }]
+    });
+
+    const allStoreEvents = await db.prepare(`SELECT entity_type,store_id FROM sync_events
+      WHERE entity_id IN (?1,?2) ORDER BY entity_type,store_id`)
+      .bind(productId, customerId).all<{ entity_type: string; store_id: string }>();
+    expect(allStoreEvents.results?.filter(row => row.entity_type === "PRODUCT").map(row => row.store_id))
+      .toEqual(["A1", "A2", "A3", "A4", "A5"]);
+    expect(allStoreEvents.results?.filter(row => row.entity_type === "CUSTOMER").map(row => row.store_id))
+      .toEqual(["A1", "A2", "A3", "A4", "A5"]);
+
+    // A3 account assignment makes this global customer visible to an A3 manager.
+    await db.prepare(`INSERT INTO business_customer_store_accounts
+      (customer_id,store_id,credit_limit_mga,status,version,created_at,updated_at)
+      VALUES(?1,'A3',0,'ACTIVE',1,?2,?2)`).bind(customerId, now).run();
+    const manager = await fixture({ role: "GERANT", stores: ["A3"] });
+    const managerToken = await registerSession(manager.session.principalId, manager.deviceId, ["A3"]);
+    const pulled = await syncPull(syncRequest("/v1/sync/pull", {
+      afterCursor: 0, limit: 200
+    }, { deviceId: manager.deviceId, token: managerToken }), { DB: db, FANEVA_ENVIRONMENT: "staging" });
+    expect(pulled.status).toBe(200);
+    const body = await pulled.json() as { events: Array<{ storeId: string; entityType: string; entityId: string }> };
+    expect(body.events.some(event => event.storeId === "A3" && event.entityType === "PRODUCT" && event.entityId === productId)).toBe(true);
+    expect(body.events.some(event => event.storeId === "A3" && event.entityType === "CUSTOMER" && event.entityId === customerId)).toBe(true);
+    expect(body.events.every(event => event.storeId === "A3")).toBe(true);
   });
 
 });
