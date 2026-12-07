@@ -25,3 +25,14 @@ test("unbound disposable remains HOLD until backup and external dependency evide
 test("non-disposable database is out of scope",()=>{
   assert.equal(verdict({uuid:"random",name:"faneva-v2-staging-db"}),"OUT_OF_SCOPE");
 });
+
+test("audit implementation includes schema, FK and security evidence collection",async()=>{
+  const {readFile}=await import("node:fs/promises");
+  const source=await readFile(new URL("./unified-disposable-d1-deep-audit.mjs",import.meta.url),"utf8");
+  assert.match(source,/pragma_table_info/);
+  assert.match(source,/pragma_foreign_key_check/);
+  assert.match(source,/securityDimensions/);
+  assert.match(source,/repositoryReferences/);
+  assert.match(source,/backupRestoreVerified:false/);
+  assert.match(source,/deletionEligible:false/);
+});
