@@ -54,8 +54,14 @@ async function workerBindings() {
   for(const w of r.result){
     const s=await api(`/accounts/${ACCOUNT}/workers/scripts/${encodeURIComponent(w.id)}/settings`,WORKER_TOKEN);
     assert.ok(Array.isArray(s.result?.bindings),`Cannot inspect Worker bindings: ${w.id}`);
-    for(const x of s.result.bindings) if(x.type==="d1" && x.id){
-      const a=map.get(x.id) ?? []; a.push(w.id); map.set(x.id,a);
+    for(const x of s.result.bindings) if(x.type==="d1"){
+      // Cloudflare documents database_id as canonical; id is retained for older responses.
+      const databaseId=x.database_id ?? x.id;
+      assert.ok(typeof databaseId==="string" && databaseId.length>0,
+        `D1 binding has no database_id/id: worker=${w.id}; binding=${x.name ?? "unknown"}`);
+      const a=map.get(databaseId) ?? [];
+      a.push({worker:w.id,binding:x.name ?? null});
+      map.set(databaseId,a);
     }
   }
   return map;
