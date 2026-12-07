@@ -184,7 +184,7 @@ class WorkerV1SyncCoordinatorTest {
             override suspend fun pull(
                 baseUrl: String, afterCursor: Long, limit: Int, storeId: String?, throughCursor: Long?
             ): WorkerV1ReadGateway.PullPage {
-                calls += afterCursor to throughCursor
+                calls.add(afterCursor to throughCursor)
                 return if (calls.size == 1) {
                     WorkerV1ReadGateway.PullPage(emptyList(), 100L, 150L, true, JSONObject())
                 } else {
@@ -223,7 +223,7 @@ class WorkerV1SyncCoordinatorTest {
             override suspend fun pull(
                 baseUrl: String, afterCursor: Long, limit: Int, storeId: String?, throughCursor: Long?
             ): WorkerV1ReadGateway.PullPage {
-                calls += afterCursor to throughCursor
+                calls.add(afterCursor to throughCursor)
                 return if (calls.size == 1) {
                     WorkerV1ReadGateway.PullPage(emptyList(), 100L, 150L, true, JSONObject())
                 } else {
