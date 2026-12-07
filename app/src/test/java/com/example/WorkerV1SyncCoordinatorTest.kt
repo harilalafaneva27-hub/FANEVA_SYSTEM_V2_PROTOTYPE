@@ -50,6 +50,23 @@ class WorkerV1SyncCoordinatorTest {
         allowedStoreIds = stores
     )
 
+    private suspend fun seedPullIdentity() {
+        val localId = db.productDao().insertProduct(
+            ProductEntity(
+                code = "PULL-ANCHOR", name = "Pull anchor", category = "Test",
+                purchasePrice = 100.0, sellingPrice = 200.0
+            )
+        )
+        db.remoteEntityIdentityDao().insertIfAbsent(
+            RemoteEntityIdentityEntity(
+                RemoteEntityIdentityEntity.PRODUCT,
+                localId,
+                "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee",
+                RemoteEntityIdentityEntity.SERVER_IMPORTED
+            )
+        )
+    }
+
     @Test fun push_acknowledgement_is_followed_by_transactional_pull_and_cursor_update() = runBlocking {
         val productServerId = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
         val productLocalId = db.productDao().insertProduct(
@@ -171,6 +188,7 @@ class WorkerV1SyncCoordinatorTest {
 
     @Test fun pull_pagination_reuses_the_first_page_high_watermark() = runBlocking {
         db.syncCursorDao().saveCursor(SyncCursorEntity(lastCursor = 0L))
+        seedPullIdentity()
         val calls = mutableListOf<Pair<Long, Long?>>()
         val push = object : WorkerV1PushGateway {
             override suspend fun pushWithVersions(
@@ -210,6 +228,7 @@ class WorkerV1SyncCoordinatorTest {
 
     @Test fun pull_pagination_rejects_a_changed_high_watermark_without_advancing_the_second_page() = runBlocking {
         db.syncCursorDao().saveCursor(SyncCursorEntity(lastCursor = 0L))
+        seedPullIdentity()
         val calls = mutableListOf<Pair<Long, Long?>>()
         val push = object : WorkerV1PushGateway {
             override suspend fun pushWithVersions(
