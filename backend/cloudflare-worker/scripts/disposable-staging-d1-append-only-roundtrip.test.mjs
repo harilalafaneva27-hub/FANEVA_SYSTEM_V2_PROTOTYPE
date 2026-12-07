@@ -230,12 +230,25 @@ test("already-disabled ADMIN is refused without a matching successful quarantine
   }), /no matching successful quarantine audit event/);
 });
 
-test("ADMIN quarantine decision refuses unexpected principal cardinality or status", () => {
-  assert.throws(() => decideAdminQuarantine({
+test("empty ADMIN baseline is a no-op only when there are no sessions or prior quarantine events", () => {
+  assert.deepEqual(decideAdminQuarantine({
     principals: [],
     unrevokedSessionCount: 0,
     auditEvents: [],
-  }), /between one and ten historical ADMIN/);
+  }), { action: "SKIP_NO_HISTORICAL_ADMIN" });
+  assert.throws(() => decideAdminQuarantine({
+    principals: [],
+    unrevokedSessionCount: 1,
+    auditEvents: [],
+  }), /unrevoked ADMIN sessions/);
+  assert.throws(() => decideAdminQuarantine({
+    principals: [],
+    unrevokedSessionCount: 0,
+    auditEvents: [{ event_type: "ADMIN_TEST_PRINCIPAL_DISABLED", outcome: "SUCCESS", metadata_json: "{}" }],
+  }), /prior ADMIN quarantine audit evidence/);
+});
+
+test("ADMIN quarantine decision refuses unexpected principal cardinality or status", () => {
   assert.throws(() => decideAdminQuarantine({
     principals: [{ principal_id: "usr_0123456789abcdef0123456789abcdef", role: "ADMIN", status: "PENDING" }],
     unrevokedSessionCount: 0,

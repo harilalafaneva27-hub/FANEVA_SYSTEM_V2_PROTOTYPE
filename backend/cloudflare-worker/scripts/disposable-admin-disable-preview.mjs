@@ -137,12 +137,22 @@ async function main() {
   console.log("ADMIN_QUARANTINE_SCHEMA_AND_MIGRATIONS=PASS");
 
   const principals = await query("SELECT principal_id,username_normalized,role,status FROM auth_principals WHERE role='ADMIN' ORDER BY created_at");
-  assert.ok(principals.results.length >= 1, "No existing ADMIN principal; refusing unexpected baseline");
+  assert.ok(principals.results.length <= 10, "Unexpected historical ADMIN cardinality; refusing mutation");
   const activeAdmins = principals.results.filter(row => row.status === "ACTIVE");
   let shouldMutate = false;
   let expectedSessionCount = 0;
   const now = Math.floor(Date.now() / 1000);
-  if (activeAdmins.length === 1) {
+  if (principals.results.length === 0) {
+    const [unrevoked, priorQuarantine] = await Promise.all([
+      query("SELECT COUNT(*) AS count FROM auth_sessions s JOIN auth_principals p ON p.principal_id=s.principal_id WHERE p.role='ADMIN' AND s.revoked_at IS NULL"),
+      query("SELECT COUNT(*) AS count FROM security_audit_events WHERE event_type='ADMIN_TEST_PRINCIPAL_DISABLED' AND outcome='SUCCESS'"),
+    ]);
+    assert.equal(Number(unrevoked.results[0]?.count), 0,
+      "No historical ADMIN exists but unrevoked ADMIN sessions were found");
+    assert.equal(Number(priorQuarantine.results[0]?.count), 0,
+      "No historical ADMIN exists but prior ADMIN quarantine audit evidence remains");
+    console.log("ADMIN_QUARANTINE_NO_HISTORICAL_ADMIN_SAFE_BASELINE=PASS");
+  } else if (activeAdmins.length === 1) {
     const username = String(activeAdmins[0].username_normalized ?? "");
     assert.ok(username === "admin" || /^rt_admin_[a-z0-9_]{1,32}$/.test(username),
       "Active ADMIN is not the original or a known disposable roundtrip principal");
@@ -180,7 +190,7 @@ async function main() {
   const auditBefore = verifySecurityAuditChain(events.results, head.results);
   assert.equal(fk.results.length, 0);
   console.log("ADMIN_QUARANTINE_AUTH_AND_AUDIT_PREFLIGHT=PASS");
-  if (!shouldMutate) console.log("ADMIN_QUARANTINE_ALREADY_SAFE_TO_RETRY=PASS");
+  if (!shouldMutate) console.log("ADMIN_QUARANTINE_NO_WRITE_REQUIRED=PASS");
 
   const runId = randomBytes(12).toString("hex");
   const token = randomBytes(32).toString("hex");
