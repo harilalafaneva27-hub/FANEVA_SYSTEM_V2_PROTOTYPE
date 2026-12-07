@@ -2,6 +2,8 @@ name: FANEVA V2 Unified Disposable D1 Deep Audit (Read Only)
 
 on:
   workflow_dispatch:
+  push:
+    branches: [audit/unified-disposable-d1-deep-audit]
   pull_request:
     branches: [feature/product-edit-delete]
     types: [opened, synchronize, reopened, ready_for_review]
@@ -15,6 +17,7 @@ concurrency:
 
 jobs:
   worker-inventory:
+    if: github.event_name != 'pull_request'
     name: Read Worker bindings with isolated diagnostic credential
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -62,6 +65,7 @@ jobs:
           NODE
 
   audit:
+    if: github.event_name != 'pull_request'
     name: One-pass SELECT-only D1 schema, data and dependency audit
     needs: worker-inventory
     runs-on: ubuntu-latest
