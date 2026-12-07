@@ -158,17 +158,37 @@ internal class WorkerV1SyncCoordinator(
             // Push cursors are deliberately not committed here. Pull applies every
             // resulting server event and its cursor in the same Room transaction.
             var pullCursor = cursorDao.getCursor()?.lastCursor ?: 0L
+            var pinnedHighWatermark: Long? = null
             var completedAllPages = false
             for (pageIndex in 0 until MAX_PULL_PAGES) {
-                val page = readTransport.pull(origin, afterCursor = pullCursor, limit = PULL_PAGE_SIZE)
-                if (page.hasMore) require(page.nextCursor > pullCursor) {
-                    "WORKER_PULL_CURSOR_STALLED"
+                val page = readTransport.pull(
+                    origin,
+                    afterCursor = pullCursor,
+                    limit = PULL_PAGE_SIZE,
+                    throughCursor = pinnedHighWatermark
+                )
+                if (pinnedHighWatermark == null) {
+                    pinnedHighWatermark = page.highWatermark
+                } else {
+                    require(page.highWatermark == pinnedHighWatermark) {
+                        "WORKER_PULL_WATERMARK_CHANGED"
+                    }
+                }
+                require(page.nextCursor <= pinnedHighWatermark) {
+                    "WORKER_PULL_CURSOR_BEYOND_WATERMARK"
+                }
+                if (page.hasMore) {
+                    require(page.nextCursor > pullCursor) { "WORKER_PULL_CURSOR_STALLED" }
+                } else {
+                    require(page.nextCursor == pinnedHighWatermark) {
+                        "WORKER_PULL_FINAL_CURSOR_BEHIND_WATERMARK"
+                    }
                 }
                 applier.applyPullPage(
                     events = page.events,
                     afterCursor = pullCursor,
                     nextCursor = page.nextCursor,
-                    highWatermark = page.highWatermark,
+                    highWatermark = pinnedHighWatermark,
                     authorizedStoreIds = session.allowedStoreIds,
                     vendor = session.role == UserRole.VENDEUR
                 )

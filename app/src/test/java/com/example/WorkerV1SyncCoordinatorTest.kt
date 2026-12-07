@@ -50,6 +50,23 @@ class WorkerV1SyncCoordinatorTest {
         allowedStoreIds = stores
     )
 
+    private suspend fun seedPullIdentity() {
+        val localId = db.productDao().insertProduct(
+            ProductEntity(
+                code = "PULL-ANCHOR", name = "Pull anchor", category = "Test",
+                purchasePrice = 100.0, sellingPrice = 200.0
+            )
+        )
+        db.remoteEntityIdentityDao().insertIfAbsent(
+            RemoteEntityIdentityEntity(
+                RemoteEntityIdentityEntity.PRODUCT,
+                localId,
+                "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee",
+                RemoteEntityIdentityEntity.SERVER_IMPORTED
+            )
+        )
+    }
+
     @Test fun push_acknowledgement_is_followed_by_transactional_pull_and_cursor_update() = runBlocking {
         val productServerId = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
         val productLocalId = db.productDao().insertProduct(
@@ -167,6 +184,84 @@ class WorkerV1SyncCoordinatorTest {
         assertEquals("SYNCED", db.pendingSyncDao().getPendingOperationsSnapshot().single().status)
         assertEquals(4, db.storeStockDao().getStock(productLocalId, "A1")!!.quantity)
         assertEquals(7L, db.syncCursorDao().getCursor()!!.lastCursor)
+    }
+
+    @Test fun pull_pagination_reuses_the_first_page_high_watermark() = runBlocking {
+        db.syncCursorDao().saveCursor(SyncCursorEntity(lastCursor = 0L))
+        seedPullIdentity()
+        val calls = mutableListOf<Pair<Long, Long?>>()
+        val push = object : WorkerV1PushGateway {
+            override suspend fun pushWithVersions(
+                url: String, operations: List<PendingSyncOperationEntity>,
+                expectedVersions: Map<String, Long>
+            ) = error("No pending mutations expected")
+            override suspend fun push(url: String, operations: List<PendingSyncOperationEntity>) =
+                error("No pending mutations expected")
+        }
+        val read = object : WorkerV1ReadGateway {
+            override suspend fun pull(
+                baseUrl: String, afterCursor: Long, limit: Int, storeId: String?, throughCursor: Long?
+            ): WorkerV1ReadGateway.PullPage {
+                calls.add(afterCursor to throughCursor)
+                return if (calls.size == 1) {
+                    WorkerV1ReadGateway.PullPage(emptyList(), 100L, 150L, true, JSONObject())
+                } else {
+                    WorkerV1ReadGateway.PullPage(emptyList(), 150L, 150L, false, JSONObject())
+                }
+            }
+            override suspend fun bootstrap(baseUrl: String, storeId: String?) =
+                error("Unexpected bootstrap")
+        }
+        val coordinator = WorkerV1SyncCoordinator(
+            context = ApplicationProvider.getApplicationContext(), database = db,
+            configuredBaseUrl = "https://worker.example.test", pushTransport = push, readTransport = read
+        )
+
+        val result = coordinator.sync("https://worker.example.test", session())
+
+        val success = result as? SyncPushResult.Success
+            ?: throw AssertionError("Expected successful paginated pull, got $result")
+        assertEquals(listOf(0L to null, 100L to 150L), calls)
+        assertEquals(150L, success.updatedCursor)
+        assertEquals(150L, db.syncCursorDao().getCursor()!!.lastCursor)
+    }
+
+    @Test fun pull_pagination_rejects_a_changed_high_watermark_without_advancing_the_second_page() = runBlocking {
+        db.syncCursorDao().saveCursor(SyncCursorEntity(lastCursor = 0L))
+        seedPullIdentity()
+        val calls = mutableListOf<Pair<Long, Long?>>()
+        val push = object : WorkerV1PushGateway {
+            override suspend fun pushWithVersions(
+                url: String, operations: List<PendingSyncOperationEntity>,
+                expectedVersions: Map<String, Long>
+            ) = error("No pending mutations expected")
+            override suspend fun push(url: String, operations: List<PendingSyncOperationEntity>) =
+                error("No pending mutations expected")
+        }
+        val read = object : WorkerV1ReadGateway {
+            override suspend fun pull(
+                baseUrl: String, afterCursor: Long, limit: Int, storeId: String?, throughCursor: Long?
+            ): WorkerV1ReadGateway.PullPage {
+                calls.add(afterCursor to throughCursor)
+                return if (calls.size == 1) {
+                    WorkerV1ReadGateway.PullPage(emptyList(), 100L, 150L, true, JSONObject())
+                } else {
+                    WorkerV1ReadGateway.PullPage(emptyList(), 151L, 151L, false, JSONObject())
+                }
+            }
+            override suspend fun bootstrap(baseUrl: String, storeId: String?) =
+                error("Unexpected bootstrap")
+        }
+        val coordinator = WorkerV1SyncCoordinator(
+            context = ApplicationProvider.getApplicationContext(), database = db,
+            configuredBaseUrl = "https://worker.example.test", pushTransport = push, readTransport = read
+        )
+
+        val result = coordinator.sync("https://worker.example.test", session())
+
+        assertTrue(result is SyncPushResult.PartialError)
+        assertEquals(listOf(0L to null, 100L to 150L), calls)
+        assertEquals(100L, db.syncCursorDao().getCursor()!!.lastCursor)
     }
 
     @Test fun first_bootstrap_keeps_cursor_at_zero_so_pull_replays_history() = runBlocking {
