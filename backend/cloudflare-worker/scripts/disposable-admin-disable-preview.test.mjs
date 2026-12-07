@@ -5,6 +5,7 @@ import { injectQuarantineToken } from "./disposable-admin-disable-preview.mjs";
 
 const worker = await readFile(new URL("./disposable-admin-disable-preview-worker.mjs", import.meta.url), "utf8");
 const runner = await readFile(new URL("./disposable-admin-disable-preview.mjs", import.meta.url), "utf8");
+const roundtrip = await readFile(new URL("./disposable-staging-d1-append-only-roundtrip.mjs", import.meta.url), "utf8");
 const workflow = await readFile(new URL("../../../.github/workflows/disposable-d1-append-only-roundtrip.yml", import.meta.url), "utf8");
 
 test("ADMIN quarantine uses one atomic D1 batch and authoritative SELECT readback", () => {
@@ -25,9 +26,11 @@ test("ADMIN quarantine uses one atomic D1 batch and authoritative SELECT readbac
 });
 
 test("ADMIN quarantine is restricted to the pinned disposable D1 and local preview", () => {
-  assert.match(worker, /faneva-v2-disposable-46154399479-1/);
-  assert.match(runner, /faneva-v2-disposable-46154399479-1/);
-  assert.match(runner, /6ea4e62c-d611-4217-a198-bb88d276b1e9/);
+  assert.match(worker, /faneva-v2-disposable-47779880941-1/);
+  assert.match(runner, /faneva-v2-disposable-47779880941-1/);
+  assert.match(runner, /60017657-0fd2-43c7-89d4-cad3be6ebaec/);
+  assert.match(roundtrip, /assert\.equal\(target\.databaseName, "faneva-v2-disposable-47779880941-1"/);
+  assert.match(roundtrip, /assert\.equal\(target\.databaseId, "60017657-0fd2-43c7-89d4-cad3be6ebaec"/);
   assert.match(runner, /wrangler@4\.168\.0.*dev/);
   assert.doesNotMatch(runner, /wrangler.*deploy/i);
   assert.doesNotMatch(runner, /\b(?:INSERT|UPDATE|DELETE)\s+INTO?\b/i);

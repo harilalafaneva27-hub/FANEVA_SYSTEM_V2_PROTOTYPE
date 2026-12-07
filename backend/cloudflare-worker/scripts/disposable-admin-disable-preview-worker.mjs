@@ -1,4 +1,4 @@
-const DATABASE_NAME = "faneva-v2-disposable-46154399479-1";
+const DATABASE_NAME = "faneva-v2-disposable-47779880941-1";
 const enc = new TextEncoder();
 const json = (body, status=200) => new Response(JSON.stringify(body), {
   status, headers: {"content-type":"application/json; charset=utf-8","cache-control":"no-store"},
