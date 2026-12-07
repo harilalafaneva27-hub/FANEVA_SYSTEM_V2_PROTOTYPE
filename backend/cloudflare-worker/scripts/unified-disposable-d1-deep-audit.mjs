@@ -119,8 +119,7 @@ async function audit(db, bindings, root){
     migrations=(await query(db.uuid,"SELECT name FROM d1_migrations ORDER BY name")).map(x=>x.name);
     migrationStatus="READ";
   }
-  let foreignKeyCheck="NOT_RUN";
-  // SQLite PRAGMA is intentionally not executed through the SELECT-only endpoint.
+  // The SELECT-only table-valued pragma query above is the FK integrity check.
   const refs=await repoReferences(root,db);
   const isDisposable=db.name.startsWith("faneva-v2-disposable-");
   const protectedReason=PROTECTED.get(db.uuid) ?? null;
