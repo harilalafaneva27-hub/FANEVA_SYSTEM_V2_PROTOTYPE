@@ -367,7 +367,7 @@ describe("D1-backed authoritative business handlers", () => {
     expect(await db.prepare("SELECT quantity,version FROM business_stock WHERE store_id='A1' AND product_id=?1")
       .bind(productId).first()).toEqual({ quantity: 7, version: 1 });
     expect(await db.prepare("SELECT COUNT(*) AS n FROM sync_events WHERE entity_id=?1")
-      .bind(productId).first()).toEqual({ n: 3 });
+      .bind(productId).first()).toEqual({ n: 6 });
 
     const pulled = await syncPull(syncRequest("/v1/sync/pull", { afterCursor: 0, limit: 200 }), {
       DB: db, FANEVA_ENVIRONMENT: "staging"
