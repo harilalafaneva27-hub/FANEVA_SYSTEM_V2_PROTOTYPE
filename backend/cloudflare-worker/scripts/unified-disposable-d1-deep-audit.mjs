@@ -131,14 +131,14 @@ async function main(){
       OUT_OF_SCOPE:results.filter(x=>x.verdict==="OUT_OF_SCOPE").length},results,
     safety:{mode:"SELECT_ONLY",noD1Writes:true,noMigrations:true,noWorkerDeployments:true,noSecretsChanged:true,noDeletion:true,
       backupRestoreVerified:false,externalDependenciesFullyProven:false,deleteCandidatesIssued:0}};
-  await writeFile("unified-disposable-d1-deep-audit.json",JSON.stringify(report,null,2)+"\\n");
+  await writeFile("unified-disposable-d1-deep-audit.json",JSON.stringify(report,null,2)+"\n");
   const lines=["## Unified Disposable D1 Deep Audit","",`- Inventory: ${dbs.length}; audited: ${results.length}`,
     `- KEEP: ${report.summary.KEEP}; HOLD: ${report.summary.HOLD}; OUT_OF_SCOPE: ${report.summary.OUT_OF_SCOPE}`,"",
     "| Database | UUID | Verdict | Rows | Worker bindings | Repo refs |","|---|---|---:|---:|---:|---:|",
     ...results.map(x=>`| ${x.name} | ${x.uuid} | ${x.verdict} | ${x.data.totalRows} | ${x.workerBindings.length} | ${x.repositoryReferences.length} |`),
     "","**Safety:** SELECT_ONLY. No D1 writes, migrations, deployment, secret changes, or deletion.",
     "**Decision limit:** No database receives DELETE CANDIDATE. Backup/restore and external dependencies remain unverified; unprotected databases are HOLD."];
-  await writeFile(process.env.GITHUB_STEP_SUMMARY,lines.join("\\n")+"\\n");
+  await writeFile(process.env.GITHUB_STEP_SUMMARY,lines.join("\n")+"\n");
   console.log("UNIFIED_D1_AUDIT=PASS");
   console.log(JSON.stringify(report.summary));
 }
