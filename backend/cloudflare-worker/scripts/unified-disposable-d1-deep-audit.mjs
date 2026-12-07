@@ -5,7 +5,7 @@ import { join, relative } from "node:path";
 const API = "https://api.cloudflare.com/client/v4";
 const ACCOUNT = process.env.CLOUDFLARE_ACCOUNT_ID;
 const D1_TOKEN = process.env.CLOUDFLARE_D1_READ_TOKEN;
-const WORKER_TOKEN = process.env.CLOUDFLARE_WORKER_READ_TOKEN;
+const WORKER_BINDINGS_B64 = process.env.WORKER_BINDINGS_B64 ?? "";
 const EXPECTED_ACCOUNT = "b348dbb1c44604771fe12727de99b560";
 const PROTECTED = new Map([
   ["db0a27e3-898c-4116-8730-7bd1da0a1a10", "MAIN_STAGING"],
@@ -13,7 +13,8 @@ const PROTECTED = new Map([
 ]);
 
 assert.equal(ACCOUNT, EXPECTED_ACCOUNT, "Unexpected Cloudflare account");
-assert.ok(D1_TOKEN && WORKER_TOKEN, "Both read-only tokens are required");
+assert.ok(D1_TOKEN, "D1 read-only token is required");
+assert.ok(WORKER_BINDINGS_B64, "Worker binding inventory from diagnostic-readonly job is required");
 
 async function api(path, token = D1_TOKEN, init = {}) {
   const response = await fetch(API + path, { ...init, signal: AbortSignal.timeout(20000),
@@ -47,22 +48,15 @@ async function listAllDatabases() {
   }
   throw new Error("D1 inventory pagination exceeded safe limit");
 }
-async function workerBindings() {
-  const r=await api(`/accounts/${ACCOUNT}/workers/scripts`,WORKER_TOKEN);
-  assert.ok(Array.isArray(r.result),"Cannot prove Worker bindings: script listing unavailable");
+function workerBindings() {
+  const rows=JSON.parse(Buffer.from(WORKER_BINDINGS_B64,"base64").toString("utf8"));
+  assert.ok(Array.isArray(rows),"Worker binding inventory is not a JSON array");
   const map=new Map();
-  for(const w of r.result){
-    const s=await api(`/accounts/${ACCOUNT}/workers/scripts/${encodeURIComponent(w.id)}/settings`,WORKER_TOKEN);
-    assert.ok(Array.isArray(s.result?.bindings),`Cannot inspect Worker bindings: ${w.id}`);
-    for(const x of s.result.bindings) if(x.type==="d1"){
-      // Cloudflare documents database_id as canonical; id is retained for older responses.
-      const databaseId=x.database_id ?? x.id;
-      assert.ok(typeof databaseId==="string" && databaseId.length>0,
-        `D1 binding has no database_id/id: worker=${w.id}; binding=${x.name ?? "unknown"}`);
-      const a=map.get(databaseId) ?? [];
-      a.push({worker:w.id,binding:x.name ?? null});
-      map.set(databaseId,a);
-    }
+  for(const x of rows){
+    assert.ok(typeof x.databaseId==="string" && x.databaseId.length>0,"Worker binding database_id missing");
+    const a=map.get(x.databaseId) ?? [];
+    a.push({worker:x.worker,binding:x.binding ?? null});
+    map.set(x.databaseId,a);
   }
   return map;
 }
@@ -121,7 +115,7 @@ async function audit(db, bindings, root){
 }
 async function main(){
   const root=process.cwd();
-  const [dbs,bindings]=await Promise.all([listAllDatabases(),workerBindings()]);
+  const [dbs,bindings]=await Promise.all([listAllDatabases(),Promise.resolve(workerBindings())]);
   const selected=dbs.filter(d=>d.name?.startsWith("faneva-v2-disposable-")||PROTECTED.has(d.uuid));
   assert.ok(selected.length>0,"No target D1 databases found");
   const names=new Map(),ids=new Map();
