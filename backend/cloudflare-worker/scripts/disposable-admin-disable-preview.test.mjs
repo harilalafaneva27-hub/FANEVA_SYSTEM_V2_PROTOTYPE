@@ -42,7 +42,8 @@ test("quarantine preflight validates migrations, audit chain, sessions, and retr
   assert.match(runner, /verifyExistingMigratedSchema/);
   assert.match(runner, /verifySecurityAuditChain/);
   assert.match(runner, /foreign_key_check/);
-  assert.match(runner, /ADMIN_QUARANTINE_ALREADY_SAFE_TO_RETRY/);
+  assert.match(runner, /ADMIN_QUARANTINE_NO_HISTORICAL_ADMIN_SAFE_BASELINE/);
+  assert.match(runner, /ADMIN_QUARANTINE_NO_WRITE_REQUIRED/);
   assert.match(runner, /ADMIN_QUARANTINE_POST_WRITE_READBACK/);
   assert.match(runner, /rt_admin_/);
 });
