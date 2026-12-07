@@ -54,7 +54,7 @@ jobs:
             }
           }
           const encoded=Buffer.from(JSON.stringify(out)).toString("base64");
-          await appendFile(process.env.GITHUB_OUTPUT,"bindings_b64="+encoded+"\\n");
+          await appendFile(process.env.GITHUB_OUTPUT,"bindings_b64="+encoded+"\n");
           console.log("Worker binding inventory complete; binding count="+out.length+"; secret values suppressed.");
           NODE
 
