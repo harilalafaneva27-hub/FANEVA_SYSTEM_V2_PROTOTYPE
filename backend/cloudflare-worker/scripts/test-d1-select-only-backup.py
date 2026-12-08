@@ -145,7 +145,7 @@ class BackupFixtureTests(unittest.TestCase):
         self.assertIn("function selectOnly(sql)", source)
         self.assertIn("TWO_PASS_CONTENT_STABILITY=PASS", source)
         self.assertIn("D1 contents changed during export", source)
-        self.assertIn("CREATE VIRTUAL TABLE", source)
+        self.assertIn("VIRTUAL\\s+TABLE", source)
         self.assertIn("pragma_table_xinfo(", source)
 
 if __name__ == "__main__":
