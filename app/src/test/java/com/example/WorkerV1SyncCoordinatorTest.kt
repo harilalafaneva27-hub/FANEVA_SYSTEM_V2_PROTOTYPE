@@ -5,6 +5,7 @@ import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import com.example.data.local.FanevaDatabase
 import com.example.data.local.entity.PendingSyncOperationEntity
+import com.example.data.local.entity.OutboxReconciliationEntity
 import com.example.data.local.entity.ProductEntity
 import com.example.data.local.entity.RemoteEntityIdentityEntity
 import com.example.data.local.entity.RemoteEntityServerVersionEntity
@@ -837,6 +838,66 @@ class WorkerV1SyncCoordinatorTest {
         assertEquals(1, savedOperation.retryCount)
         assertNull(db.outboxReconciliationDao().getByOriginalMutationId(mutationId))
         assertTrue(db.outboxReconciliationDao().getOpenRecords().isEmpty())
+    }
+
+    @Test fun first_bootstrap_is_blocked_by_open_reconciliation_even_if_outbox_row_is_gone() = runBlocking {
+        db.syncCursorDao().saveCursor(SyncCursorEntity(lastCursor = 0L))
+        val mutationId = UUID.randomUUID().toString()
+        db.outboxReconciliationDao().insert(
+            OutboxReconciliationEntity(
+                reconciliationId = UUID.randomUUID().toString(),
+                originalMutationId = mutationId,
+                originalEntityType = "SALE",
+                originalAction = "CREATE",
+                originalPayloadJson = """{"saleId":"quarantined-sale"}""",
+                originalIdempotencyKey = UUID.randomUUID().toString(),
+                originalStatus = "CONFLICT",
+                originalLastError = "VERSION_CONFLICT",
+                originalCreatedAt = 100L,
+                openedByUserId = session().id,
+                openedByRole = session().role.name,
+                openedReason = "VERSION_CONFLICT",
+                openedAt = 200L
+            )
+        )
+        // Simulate a missing/purged outbox row: the immutable ledger remains authoritative.
+        db.pendingSyncDao().deleteOperation(mutationId)
+        var bootstrapCalled = false
+        val push = object : WorkerV1PushGateway {
+            override suspend fun push(url: String, operations: List<PendingSyncOperationEntity>) =
+                error("No push should occur during blocked bootstrap")
+        }
+        val read = object : WorkerV1ReadGateway {
+            override suspend fun pull(
+                baseUrl: String,
+                afterCursor: Long,
+                limit: Int,
+                storeId: String?,
+                throughCursor: Long?
+            ): WorkerV1ReadGateway.PullPage = error("Pull must not run after blocked bootstrap")
+
+            override suspend fun bootstrap(
+                baseUrl: String,
+                storeId: String?
+            ): WorkerV1ReadGateway.BootstrapSnapshot {
+                bootstrapCalled = true
+                error("Bootstrap must be blocked by the unresolved ledger")
+            }
+        }
+        val coordinator = WorkerV1SyncCoordinator(
+            context = ApplicationProvider.getApplicationContext(),
+            database = db,
+            configuredBaseUrl = "https://worker.example.test",
+            pushTransport = push,
+            readTransport = read
+        )
+
+        val result = coordinator.sync("https://worker.example.test", session())
+
+        assertTrue(result is SyncPushResult.PartialError)
+        assertEquals(false, bootstrapCalled)
+        assertEquals(1, db.outboxReconciliationDao().getOpenRecords().size)
+        assertEquals(0, db.remoteEntityIdentityDao().countAll())
     }
 
 }
