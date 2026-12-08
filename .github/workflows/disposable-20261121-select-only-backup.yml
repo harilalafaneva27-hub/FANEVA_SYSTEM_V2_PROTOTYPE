@@ -109,4 +109,6 @@ jobs:
           rm -f "$RUNNER_TEMP/faneva-v2-disposable-20261121.sql" \
             "$RUNNER_TEMP/faneva-v2-disposable-20261121.json" \
             "$RUNNER_TEMP/faneva-v2-disposable-20261121.verify.sql" \
-            "$RUNNER_TEMP/faneva-v2-disposable-20261121.pass"
+            "$RUNNER_TEMP/faneva-v2-disposable-20261121.pass" \
+            "$RUNNER_TEMP/faneva-v2-disposable-20261121.sql.gpg" \
+            "$RUNNER_TEMP/SHA256SUMS" "$RUNNER_TEMP/IDENTITY.txt"
