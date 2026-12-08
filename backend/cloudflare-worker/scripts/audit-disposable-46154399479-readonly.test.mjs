@@ -32,6 +32,12 @@ test("migration 0008 table, index and view are verified in sqlite_master", () =>
   assert.match(script, /READ_ONLY_AUDIT_MIGRATION_0008_SCHEMA=PASS/);
 });
 
+
+test("migration 0009 immutable store-scope trigger is verified in sqlite_master", () => {
+  assert.ok(script.includes('name: "trg_sync_mutations_store_scope_immutable"'));
+  assert.match(script, /READ_ONLY_AUDIT_MIGRATION_0009_SCHEMA=PASS/);
+});
+
 test("audit SQL gate permits only SELECT and foreign_key_check PRAGMA", () => {
   assert.match(script, /\^\(\?:SELECT\\b\|PRAGMA\\s\+foreign_key_check\\b\)/);
   assert.match(script, /Read-only audit rejected a non-SELECT statement/);
