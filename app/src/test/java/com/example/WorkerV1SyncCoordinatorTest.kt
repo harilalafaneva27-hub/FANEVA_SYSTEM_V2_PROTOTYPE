@@ -942,8 +942,8 @@ class WorkerV1SyncCoordinatorTest {
                     idempotencyKey = idempotencyKey,
                     entityType = "SALE",
                     action = "CREATE",
-                    status = "APPLIED",
-                    error = null,
+                    status = "CONFLICT",
+                    error = "VERSION_CONFLICT",
                     entityId = "sale-server-1",
                     version = null,
                     serverCursor = 1043L,
@@ -969,7 +969,8 @@ class WorkerV1SyncCoordinatorTest {
         )
 
         assertEquals(idempotencyKey, requestedKey)
-        assertEquals("APPLIED", result.status)
+        assertEquals("CONFLICT", result.status)
+        assertEquals("VERSION_CONFLICT", result.error)
         assertEquals("sale-server-1", result.entityId)
         assertEquals(1043L, result.serverCursor)
         assertEquals("OPEN", db.outboxReconciliationDao()
