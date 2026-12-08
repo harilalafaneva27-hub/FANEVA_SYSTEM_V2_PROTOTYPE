@@ -12,6 +12,7 @@ import com.example.data.local.MIGRATION_4_5
 import com.example.data.local.MIGRATION_5_6
 import com.example.data.local.MIGRATION_6_7
 import com.example.data.local.MIGRATION_7_8
+import com.example.data.local.MIGRATION_8_9
 import com.example.data.repository.RemoteIdentityMappingStore
 import com.example.data.local.entity.RemoteEntityIdentityEntity
 import org.json.JSONArray
@@ -142,12 +143,13 @@ class RemoteIdentityMappingMigrationTest {
             MIGRATION_4_5,
             MIGRATION_5_6,
             MIGRATION_6_7,
-            MIGRATION_7_8
+            MIGRATION_7_8,
+            MIGRATION_8_9
         ).build()
 
         try {
             val db = roomDb.openHelper.writableDatabase
-            assertEquals(8, db.version)
+            assertEquals(9, db.version)
 
             db.query("SELECT id, code FROM products WHERE id = 7").use {
                 assertTrue(it.moveToFirst())
