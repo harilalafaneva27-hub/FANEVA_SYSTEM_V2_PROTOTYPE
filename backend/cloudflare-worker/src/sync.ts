@@ -207,9 +207,19 @@ export async function syncMutationReadback(request: Request, env: SyncEnv): Prom
   let result: unknown;
   try { result = JSON.parse(row.response_json); } catch { return json({ error: "MUTATION_READBACK_UNAVAILABLE" }, 404); }
   if (!object(result)) return json({ error: "MUTATION_READBACK_UNAVAILABLE" }, 404);
-  // Deliberately return only the terminal idempotency result; never expose the original payload.
+  // Project a strict allowlist. Never echo arbitrary stored JSON (including a
+  // payload field) from the idempotency ledger into the readback response.
+  const safeResult: JsonObject = { idempotencyKey: input.idempotencyKey, status: row.status };
+  for (const key of ["error", "entityId"] as const) {
+    const value = result[key];
+    if (typeof value === "string" && value.length <= 128) safeResult[key] = value;
+  }
+  for (const key of ["version", "serverCursor", "serverVersion", "sourceVersion", "destinationVersion"] as const) {
+    const value = result[key];
+    if (typeof value === "number" && Number.isSafeInteger(value) && value >= 0) safeResult[key] = value;
+  }
   return json({ idempotencyKey: input.idempotencyKey, entityType: row.entity_type,
-    action: row.action, status: row.status, result, createdAt: row.created_at });
+    action: row.action, status: row.status, result: safeResult, createdAt: row.created_at });
 }
 
 export async function syncPush(request: Request, env: SyncEnv): Promise<Response> {
