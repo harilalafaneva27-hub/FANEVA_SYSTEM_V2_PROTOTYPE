@@ -664,6 +664,47 @@ class FanevaViewModel(
         }
     }
 
+    /**
+     * UI-facing path: accepts only local catalog row IDs; the repository resolves
+     * them through immutable server identity mappings before creating any outbox row.
+     */
+    fun prepareQuarantinedReplacementFromLocalIds(
+        originalMutationId: String,
+        input: com.example.data.repository.OutboxReplacementPreparationService.LocalInput,
+        onResult: (Result<com.example.data.repository.OutboxReplacementPreparationService.Prepared>) -> Unit,
+    ) {
+        val session = (_authState.value as? AuthUiState.SignedIn)?.session
+        if (session?.role != UserRole.ADMIN) {
+            onResult(Result.failure(IllegalStateException("RECONCILIATION_ADMIN_REQUIRED")))
+            return
+        }
+        val readback = _quarantineReadbacks.value[originalMutationId]?.readback
+        if (readback == null) {
+            onResult(Result.failure(IllegalStateException("WORKER_READBACK_REQUIRED")))
+            return
+        }
+        if (readback.status == "APPLIED") {
+            onResult(Result.failure(IllegalStateException("RECONCILIATION_ALREADY_APPLIED_NO_REPLACEMENT")))
+            return
+        }
+        if (readback.status != "REJECTED" && readback.status != "CONFLICT") {
+            onResult(Result.failure(IllegalStateException("WORKER_READBACK_OUTCOME_INVALID")))
+            return
+        }
+        viewModelScope.launch {
+            try {
+                val prepared = syncRepository.prepareQuarantinedReplacementFromLocalIds(
+                    originalMutationId, readback, input
+                )
+                onResult(Result.success(prepared))
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                onResult(Result.failure(error))
+            }
+        }
+    }
+
     fun purgeSyncedOutbox() {
         viewModelScope.launch {
             syncRepository.purgeSyncedOperations()
