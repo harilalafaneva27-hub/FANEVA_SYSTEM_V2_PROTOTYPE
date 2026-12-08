@@ -70,7 +70,7 @@ def make_manifest(sql_bytes, row_overrides=None, identity=None):
     if row_overrides:
         tables.update(row_overrides)
     return {
-        "format": "FANEVA_D1_SELECT_ONLY_SQL_V1",
+        "format": "FANEVA_D1_READ_ONLY_ALLOWLIST_SQL_V1",
         "databaseName": DB_NAME if identity is None else identity[0],
         "databaseId": DB_ID if identity is None else identity[1],
         "contentSha256": hashlib.sha256(sql_bytes).hexdigest(),
@@ -222,7 +222,7 @@ if (ok.status !== 200) throw new Error("documented table_xinfo PRAGMA was reject
         self.assertIn("TWO_PASS_CONTENT_STABILITY=PASS", source)
         self.assertIn("D1 contents changed during export", source)
         self.assertIn("VIRTUAL\\s+TABLE", source)
-        self.assertIn('PRAGMA table_xinfo("' + " + qi(table.name) + " + '")', source)
+        self.assertIn('query("PRAGMA table_xinfo(" + qi(table.name) + ")")', source)
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
