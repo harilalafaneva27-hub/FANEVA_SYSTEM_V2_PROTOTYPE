@@ -217,12 +217,12 @@ jobs:
             -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" \
             -H "Content-Type: application/json" \
             "$api/d1/database/$FANEVA_V2_STAGING_D1_ID/query" \
-            --data '{"sql":"SELECT name FROM sqlite_master WHERE type IN (\u0027table\u0027,\u0027view\u0027)"}' \
+            --data '{"sql":"SELECT type,name FROM sqlite_master WHERE type IN (\u0027table\u0027,\u0027view\u0027,\u0027trigger\u0027)"}' \
             -o "$RUNNER_TEMP/schema.json"
           jq -e '
             .success == true and .result[0].success == true and
             ([.result[0].results[].name] as $names |
-              all(["device_registry","owner_bootstrap","auth_principals","auth_sessions","auth_store_grants","sync_mutations","sync_events","sync_entity_versions","business_products","business_customers","business_stock","business_sales","business_sale_lines","business_customer_ledger","business_debt_payments","business_transfers","business_stock_movements","business_customer_balances","business_customer_store_accounts","business_customer_store_balances","security_audit_head","security_audit_events"][];
+              all(["device_registry","owner_bootstrap","auth_principals","auth_sessions","auth_store_grants","sync_mutations","sync_events","sync_entity_versions","business_products","business_customers","business_stock","business_sales","business_sale_lines","business_customer_ledger","business_debt_payments","business_transfers","business_stock_movements","business_customer_balances","business_customer_store_accounts","business_customer_store_balances","security_audit_head","security_audit_events","trg_sync_mutations_store_scope_immutable"][];
                 . as $required | $names | index($required) != null))
           ' "$RUNNER_TEMP/schema.json" >/dev/null
 
