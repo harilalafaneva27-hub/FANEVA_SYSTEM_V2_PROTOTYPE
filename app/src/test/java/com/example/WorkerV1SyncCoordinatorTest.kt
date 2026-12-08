@@ -655,6 +655,8 @@ class WorkerV1SyncCoordinatorTest {
         seedPullIdentity()
         val mutationId = UUID.randomUUID().toString()
         val idempotencyKey = UUID.randomUUID().toString()
+        val rejectedMutationId = UUID.randomUUID().toString()
+        val rejectedIdempotencyKey = UUID.randomUUID().toString()
         db.pendingSyncDao().insertOperation(
             PendingSyncOperationEntity(
                 mutationId = mutationId,
@@ -662,6 +664,15 @@ class WorkerV1SyncCoordinatorTest {
                 action = "CREATE",
                 payloadJson = "{}",
                 idempotencyKey = idempotencyKey
+            )
+        )
+        db.pendingSyncDao().insertOperation(
+            PendingSyncOperationEntity(
+                mutationId = rejectedMutationId,
+                entityType = "DEBT_PAYMENT",
+                action = "CREATE",
+                payloadJson = """{"paymentId":"payment-rejected"}""",
+                idempotencyKey = rejectedIdempotencyKey
             )
         )
         var pushCalls = 0
@@ -674,7 +685,10 @@ class WorkerV1SyncCoordinatorTest {
                 pushCalls++
                 return WorkerV1PushGateway.Outcome(
                     appliedKeys = emptySet(),
-                    rejected = mapOf(idempotencyKey to "VERSION_CONFLICT"),
+                    rejected = mapOf(
+                        idempotencyKey to "VERSION_CONFLICT",
+                        rejectedIdempotencyKey to "VALIDATION_REJECTED"
+                    ),
                     nextCursor = 0L
                 )
             }
@@ -711,10 +725,15 @@ class WorkerV1SyncCoordinatorTest {
         val result = coordinator.sync("https://worker.example.test", session())
 
         assertTrue("A server rejection must produce a partial sync result", result is SyncPushResult.PartialError)
-        val operation = db.pendingSyncDao().getPendingOperationsSnapshot().single()
-        assertEquals("CONFLICT", operation.status)
-        assertEquals(1, operation.retryCount)
-        assertEquals("VERSION_CONFLICT", operation.lastError)
+        val operations = db.pendingSyncDao().getPendingOperationsSnapshot().associateBy { it.mutationId }
+        val conflictOperation = operations[mutationId]!!
+        val rejectedOperation = operations[rejectedMutationId]!!
+        assertEquals("CONFLICT", conflictOperation.status)
+        assertEquals(1, conflictOperation.retryCount)
+        assertEquals("VERSION_CONFLICT", conflictOperation.lastError)
+        assertEquals("REJECTED", rejectedOperation.status)
+        assertEquals(1, rejectedOperation.retryCount)
+        assertEquals("VALIDATION_REJECTED", rejectedOperation.lastError)
         val evidence = db.outboxReconciliationDao().getByOriginalMutationId(mutationId)
             ?: throw AssertionError("Quarantine evidence must be persisted with the outbox status")
         assertEquals(mutationId, evidence.originalMutationId)
@@ -727,17 +746,23 @@ class WorkerV1SyncCoordinatorTest {
         assertEquals("usr_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", evidence.openedByUserId)
         assertEquals("ADMIN", evidence.openedByRole)
         assertEquals("OPEN", evidence.state)
-        assertEquals(1, db.outboxReconciliationDao().getOpenRecords().size)
+        val rejectedEvidence = db.outboxReconciliationDao().getByOriginalMutationId(rejectedMutationId)
+            ?: throw AssertionError("REJECTED mutation evidence must also be persisted")
+        assertEquals("REJECTED", rejectedEvidence.originalStatus)
+        assertEquals("VALIDATION_REJECTED", rejectedEvidence.originalLastError)
+        assertEquals("payment-rejected", JSONObject(rejectedEvidence.originalPayloadJson).getString("paymentId"))
+        assertEquals(2, db.outboxReconciliationDao().getOpenRecords().size)
         assertEquals(0L, db.syncCursorDao().getCursor()!!.lastCursor)
 
-        // A later manual sync must not replay or duplicate deterministic conflict evidence.
+        // A later manual sync must not replay or duplicate deterministic conflict/rejection evidence.
         val secondResult = coordinator.sync("https://worker.example.test", session())
         assertTrue(secondResult is SyncPushResult.PartialError)
         assertEquals(1, pushCalls)
-        assertEquals("CONFLICT", db.pendingSyncDao().getPendingOperationsSnapshot().single().status)
-        assertEquals(1, db.outboxReconciliationDao().getOpenRecords().size)
+        assertEquals(2, db.outboxReconciliationDao().getOpenRecords().size)
         assertEquals(evidence.reconciliationId, db.outboxReconciliationDao()
             .getByOriginalMutationId(mutationId)!!.reconciliationId)
+        assertEquals(rejectedEvidence.reconciliationId, db.outboxReconciliationDao()
+            .getByOriginalMutationId(rejectedMutationId)!!.reconciliationId)
     }
 
 }
