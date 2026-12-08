@@ -165,6 +165,25 @@ internal class WorkerV1SyncCoordinator(
                                     pendingDao.updateOperation(operation.copy(
                                         status = "SYNCED", syncedAt = now, lastError = null
                                     ))
+                                    val ledgerDao = database.outboxReconciliationDao()
+                                    val linkedRecord = ledgerDao.getByReplacementMutationId(operation.mutationId)
+                                    if (linkedRecord != null) {
+                                        require(linkedRecord.state == "OPEN" && linkedRecord.replacementIdempotencyKey == operation.idempotencyKey && linkedRecord.replacementMutationId == operation.mutationId) { "RECONCILIATION_REPLACEMENT_ACK_MISMATCH" }
+                                        val version = outcome.appliedVersions[operation.idempotencyKey]
+                                        val evidence = org.json.JSONObject().put("status", "APPLIED").put("mutationId", operation.mutationId).put("idempotencyKey", operation.idempotencyKey).put("serverVersion", version ?: org.json.JSONObject.NULL).put("serverCursor", outcome.nextCursor).toString()
+                                        val changed = ledgerDao.markReplacementAcknowledged(
+                                            reconciliationId = linkedRecord.reconciliationId,
+                                            replacementMutationId = operation.mutationId,
+                                            replacementIdempotencyKey = operation.idempotencyKey,
+                                            actorUserId = session.id,
+                                            actorRole = session.role.name,
+                                            reason = "Replacement mutation acknowledged by authenticated Worker",
+                                            ackEvidenceJson = evidence,
+                                            evidenceCursor = outcome.nextCursor,
+                                            resolvedAt = now
+                                        )
+                                        require(changed == 1) { "RECONCILIATION_REPLACEMENT_RESOLUTION_RACE" }
+                                    }
                                     batchAcknowledged++
                                 }
                                 in outcome.rejected.keys -> {
