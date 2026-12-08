@@ -5,6 +5,7 @@ import com.example.data.local.dao.SyncCursorDao
 import com.example.data.local.entity.PendingSyncOperationEntity
 import com.example.data.local.entity.SyncCursorEntity
 import com.example.domain.model.UserSession
+import com.example.data.security.WorkerV1ReadGateway
 import com.squareup.moshi.JsonClass
 import com.squareup.moshi.Moshi
 import com.squareup.moshi.kotlin.reflect.KotlinJsonAdapterFactory
@@ -91,6 +92,8 @@ interface SyncRepository {
     val isOnlineFlow: Flow<Boolean>
 
     suspend fun triggerSync(): SyncPushResult
+    suspend fun readbackQuarantinedMutation(mutationId: String): WorkerV1ReadGateway.MutationReadback =
+        error("WORKER_MUTATION_READBACK_UNSUPPORTED")
     suspend fun purgeSyncedOperations()
     suspend fun setSimulatedNetwork(isOnline: Boolean)
     suspend fun setStagingUrl(url: String)
@@ -120,6 +123,20 @@ class SyncRepositoryImpl(
 
     override val isOnlineFlow: Flow<Boolean> =
         syncCursorDao.getCursorFlow().map { it?.isSimulatedOnline ?: true }
+
+    override suspend fun readbackQuarantinedMutation(
+        mutationId: String
+    ): WorkerV1ReadGateway.MutationReadback {
+        val session = workerSession ?: error("WORKER_SESSION_REQUIRED")
+        require(session.role == com.example.domain.model.UserRole.ADMIN) {
+            "RECONCILIATION_ADMIN_REQUIRED"
+        }
+        val engine = workerV1Sync ?: error("WORKER_SYNC_ENGINE_REQUIRED")
+        val cursor = syncCursorDao.getCursor() ?: SyncCursorEntity()
+        val origin = cursor.stagingApiUrl.trim().ifBlank { workerBaseUrl.trim() }
+        require(origin.isNotBlank()) { "WORKER_BASE_URL_REQUIRED" }
+        return engine.readbackQuarantinedMutation(origin, mutationId, session)
+    }
 
     override suspend fun triggerSync(): SyncPushResult {
         val cursor = syncCursorDao.getCursor() ?: SyncCursorEntity()
