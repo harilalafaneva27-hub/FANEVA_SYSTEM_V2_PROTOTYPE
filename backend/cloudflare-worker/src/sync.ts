@@ -22,6 +22,13 @@ export function isMGA(value: unknown, allowZero = true): value is number {
 }
 function text(value: unknown, max: number): value is string { return typeof value === "string" && value.trim().length > 0 && value.length <= max; }
 function id(prefix: string): string { return prefix + crypto.randomUUID().replace(/-/g, ""); }
+export function trustedMutationScopeJson(m: Mutation, s: SessionContext): string | null {
+  if (m.entityType === "PRODUCT" || m.entityType === "CUSTOMER") return JSON.stringify([...STORE_IDS].sort());
+  if ((m.entityType === "STOCK" || m.entityType === "CUSTOMER_ACCOUNT") &&
+      typeof m.storeId === "string" && STORE_IDS.has(m.storeId) && s.storeIds.includes(m.storeId))
+    return JSON.stringify([m.storeId]);
+  return null;
+}
 interface Mutation { mutationId?: string; idempotencyKey: string; entityType: "PRODUCT" | "CUSTOMER" | "CUSTOMER_ACCOUNT" | "STOCK"; action: "UPSERT" | "SET"; entityId: string; expectedVersion: number; storeId?: string; payload: JsonObject }
 export function parseMutation(value: unknown): Mutation | null {
   if (!object(value) || typeof value.idempotencyKey !== "string" || !UUID.test(value.idempotencyKey) ||
@@ -160,10 +167,61 @@ async function buildWrite(env: SyncEnv, m: Mutation, s: SessionContext, now: num
   return { write, storeIds: [store], version: nextVersion, entityType: "STOCK", entityId: m.entityId, stockMovement: movement };
 }
 async function recordResult(env: SyncEnv, s: SessionContext, m: Mutation, hash: string, result: JsonObject, status: "REJECTED" | "CONFLICT"): Promise<void> {
-  await env.DB.prepare(`INSERT OR IGNORE INTO sync_mutations(mutation_id,idempotency_key,principal_id,device_id,request_sha256_hex,entity_type,action,status,response_json,created_at)
-    VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)`)
-    .bind(id("mut_"),m.idempotencyKey,s.principalId,s.deviceId,hash,m.entityType,m.action,status,JSON.stringify(result),Math.floor(Date.now()/1000)).run();
+  await env.DB.prepare(`INSERT OR IGNORE INTO sync_mutations(mutation_id,idempotency_key,principal_id,device_id,request_sha256_hex,entity_type,action,status,response_json,store_scope_json,created_at)
+    VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11)`)
+    .bind(id("mut_"),m.idempotencyKey,s.principalId,s.deviceId,hash,m.entityType,m.action,status,JSON.stringify(result),trustedMutationScopeJson(m,s),Math.floor(Date.now()/1000)).run();
 }
+export function isReadbackScopeAuthorized(scopeJson: string | null, grants: string[]): boolean {
+  if (!scopeJson) return false;
+  let scope: unknown;
+  try { scope = JSON.parse(scopeJson); } catch { return false; }
+  if (!Array.isArray(scope) || scope.length < 1 || scope.length > 5 ||
+      scope.some(store => typeof store !== "string" || !STORE_IDS.has(store)) ||
+      new Set(scope).size !== scope.length ||
+      scope.some((store, i) => i > 0 && String(scope[i - 1]) >= String(store)) ||
+      scope.some(store => !grants.includes(store))) return false;
+  return true;
+}
+
+export async function syncMutationReadback(request: Request, env: SyncEnv): Promise<Response> {
+  const session = await getSession(request, env);
+  if (isResponse(session)) return session;
+  if (session.role !== "ADMIN") return json({ error: "ADMIN_REQUIRED" }, 403);
+  let input: unknown;
+  try { input = await request.json(); } catch { return json({ error: "REQUEST_INVALID" }, 400); }
+  if (!object(input) || Object.keys(input).some(key => key !== "originalDeviceId" && key !== "idempotencyKey") ||
+      typeof input.originalDeviceId !== "string" || !/^dev_[a-f0-9]{64}$/.test(input.originalDeviceId) ||
+      typeof input.idempotencyKey !== "string" || !UUID.test(input.idempotencyKey)) {
+    return json({ error: "READBACK_REQUEST_INVALID" }, 400);
+  }
+  const row = await env.DB.prepare(`SELECT entity_type,action,status,response_json,store_scope_json,created_at
+    FROM sync_mutations
+    WHERE principal_id=?1 AND device_id=?2 AND idempotency_key=?3`)
+    .bind(session.principalId, input.originalDeviceId, input.idempotencyKey)
+    .first<{ entity_type: string; action: string; status: string; response_json: string; store_scope_json: string | null; created_at: number }>();
+  // Missing, legacy, malformed, or untrusted scope is intentionally indistinguishable.
+  if (!row || !row.store_scope_json) return json({ error: "MUTATION_READBACK_UNAVAILABLE" }, 404);
+  if (!isReadbackScopeAuthorized(row.store_scope_json, session.storeIds))
+    return json({ error: "MUTATION_READBACK_UNAVAILABLE" }, 404);
+  if (!["APPLIED", "REJECTED", "CONFLICT"].includes(row.status)) return json({ error: "MUTATION_READBACK_UNAVAILABLE" }, 404);
+  let result: unknown;
+  try { result = JSON.parse(row.response_json); } catch { return json({ error: "MUTATION_READBACK_UNAVAILABLE" }, 404); }
+  if (!object(result)) return json({ error: "MUTATION_READBACK_UNAVAILABLE" }, 404);
+  // Project a strict allowlist. Never echo arbitrary stored JSON (including a
+  // payload field) from the idempotency ledger into the readback response.
+  const safeResult: JsonObject = { idempotencyKey: input.idempotencyKey, status: row.status };
+  for (const key of ["error", "entityId"] as const) {
+    const value = result[key];
+    if (typeof value === "string" && value.length <= 128) safeResult[key] = value;
+  }
+  for (const key of ["version", "serverCursor", "serverVersion", "sourceVersion", "destinationVersion"] as const) {
+    const value = result[key];
+    if (typeof value === "number" && Number.isSafeInteger(value) && value >= 0) safeResult[key] = value;
+  }
+  return json({ idempotencyKey: input.idempotencyKey, entityType: row.entity_type,
+    action: row.action, status: row.status, result: safeResult, createdAt: row.created_at });
+}
+
 export async function syncPush(request: Request, env: SyncEnv): Promise<Response> {
   const session = await getSession(request,env); if (isResponse(session)) return session;
   let input: { protocolVersion?: unknown; mutations?: unknown };
@@ -222,11 +280,11 @@ export async function syncPush(request: Request, env: SyncEnv): Promise<Response
         .bind(eventIds[i],built.storeIds[i],built.entityType,built.entityId,JSON.stringify(payload),Math.floor(Date.now()/1000)));
     }
     const responseJson = JSON.stringify({idempotencyKey:m.idempotencyKey,status:"APPLIED",entityId:built.entityId,version:built.version});
-    statements.push(env.DB.prepare(`INSERT INTO sync_mutations(mutation_id,idempotency_key,principal_id,device_id,request_sha256_hex,entity_type,action,status,response_json,server_cursor,created_at)
+    statements.push(env.DB.prepare(`INSERT INTO sync_mutations(mutation_id,idempotency_key,principal_id,device_id,request_sha256_hex,entity_type,action,status,response_json,server_cursor,store_scope_json,created_at)
       SELECT ?,?,?,?,?,?,?,'APPLIED',json_set(?,'$.serverCursor',(SELECT MAX(cursor) FROM sync_events WHERE event_id IN (${eventIds.map(()=>"?").join(",")}))),
-        (SELECT MAX(cursor) FROM sync_events WHERE event_id IN (${eventIds.map(()=>"?").join(",")})),?
+        (SELECT MAX(cursor) FROM sync_events WHERE event_id IN (${eventIds.map(()=>"?").join(",")})),?,?
       WHERE EXISTS(SELECT 1 FROM sync_events WHERE event_id IN (${eventIds.map(()=>"?").join(",")}))`)
-      .bind(id("mut_"),m.idempotencyKey,session.principalId,session.deviceId,hash,m.entityType,m.action,responseJson,...eventIds,...eventIds,Math.floor(Date.now()/1000),...eventIds));
+      .bind(id("mut_"),m.idempotencyKey,session.principalId,session.deviceId,hash,m.entityType,m.action,responseJson,...eventIds,...eventIds,trustedMutationScopeJson(m,session),Math.floor(Date.now()/1000),...eventIds));
     try {
       const batch = await env.DB.batch(statements);
       const applied = (batch[0]?.meta.changes ?? 0) === 1 && (batch[batch.length-1]?.meta.changes ?? 0) === 1;

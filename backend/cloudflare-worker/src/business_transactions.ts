@@ -15,15 +15,18 @@ const jsonCanonical = (v: unknown): string => {
   return JSON.stringify(v) ?? "null";
 };
 const opaqueId = (prefix: string) => prefix + crypto.randomUUID().replace(/-/g, "");
+const trustedScopeJson = (m: BusinessMutationInput): string | null =>
+  typeof m.storeId === "string" && ["A1","A2","A3","A4","A5"].includes(m.storeId)
+    ? JSON.stringify([m.storeId]) : null;
 
 async function persistOutcome(
   env: BusinessEnv, session: BusinessSession, mutation: BusinessMutationInput, hash: string,
   result: Result, status: "REJECTED" | "CONFLICT", now: number,
 ): Promise<Result> {
   await env.DB.prepare(`INSERT OR IGNORE INTO sync_mutations
-    (mutation_id,idempotency_key,principal_id,device_id,request_sha256_hex,entity_type,action,status,response_json,created_at)
-    VALUES(?1,?2,?3,?4,?5,?6,'CREATE',?7,?8,?9)`)
-    .bind(opaqueId("mut_"),mutation.idempotencyKey,session.principalId,session.deviceId,hash,mutation.entityType,status,JSON.stringify(result),now).run();
+    (mutation_id,idempotency_key,principal_id,device_id,request_sha256_hex,entity_type,action,status,response_json,store_scope_json,created_at)
+    VALUES(?1,?2,?3,?4,?5,?6,'CREATE',?7,?8,?9,?10)`)
+    .bind(opaqueId("mut_"),mutation.idempotencyKey,session.principalId,session.deviceId,hash,mutation.entityType,status,JSON.stringify(result),trustedScopeJson(mutation),now).run();
   const stored = await env.DB.prepare(`SELECT request_sha256_hex,response_json FROM sync_mutations
     WHERE principal_id=?1 AND device_id=?2 AND idempotency_key=?3`)
     .bind(session.principalId,session.deviceId,mutation.idempotencyKey)
@@ -192,11 +195,11 @@ export async function applyBusinessSale(
     VALUES(?1,?2,'SALE',?3,'UPSERT',?4,?5)`).bind(eventId, mutation.storeId, saleId, eventPayload, now));
   const response = { idempotencyKey: mutation.idempotencyKey, status: "APPLIED", entityId: saleId, version: 1, totalMga: total,
     paidMga: payload.paidMga, remainingMga: remaining };
-  statements.push(env.DB.prepare(`INSERT INTO sync_mutations(mutation_id,idempotency_key,principal_id,device_id,request_sha256_hex,entity_type,action,status,response_json,server_cursor,created_at)
+  statements.push(env.DB.prepare(`INSERT INTO sync_mutations(mutation_id,idempotency_key,principal_id,device_id,request_sha256_hex,entity_type,action,status,response_json,server_cursor,store_scope_json,created_at)
     SELECT ?1,?2,?3,?4,?5,'SALE','CREATE','APPLIED',json_set(?6,'$.serverCursor',(SELECT cursor FROM sync_events WHERE event_id=?7)),
-      (SELECT cursor FROM sync_events WHERE event_id=?7),?8`)
+      (SELECT cursor FROM sync_events WHERE event_id=?7),?8,?9`)
     .bind(opaqueId("mut_"), mutation.idempotencyKey, session.principalId, session.deviceId, hash,
-      JSON.stringify(response), eventId, now));
+      JSON.stringify(response), eventId, JSON.stringify([mutation.storeId]), now));
   try {
     await env.DB.batch(statements);
     const stored = await env.DB.prepare(`SELECT response_json FROM sync_mutations WHERE principal_id=?1 AND device_id=?2 AND idempotency_key=?3`)
