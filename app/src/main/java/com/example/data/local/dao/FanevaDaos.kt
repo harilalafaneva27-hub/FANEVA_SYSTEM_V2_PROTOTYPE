@@ -302,6 +302,22 @@ interface OutboxReconciliationDao {
 
     @Query("""
         UPDATE outbox_reconciliation_records
+        SET replacementMutationId = :replacementMutationId,
+            replacementIdempotencyKey = :replacementIdempotencyKey
+        WHERE reconciliationId = :reconciliationId
+          AND state = 'OPEN'
+          AND replacementMutationId IS NULL
+          AND replacementIdempotencyKey IS NULL
+          AND :replacementMutationId != originalMutationId
+          AND :replacementIdempotencyKey != originalIdempotencyKey
+    """)
+    suspend fun attachReplacement(reconciliationId: String, replacementMutationId: String, replacementIdempotencyKey: String): Int
+
+    @Query("SELECT * FROM outbox_reconciliation_records WHERE replacementMutationId = :mutationId LIMIT 1")
+    suspend fun getByReplacementMutationId(mutationId: String): OutboxReconciliationEntity?
+
+    @Query("""
+        UPDATE outbox_reconciliation_records
         SET state = 'REPLACED',
             replacementMutationId = :replacementMutationId,
             replacementIdempotencyKey = :replacementIdempotencyKey,
@@ -313,8 +329,8 @@ interface OutboxReconciliationDao {
             resolvedAt = :resolvedAt
         WHERE reconciliationId = :reconciliationId
           AND state = 'OPEN'
-          AND replacementMutationId IS NULL
-          AND replacementIdempotencyKey IS NULL
+          AND replacementMutationId = :replacementMutationId
+          AND replacementIdempotencyKey = :replacementIdempotencyKey
           AND :replacementMutationId != originalMutationId
           AND :replacementIdempotencyKey != originalIdempotencyKey
     """)
