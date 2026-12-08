@@ -66,8 +66,12 @@ internal class WorkerV1SyncCoordinator(
             // First contact: bootstrap is the only safe way to establish server UUID mappings.
             if (identityCount == 0) {
                 require(cursor.lastCursor == 0L) { "BOOTSTRAP_REQUIRED_CURSOR_NOT_ZERO" }
-                require(outboxSnapshot.none { it.status in setOf("PENDING", "SYNCING", "FAILED", "CONFLICT", "REJECTED") }) {
-                    "BOOTSTRAP_BLOCKED_PENDING_OUTBOX"
+                val unresolvedReconciliations = database.outboxReconciliationDao().getOpenRecords()
+                require(
+                    outboxSnapshot.none { it.status in setOf("PENDING", "SYNCING", "FAILED", "CONFLICT", "REJECTED") } &&
+                        unresolvedReconciliations.isEmpty()
+                ) {
+                    "BOOTSTRAP_BLOCKED_PENDING_OUTBOX_OR_RECONCILIATION"
                 }
                 val snapshot = readTransport.bootstrap(origin)
                 require(snapshot.storeIds.toSet() == session.allowedStoreIds) {
