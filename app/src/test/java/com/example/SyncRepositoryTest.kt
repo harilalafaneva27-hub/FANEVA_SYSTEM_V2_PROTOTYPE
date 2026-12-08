@@ -12,6 +12,7 @@ import com.example.data.repository.SyncHttpClient
 import com.example.data.repository.SyncPushResult
 import com.example.data.repository.SyncRepositoryImpl
 import com.example.data.repository.WorkerV1SyncEngine
+import com.example.data.security.WorkerMutationReadback
 import com.example.domain.model.UserRole
 import com.example.domain.model.UserSession
 import kotlinx.coroutines.runBlocking
@@ -187,4 +188,51 @@ class SyncRepositoryTest {
         assertTrue(repository.triggerSync() is SyncPushResult.ServerNotConfigured)
         assertEquals("PENDING", database.pendingSyncDao().getPendingOperationsSnapshot().single().status)
     }
+    @Test
+    fun `readback is blocked in simulated offline mode before Worker network access`() = runBlocking {
+        val session = UserSession(
+            id = "usr_0123456789abcdef0123456789abcdef",
+            name = "Admin",
+            email = "admin",
+            role = UserRole.ADMIN,
+            defaultStoreId = "A1",
+            allowedStoreIds = setOf("A1")
+        )
+        database.syncCursorDao().saveCursor(
+            SyncCursorEntity(
+                lastCursor = 10,
+                stagingApiUrl = "https://worker.example.test",
+                isSimulatedOnline = false
+            )
+        )
+        var readbackCalled = false
+        val engine = object : WorkerV1SyncEngine {
+            override suspend fun sync(baseUrl: String, session: UserSession) =
+                SyncPushResult.Success(0, 10)
+            override suspend fun readbackQuarantinedMutation(
+                baseUrl: String,
+                mutationId: String,
+                session: UserSession
+            ): WorkerMutationReadback {
+                readbackCalled = true
+                error("Offline readback must not reach Worker")
+            }
+        }
+        val repository = SyncRepositoryImpl(
+            database.pendingSyncDao(),
+            database.syncCursorDao(),
+            workerV1Sync = engine,
+            workerBaseUrl = "https://worker.example.test"
+        )
+        repository.setWorkerSession(session)
+
+        try {
+            repository.readbackQuarantinedMutation("mutation-1")
+            throw AssertionError("Expected offline readback block")
+        } catch (expected: IllegalArgumentException) {
+            assertEquals("WORKER_READBACK_BLOCKED_OFFLINE", expected.message)
+        }
+        assertTrue(!readbackCalled)
+    }
+
 }
