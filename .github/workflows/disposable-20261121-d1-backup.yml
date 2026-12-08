@@ -138,6 +138,7 @@ jobs:
           pathlib.Path(target).write_text(content, encoding="utf-8")
           PY
           cleanup() {
+            # Keep only the encrypted backup and its metadata for the following upload step.
             rm -f "$config_file" "$passphrase_file" "$verify_file" "$backup_file"
           }
           trap cleanup EXIT
