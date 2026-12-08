@@ -179,7 +179,7 @@ async function main() {
   const history = await d1Select(accountId, databaseId,
     "SELECT name FROM d1_migrations ORDER BY id");
   assert.deepEqual(history.map(row => row.name), MIGRATIONS,
-    "Applied migration history must match all eight reviewed files in order");
+    "Applied migration history must match all nine reviewed files in order");
 
   const actual = await d1Select(accountId, databaseId,
     "SELECT type,name,tbl_name,sql FROM sqlite_master WHERE name NOT LIKE 'sqlite_%' AND name NOT LIKE '_cf_%' AND name <> 'd1_migrations' ORDER BY type,name,tbl_name");
