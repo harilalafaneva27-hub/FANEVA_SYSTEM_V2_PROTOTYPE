@@ -13,6 +13,45 @@ import kotlinx.coroutines.launch
 import java.util.UUID
 
 
+
+val MIGRATION_8_9 = object : androidx.room.migration.Migration(8, 9) {
+    override fun migrate(database: SupportSQLiteDatabase) {
+        // Preserve quarantined evidence independently of the mutable outbox lifecycle.
+        // This migration does not replay, rewrite, or delete existing operations.
+        database.execSQL("""
+            CREATE TABLE IF NOT EXISTS outbox_reconciliation_records (
+                reconciliationId TEXT NOT NULL,
+                originalMutationId TEXT NOT NULL,
+                originalEntityType TEXT NOT NULL,
+                originalAction TEXT NOT NULL,
+                originalPayloadJson TEXT NOT NULL,
+                originalIdempotencyKey TEXT NOT NULL,
+                originalStatus TEXT NOT NULL,
+                originalLastError TEXT,
+                originalCreatedAt INTEGER NOT NULL,
+                state TEXT NOT NULL,
+                replacementMutationId TEXT,
+                replacementIdempotencyKey TEXT,
+                openedByUserId TEXT NOT NULL,
+                openedByRole TEXT NOT NULL,
+                openedReason TEXT NOT NULL,
+                openedAt INTEGER NOT NULL,
+                resolvedByUserId TEXT,
+                resolvedByRole TEXT,
+                resolutionReason TEXT,
+                resolutionEvidenceJson TEXT,
+                evidenceCursor INTEGER,
+                resolvedAt INTEGER,
+                PRIMARY KEY(reconciliationId)
+            )
+        """.trimIndent())
+        database.execSQL("CREATE UNIQUE INDEX IF NOT EXISTS index_outbox_reconciliation_records_originalMutationId ON outbox_reconciliation_records(originalMutationId)")
+        database.execSQL("CREATE UNIQUE INDEX IF NOT EXISTS index_outbox_reconciliation_records_replacementMutationId ON outbox_reconciliation_records(replacementMutationId)")
+        database.execSQL("CREATE UNIQUE INDEX IF NOT EXISTS index_outbox_reconciliation_records_replacementIdempotencyKey ON outbox_reconciliation_records(replacementIdempotencyKey)")
+        database.execSQL("CREATE INDEX IF NOT EXISTS index_outbox_reconciliation_records_state ON outbox_reconciliation_records(state)")
+    }
+}
+
 val MIGRATION_7_8 = object : androidx.room.migration.Migration(7, 8) {
     override fun migrate(database: SupportSQLiteDatabase) {
         // Reset the legacy v2 cursor: v1 must replay from its own protocol origin.
@@ -128,9 +167,10 @@ val MIGRATION_3_4 = object : androidx.room.migration.Migration(3, 4) {
         AuthAccountEntity::class,
         TransferRequestEntity::class,
         RemoteEntityIdentityEntity::class,
-        RemoteEntityServerVersionEntity::class
+        RemoteEntityServerVersionEntity::class,
+        OutboxReconciliationEntity::class
     ],
-    version = 8,
+    version = 9,
     exportSchema = true
 )
 abstract class FanevaDatabase : RoomDatabase() {
@@ -148,6 +188,7 @@ abstract class FanevaDatabase : RoomDatabase() {
     abstract fun transferRequestDao(): TransferRequestDao
     abstract fun remoteEntityIdentityDao(): RemoteEntityIdentityDao
     abstract fun remoteEntityServerVersionDao(): RemoteEntityServerVersionDao
+    abstract fun outboxReconciliationDao(): OutboxReconciliationDao
 
     companion object {
         @Volatile
@@ -160,7 +201,7 @@ abstract class FanevaDatabase : RoomDatabase() {
                     FanevaDatabase::class.java,
                     "faneva_v2_db"
                 )
-                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9)
                     .addCallback(FanevaDatabaseCallback(scope))
                     .build()
                 INSTANCE = instance
