@@ -17,6 +17,12 @@ import kotlinx.coroutines.CancellationException
 /** A sync engine that uses only authenticated, device-signed Worker protocol v1. */
 interface WorkerV1SyncEngine {
     suspend fun sync(baseUrl: String, session: UserSession): SyncPushResult
+
+    suspend fun readbackQuarantinedMutation(
+        baseUrl: String,
+        mutationId: String,
+        session: UserSession,
+    ): WorkerV1ReadGateway.MutationReadback = error("WORKER_MUTATION_READBACK_UNSUPPORTED")
 }
 
 internal class WorkerV1SyncCoordinator(
@@ -29,6 +35,29 @@ internal class WorkerV1SyncCoordinator(
 ) : WorkerV1SyncEngine {
     private val pendingDao = database.pendingSyncDao()
     private val cursorDao = database.syncCursorDao()
+
+    override suspend fun readbackQuarantinedMutation(
+        baseUrl: String,
+        mutationId: String,
+        session: UserSession,
+    ): WorkerV1ReadGateway.MutationReadback {
+        require(session.role == UserRole.ADMIN) { "RECONCILIATION_ADMIN_REQUIRED" }
+        require(mutationId.isNotBlank()) { "RECONCILIATION_MUTATION_ID_REQUIRED" }
+        val record = database.outboxReconciliationDao().getByOriginalMutationId(mutationId)
+            ?: error("RECONCILIATION_RECORD_NOT_FOUND")
+        require(record.state == "OPEN") { "RECONCILIATION_RECORD_NOT_OPEN" }
+        require(record.originalStatus == "CONFLICT" || record.originalStatus == "REJECTED") {
+            "RECONCILIATION_ORIGINAL_STATUS_INVALID"
+        }
+        val origin = baseUrl.trim().ifBlank { configuredBaseUrl.trim() }
+        val readback = readTransport.readMutation(origin, record.originalIdempotencyKey)
+        require(readback.idempotencyKey == record.originalIdempotencyKey &&
+            readback.entityType == record.originalEntityType &&
+            readback.action == record.originalAction) {
+            "RECONCILIATION_READBACK_ORIGINAL_MISMATCH"
+        }
+        readback
+    }
 
     override suspend fun sync(baseUrl: String, session: UserSession): SyncPushResult {
         val initialCursor = cursorDao.getCursor() ?: SyncCursorEntity()
