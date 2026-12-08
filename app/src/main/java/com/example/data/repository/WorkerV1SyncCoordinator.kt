@@ -60,7 +60,7 @@ internal class WorkerV1SyncCoordinator(
         // Preserve the server-authoritative outcome even when it differs from the local
         // quarantine classification. The UI must surface the mismatch for human review;
         // readback alone never resolves the immutable ledger.
-        readback
+        return readback
     }
 
     override suspend fun sync(baseUrl: String, session: UserSession): SyncPushResult {
