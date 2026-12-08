@@ -900,4 +900,120 @@ class WorkerV1SyncCoordinatorTest {
         assertEquals(0, db.remoteEntityIdentityDao().countAll())
     }
 
+    @Test fun admin_readback_uses_the_open_ledger_idempotency_key_and_verifies_original_identity() = runBlocking {
+        db.syncCursorDao().saveCursor(SyncCursorEntity(lastCursor = 0L))
+        val mutationId = UUID.randomUUID().toString()
+        val idempotencyKey = UUID.randomUUID().toString()
+        db.outboxReconciliationDao().insert(
+            OutboxReconciliationEntity(
+                reconciliationId = UUID.randomUUID().toString(),
+                originalMutationId = mutationId,
+                originalEntityType = "SALE",
+                originalAction = "CREATE",
+                originalPayloadJson = """{"saleId":"local-sale"}""",
+                originalIdempotencyKey = idempotencyKey,
+                originalStatus = "CONFLICT",
+                originalLastError = "VERSION_CONFLICT",
+                originalCreatedAt = 100L,
+                openedByUserId = session().id,
+                openedByRole = "ADMIN",
+                openedReason = "VERSION_CONFLICT",
+                openedAt = 200L
+            )
+        )
+        var requestedKey: String? = null
+        val push = object : WorkerV1PushGateway {
+            override suspend fun push(url: String, operations: List<PendingSyncOperationEntity>) =
+                error("Readback must not push mutations")
+        }
+        val read = object : WorkerV1ReadGateway {
+            override suspend fun pull(
+                baseUrl: String, afterCursor: Long, limit: Int, storeId: String?, throughCursor: Long?
+            ) = error("Readback must not pull events")
+            override suspend fun bootstrap(baseUrl: String, storeId: String?) =
+                error("Readback must not bootstrap")
+            override suspend fun readMutation(
+                baseUrl: String,
+                idempotencyKey: String
+            ): WorkerV1ReadGateway.MutationReadback {
+                requestedKey = idempotencyKey
+                return WorkerV1ReadGateway.MutationReadback(
+                    idempotencyKey = idempotencyKey,
+                    entityType = "SALE",
+                    action = "CREATE",
+                    status = "APPLIED",
+                    error = null,
+                    entityId = "sale-server-1",
+                    version = null,
+                    serverCursor = 1043L,
+                    serverVersion = null,
+                    sourceVersion = null,
+                    destinationVersion = null,
+                    createdAt = 1796745600L
+                )
+            }
+        }
+        val coordinator = WorkerV1SyncCoordinator(
+            context = ApplicationProvider.getApplicationContext(),
+            database = db,
+            configuredBaseUrl = "https://worker.example.test",
+            pushTransport = push,
+            readTransport = read
+        )
+
+        val result = coordinator.readbackQuarantinedMutation(
+            "https://worker.example.test",
+            mutationId,
+            session()
+        )
+
+        assertEquals(idempotencyKey, requestedKey)
+        assertEquals("APPLIED", result.status)
+        assertEquals("sale-server-1", result.entityId)
+        assertEquals(1043L, result.serverCursor)
+        assertEquals("OPEN", db.outboxReconciliationDao()
+            .getByOriginalMutationId(mutationId)!!.state)
+    }
+
+    @Test fun non_admin_cannot_readback_quarantine_records() = runBlocking {
+        var readbackCalled = false
+        val push = object : WorkerV1PushGateway {
+            override suspend fun push(url: String, operations: List<PendingSyncOperationEntity>) =
+                error("No push expected")
+        }
+        val read = object : WorkerV1ReadGateway {
+            override suspend fun pull(
+                baseUrl: String, afterCursor: Long, limit: Int, storeId: String?, throughCursor: Long?
+            ) = error("No pull expected")
+            override suspend fun bootstrap(baseUrl: String, storeId: String?) =
+                error("No bootstrap expected")
+            override suspend fun readMutation(
+                baseUrl: String,
+                idempotencyKey: String
+            ): WorkerV1ReadGateway.MutationReadback {
+                readbackCalled = true
+                error("Non-admin readback must be denied before network access")
+            }
+        }
+        val coordinator = WorkerV1SyncCoordinator(
+            context = ApplicationProvider.getApplicationContext(),
+            database = db,
+            configuredBaseUrl = "https://worker.example.test",
+            pushTransport = push,
+            readTransport = read
+        )
+
+        try {
+            coordinator.readbackQuarantinedMutation(
+                "https://worker.example.test",
+                UUID.randomUUID().toString(),
+                session().copy(role = UserRole.GERANT)
+            )
+            throw AssertionError("Expected ADMIN authorization failure")
+        } catch (expected: IllegalArgumentException) {
+            assertEquals("RECONCILIATION_ADMIN_REQUIRED", expected.message)
+        }
+        assertEquals(false, readbackCalled)
+    }
+
 }
