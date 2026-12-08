@@ -374,28 +374,29 @@ fun SyncOutboxScreen(
                                                     )
                                                 }
                                             }
+                                            if ((result.status == "REJECTED" || result.status == "CONFLICT") &&
+                                                result.entityType in setOf("SALE", "TRANSFER", "STOCK", "DEBT_PAYMENT")) {
+                                                OutlinedButton(
+                                                    onClick = {
+                                                        replacementDialogMutationId = op.mutationId
+                                                        replacementKind = when (result.entityType) {
+                                                            "SALE" -> "SALE"
+                                                            "TRANSFER" -> "TRANSFER"
+                                                            "DEBT_PAYMENT" -> "DEBT_PAYMENT"
+                                                            else -> "STOCK_SET"
+                                                        }
+                                                        replacementFields = emptyMap()
+                                                        replacementFeedback = null
+                                                        replacementSubmitting = false
+                                                    },
+                                                    modifier = Modifier.fillMaxWidth()
+                                                ) {
+                                                    Text("Préparer une mutation corrigée (ADMIN)")
+                                                }
+                                            }
                                         }
                                         readbackState?.error?.let { message ->
                                             Text(message, color = MaterialTheme.colorScheme.error, fontSize = 11.sp)
-                                        }
-                                        if (result.status == "REJECTED" || result.status == "CONFLICT") {
-                                            OutlinedButton(
-                                                onClick = {
-                                                    replacementDialogMutationId = op.mutationId
-                                                    replacementKind = when (result.entityType) {
-                                                        "SALE" -> "SALE"
-                                                        "TRANSFER" -> "TRANSFER"
-                                                        "DEBT_PAYMENT" -> "DEBT_PAYMENT"
-                                                        else -> "STOCK_SET"
-                                                    }
-                                                    replacementFields = emptyMap()
-                                                    replacementFeedback = null
-                                                    replacementSubmitting = false
-                                                },
-                                                modifier = Modifier.fillMaxWidth()
-                                            ) {
-                                                Text("Préparer une mutation corrigée (ADMIN)")
-                                            }
                                         }
                                         Spacer(modifier = Modifier.height(8.dp))
                                     }
