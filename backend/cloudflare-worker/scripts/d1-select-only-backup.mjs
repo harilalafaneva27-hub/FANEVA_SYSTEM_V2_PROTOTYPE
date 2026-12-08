@@ -60,7 +60,7 @@ async function main() {
   for (const t of tables) await write(out,t.sql + ";\n");
 
   async function scanTable(table, destination, hash) {
-    const info = await query("SELECT * FROM pragma_table_xinfo(?)",[table.name]);
+    // Cloudflare D1 documents table-valued PRAGMA queries, but parameter binding for the PRAGMA argument is not guaranteed.\n    // Escape the identifier as a SQL string literal; the table name also comes from sqlite_master and is quoted below.\n    const pragmaTableName = "'" + String(table.name).replaceAll("'", "''") + "'";\n    const info = await query("SELECT * FROM pragma_table_xinfo(" + pragmaTableName + ")");
     const cols = info.filter(c => Number(c.hidden || 0) === 0);
     assert.ok(cols.length > 0,"No ordinary columns in " + table.name);
     const names = cols.map(c=>String(c.name));
