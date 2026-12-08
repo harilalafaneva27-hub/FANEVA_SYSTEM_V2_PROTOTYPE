@@ -9,6 +9,7 @@ import com.example.data.local.entity.SyncCursorEntity
 import com.example.data.security.WorkerSyncTransport
 import com.example.data.security.WorkerV1PushGateway
 import com.example.data.security.WorkerV1ReadGateway
+import com.example.data.security.WorkerMutationReadback
 import com.example.data.security.WorkerV1ReadTransport
 import com.example.domain.model.UserRole
 import com.example.domain.model.UserSession
