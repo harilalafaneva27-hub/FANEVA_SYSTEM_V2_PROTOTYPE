@@ -92,7 +92,7 @@ interface SyncRepository {
     val isOnlineFlow: Flow<Boolean>
 
     suspend fun triggerSync(): SyncPushResult
-    suspend fun readbackQuarantinedMutation(mutationId: String): WorkerV1ReadGateway.MutationReadback =
+    suspend fun readbackQuarantinedMutation(mutationId: String): WorkerMutationReadback =
         error("WORKER_MUTATION_READBACK_UNSUPPORTED")
     suspend fun purgeSyncedOperations()
     suspend fun setSimulatedNetwork(isOnline: Boolean)
@@ -126,7 +126,7 @@ class SyncRepositoryImpl(
 
     override suspend fun readbackQuarantinedMutation(
         mutationId: String
-    ): WorkerV1ReadGateway.MutationReadback {
+    ): WorkerMutationReadback {
         val session = workerSession ?: error("WORKER_SESSION_REQUIRED")
         require(session.role == com.example.domain.model.UserRole.ADMIN) {
             "RECONCILIATION_ADMIN_REQUIRED"
