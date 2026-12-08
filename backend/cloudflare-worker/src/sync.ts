@@ -22,7 +22,7 @@ export function isMGA(value: unknown, allowZero = true): value is number {
 }
 function text(value: unknown, max: number): value is string { return typeof value === "string" && value.trim().length > 0 && value.length <= max; }
 function id(prefix: string): string { return prefix + crypto.randomUUID().replace(/-/g, ""); }
-function trustedMutationScopeJson(m: Mutation, s: SessionContext): string | null {
+export function trustedMutationScopeJson(m: Mutation, s: SessionContext): string | null {
   if (m.entityType === "PRODUCT" || m.entityType === "CUSTOMER") return JSON.stringify([...STORE_IDS].sort());
   if ((m.entityType === "STOCK" || m.entityType === "CUSTOMER_ACCOUNT") &&
       typeof m.storeId === "string" && STORE_IDS.has(m.storeId) && s.storeIds.includes(m.storeId))
