@@ -12,6 +12,7 @@ const EXPECTED_MIGRATIONS = [
   "0006_security_audit_chain.sql",
   "0007_auth_password_hash_iterations.sql",
   "0008_customer_store_accounts.sql",
+  "0009_sync_mutation_store_scope.sql",
 ];
 const TABLES = [
   "owner_bootstrap", "auth_principals", "auth_sessions", "auth_store_grants",
