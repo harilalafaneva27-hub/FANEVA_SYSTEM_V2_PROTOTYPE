@@ -41,7 +41,7 @@ globalThis.fetch = async (input, init={}) => {
  if (!String(init.headers?.authorization||"").startsWith("Bearer "))
    return response({errors:["missing auth"]},401);
  const {sql,params=[]}=JSON.parse(init.body||"{}");
- const directPragma = /^PRAGMA\s+table_xinfo\\("((?:""|[^"])*)"\\)$/i.exec(sql.trim());
+ const directPragma = /^PRAGMA\s+table_xinfo\("((?:""|[^"])*)"\)$/i.exec(sql.trim());
  const isSelect = /^SELECT\b/i.test(sql.trim()) && !/;|--|\*\//.test(sql) &&
    !/\b(INSERT|UPDATE|DELETE|REPLACE|DROP|ALTER|CREATE|TRUNCATE|VACUUM|ATTACH|DETACH|REINDEX|PRAGMA)\b/i.test(sql);
  if (!isSelect && !directPragma)
