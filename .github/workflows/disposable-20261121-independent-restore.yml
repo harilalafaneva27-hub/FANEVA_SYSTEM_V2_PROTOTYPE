@@ -1,0 +1,135 @@
+name: FANEVA V2 Disposable D1 Independent Encrypted Restore
+
+on:
+  workflow_dispatch:
+    inputs:
+      backup_run_id:
+        description: "Must be the verified encrypted-backup run ID"
+        required: true
+        type: string
+      confirm_backup_run_id:
+        description: "Re-enter the backup run ID"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: faneva-v2-disposable-20261121-independent-restore
+  cancel-in-progress: false
+
+jobs:
+  independent-restore:
+    if: github.ref_name == 'feature/product-edit-delete'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: disposable-backup-readonly
+    env:
+      BACKUP_RUN_ID: ${{ inputs.backup_run_id }}
+      CONFIRM_BACKUP_RUN_ID: ${{ inputs.confirm_backup_run_id }}
+      BACKUP_ARTIFACT_NAME: faneva-v2-disposable-20261121-read-only-encrypted-backup-48050421382
+      EXPECTED_GPG_SHA256: 2bb5c1faa7500ff27ea430e9b66eaac8638f267265fbe922fe242e2bd84a4030
+      FANEVA_V2_BACKUP_PASSPHRASE: ${{ secrets.FANEVA_V2_BACKUP_PASSPHRASE }}
+    steps:
+      - name: Validate exact historical backup and protected passphrase
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$BACKUP_RUN_ID" == "48050421382" ]]
+          [[ "$CONFIRM_BACKUP_RUN_ID" == "$BACKUP_RUN_ID" ]]
+          [[ "$GITHUB_REF_NAME" == "feature/product-edit-delete" ]]
+          : "${FANEVA_V2_BACKUP_PASSPHRASE:?Missing protected backup passphrase}"
+          if (( ${#FANEVA_V2_BACKUP_PASSPHRASE} < 32 )); then
+            echo "Backup passphrase is shorter than policy." >&2
+            exit 2
+          fi
+          echo "Exact source run and passphrase presence validated; secret value is not displayed."
+
+      - name: Download the original encrypted artifact from the backup run
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -m 700 -p "$RUNNER_TEMP/independent-restore/input"
+          gh run download "$BACKUP_RUN_ID" \
+            --repo "$GITHUB_REPOSITORY" \
+            --name "$BACKUP_ARTIFACT_NAME" \
+            --dir "$RUNNER_TEMP/independent-restore/input"
+          find "$RUNNER_TEMP/independent-restore/input" -maxdepth 2 -type f -printf '%P\n'
+          test "$(find "$RUNNER_TEMP/independent-restore/input" -type f -name 'disposable-d1.sql.gpg' | wc -l)" -eq 1
+          test "$(find "$RUNNER_TEMP/independent-restore/input" -type f -name 'SHA256SUMS' | wc -l)" -eq 1
+          test "$(find "$RUNNER_TEMP/independent-restore/input" -type f -name 'IDENTITY.txt' | wc -l)" -eq 1
+
+      - name: Verify artifact identity and pinned encrypted checksum
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/independent-restore/input"
+          grep -Fx 'D1_BACKUP_NAME=faneva-v2-disposable-20261121' IDENTITY.txt
+          grep -Fx 'D1_BACKUP_ID=6463c2a0-62bd-4ca7-834c-e5fedd8e5d98' IDENTITY.txt
+          grep -Fx 'ENCRYPTION=GPG_AES256' IDENTITY.txt
+          sha256sum --check SHA256SUMS
+          actual="$(sha256sum disposable-d1.sql.gpg | cut -d' ' -f1)"
+          [[ "$actual" == "$EXPECTED_GPG_SHA256" ]]
+          echo "ORIGINAL_ARTIFACT_SHA256=PASS"
+
+      - name: Decrypt independently and restore into isolated local SQLite
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          input="$RUNNER_TEMP/independent-restore/input"
+          passfile="$RUNNER_TEMP/independent-restore/passphrase"
+          plaintext="$RUNNER_TEMP/independent-restore/disposable-d1.sql"
+          printf '%s' "$FANEVA_V2_BACKUP_PASSPHRASE" > "$passfile"
+          gpg --batch --yes --no-tty --pinentry-mode loopback \
+            --passphrase-file "$passfile" --decrypt \
+            --output "$plaintext" "$input/disposable-d1.sql.gpg"
+          test -s "$plaintext"
+          python3 - "$plaintext" <<'PY'
+          import sqlite3, sys
+          from pathlib import Path
+          sql_path = Path(sys.argv[1])
+          sql = sql_path.read_text(encoding="utf-8")
+          if not sql.strip():
+              raise SystemExit("Decrypted SQL is empty")
+          db = sqlite3.connect(":memory:")
+          try:
+              db.executescript(sql)
+              integrity = db.execute("PRAGMA integrity_check").fetchone()[0]
+              if integrity != "ok":
+                  raise SystemExit("SQLite integrity_check failed: " + str(integrity))
+              violations = db.execute("PRAGMA foreign_key_check").fetchall()
+              if violations:
+                  raise SystemExit("Foreign-key violations: " + repr(violations[:10]))
+              objects = db.execute(
+                  "SELECT type,name FROM sqlite_master "
+                  "WHERE name NOT GLOB 'sqlite_*' AND name NOT GLOB '_cf_*' "
+                  "ORDER BY type,name"
+              ).fetchall()
+              tables = [name for kind,name in objects if kind == "table"]
+              if not tables:
+                  raise SystemExit("Restored database has no application tables")
+              counts = {}
+              for table in tables:
+                  quoted = '"' + table.replace('"','""') + '"'
+                  counts[table] = db.execute("SELECT COUNT(*) FROM " + quoted).fetchone()[0]
+              print("LOCAL_SQLITE_INTEGRITY=PASS")
+              print("LOCAL_FOREIGN_KEY_CHECK=PASS")
+              print("RESTORED_SCHEMA_OBJECTS=" + str(len(objects)))
+              print("RESTORED_APPLICATION_TABLES=" + str(len(tables)))
+              print("RESTORED_APPLICATION_ROWS=" + str(sum(counts.values())))
+              print("LOCAL_INDEPENDENT_RESTORE=PASS")
+          finally:
+              db.close()
+          PY
+
+      - name: Remove decrypted backup and passphrase
+        if: always()
+        shell: bash
+        run: |
+          set -euo pipefail
+          rm -rf "$RUNNER_TEMP/independent-restore"
