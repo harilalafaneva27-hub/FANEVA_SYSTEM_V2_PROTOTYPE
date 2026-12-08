@@ -1018,7 +1018,7 @@ class WorkerV1SyncCoordinatorTest {
         assertEquals(false, readbackCalled)
     }
 
-    @Test fun admin_readback_rejects_server_outcome_that_differs_from_immutable_quarantine() = runBlocking {
+    @Test fun admin_readback_surfaces_server_outcome_mismatch_without_resolving_ledger() = runBlocking {
         val mutationId = UUID.randomUUID().toString()
         val idempotencyKey = UUID.randomUUID().toString()
         db.outboxReconciliationDao().insert(
@@ -1055,11 +1055,11 @@ class WorkerV1SyncCoordinatorTest {
                 idempotencyKey = idempotencyKey,
                 entityType = "SALE",
                 action = "CREATE",
-                status = "REJECTED",
-                error = "VALIDATION_REJECTED",
-                entityId = null,
+                status = "APPLIED",
+                error = null,
+                entityId = "sale-server-1",
                 version = null,
-                serverCursor = null,
+                serverCursor = 1043L,
                 serverVersion = null,
                 sourceVersion = null,
                 destinationVersion = null,
@@ -1074,18 +1074,13 @@ class WorkerV1SyncCoordinatorTest {
             readTransport = read
         )
 
-        try {
-            coordinator.readbackQuarantinedMutation(
-                "https://worker.example.test", mutationId, session()
-            )
-            throw AssertionError("Expected server outcome mismatch")
-        } catch (expected: IllegalArgumentException) {
-            assertEquals("RECONCILIATION_READBACK_OUTCOME_MISMATCH", expected.message)
-        }
-        assertEquals(
-            "OPEN",
-            db.outboxReconciliationDao().getByOriginalMutationId(mutationId)!!.state
+        val result = coordinator.readbackQuarantinedMutation(
+            "https://worker.example.test", mutationId, session()
         )
-    }
 
+        assertEquals("APPLIED", result.status)
+        assertEquals("sale-server-1", result.entityId)
+        assertEquals("OPEN", db.outboxReconciliationDao()
+            .getByOriginalMutationId(mutationId)!!.state)
+    }
 }
