@@ -55,6 +55,7 @@ class OutboxReconciliationDaoTest {
         val dao = database.outboxReconciliationDao()
         dao.insert(record("rec-1", "mutation-1", "idem-1"))
 
+        assertEquals(1, dao.attachReplacement("rec-1", "mutation-2", "idem-2"))
         val first = dao.markReplacementAcknowledged(
             reconciliationId = "rec-1",
             replacementMutationId = "mutation-2",
