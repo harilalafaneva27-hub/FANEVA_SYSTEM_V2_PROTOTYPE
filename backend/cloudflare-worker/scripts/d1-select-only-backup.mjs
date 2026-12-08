@@ -46,7 +46,7 @@ async function main() {
   const db = await request("/accounts/" + ACCOUNT + "/d1/database/" + DB_ID);
   assert.equal(db.uuid, DB_ID);
   assert.equal(db.name, DB_NAME);
-  const schema = await query("SELECT type,name,tbl_name,sql FROM sqlite_master WHERE name NOT LIKE 'sqlite_%' AND name NOT LIKE '_cf_%' ORDER BY type,name");
+  const schema = await query("SELECT type,name,tbl_name,sql FROM sqlite_master WHERE name NOT GLOB 'sqlite_*' AND name NOT GLOB '_cf_*' ORDER BY type,name");
   const tables = schema.filter(x => x.type === "table");
   assert.ok(tables.every(x => typeof x.sql === "string" && x.sql.trim()), "Table without CREATE SQL");
   assert.ok(!tables.some(x => /^\s*CREATE\s+VIRTUAL\s+TABLE/i.test(x.sql)), "Virtual tables unsupported; refusing incomplete backup");
@@ -109,7 +109,7 @@ async function main() {
     assert.equal(n,manifest.tables[t.name],"Row count changed between scans: "+t.name);
   }
   assert.equal(secondHash.digest("hex"),firstHash.digest("hex"),"D1 contents changed during export; backup rejected");
-  const schemaAgain=await query("SELECT type,name,tbl_name,sql FROM sqlite_master WHERE name NOT LIKE 'sqlite_%' AND name NOT LIKE '_cf_%' ORDER BY type,name");
+  const schemaAgain=await query("SELECT type,name,tbl_name,sql FROM sqlite_master WHERE name NOT GLOB 'sqlite_*' AND name NOT GLOB '_cf_*' ORDER BY type,name");
   assert.deepEqual(schemaAgain,schema,"D1 schema changed during export; backup rejected");
   const fs=await import("node:fs/promises");
   manifest.contentSha256=createHash("sha256").update(await fs.readFile(OUTPUT)).digest("hex");
