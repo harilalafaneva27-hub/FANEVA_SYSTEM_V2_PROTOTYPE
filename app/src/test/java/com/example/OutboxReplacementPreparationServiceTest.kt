@@ -18,7 +18,6 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
-import java.util.UUID
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [36])
@@ -32,7 +31,7 @@ class OutboxReplacementPreparationServiceTest {
     @After
     fun closeDatabase() = database.close()
 
-    private fun uuid(value: Int) = UUID(0L, value.toLong()).toString()
+    private fun uuid(value: Int) = "00000000-0000-4000-8000-${value.toString(16).padStart(12, '0')}"
 
     private fun session(
         role: UserRole = UserRole.ADMIN,
