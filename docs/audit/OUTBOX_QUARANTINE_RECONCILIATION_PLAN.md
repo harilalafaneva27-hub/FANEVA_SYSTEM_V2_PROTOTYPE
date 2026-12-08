@@ -110,3 +110,84 @@ Before implementation, inspect current Room schema version/exported schemas and 
 **Do not implement a generic “retry”, “dismiss”, or “mark resolved” button.** Those actions can lose business mutations or create duplicate financial/stock effects. Implement domain-aware reconciliation with immutable lineage and explicit confirmation instead.
 
 This is a design/test plan only. It does not authorize D1 writes, migrations, Worker deployment, staging requests, database deletion, or any V1 access.
+
+## 8. Implementation status after PRs #209–#212 (2026-12-08)
+
+The following foundations are now merged on the production V2 branch:
+
+- PR #209: Room v9 immutable outbox_reconciliation_records evidence and conditional DAO transitions.
+- PR #210: authenticated, device-signed Worker POST /v1/sync/mutations/readback; server derives ADMIN role and authorized store scope, rejects legacy NULL scope, and returns a minimal terminal outcome without payload.
+- PR #211: strict Android readback parser/client and ADMIN-only readback UI. Readback is deliberately read-only and does not resolve or replay a mutation.
+- PR #212: atomic attachment of a replacement's new mutation/idempotency identifiers and atomic ledger resolution only when that exact replacement receives an authenticated Worker ACK.
+
+Post-merge CI for PR #212 passed on merge commit 7e4f21a50056276d58660465b4ec4ec4b2a1e929:
+- Worker Security: run #48116522257
+- Android Build + Unit Tests: run #48116522239
+- Room/Auth Migration: run #48116522192
+
+The Android build artifact from run #48116522239 is faneva-v2-debug-apk, 22.87 MB, expires 2026-12-15. CI success is not a physical-device test and is not a disposable-D1 round-trip.
+
+### Current implementation boundary
+
+The foundations above do not yet provide a safe typed replacement-preparation workflow. The outbox UI currently exposes authenticated readback but no typed replacement form. Do not treat the existence of attachReplacement as permission to enqueue arbitrary payload JSON.
+
+## 9. Typed replacement preparation — mandatory contract
+
+### Readback gate
+
+Before preparing any replacement, the application must obtain a fresh signed readback for the original mutation and verify that the returned idempotency key, entity type, and action exactly match the immutable Room evidence.
+
+- If readback is APPLIED, replacement creation is forbidden. The ADMIN must use the separate already-applied evidence path; never create a second financial or stock effect.
+- If readback is REJECTED or CONFLICT, replacement may be considered only after domain validation and explicit ADMIN confirmation.
+- If readback is unavailable, malformed, mismatched, expired, or ambiguous, fail closed. Do not create a replacement.
+- The readback result must be revalidated at the preparation boundary; UI-only gating is insufficient.
+
+### Typed operator input; never clone old payload
+
+Create new domain input models, not a generic editable JSON object. Each field must be supplied or deliberately confirmed by the ADMIN. Never prefill financial quantities/amounts from the quarantined payload without explicit review.
+
+| Domain | Required explicit replacement input | Critical validation |
+|---|---|---|
+| SALE | New sale UUID, sale number, store, CASH/CREDIT, paid MGA, payment method, optional customer server UUID, product server UUIDs and quantities | 1–200 items; positive integer quantities; CREDIT requires customer; Worker calculates authoritative prices/totals; authorized store |
+| TRANSFER | New transfer UUID, product server UUID, source/destination stores, positive quantity, reason | Distinct A1–A5 stores; ADMIN grants cover both source and destination; no local stock mutation during preparation |
+| STOCK | Product server UUID, one granted store, absolute non-negative quantity | Explicit SET semantics; require fresh authoritative version; never interpret as an increment |
+| DEBT_PAYMENT | Customer server UUID, store, positive MGA amount, payment method, note | ADMIN only; store grant; confirm current account/debt from authoritative state; never duplicate a payment |
+
+The existing WorkerV1BusinessMutationAdapter is the final client-side shape validator for protocol-v1 payloads. Its required payload fields and action mapping must remain aligned with Worker validation. Product/customer/account replacement may be added only after their identity and store-scope semantics receive equivalent explicit typed contracts.
+
+### Atomic preparation transaction
+
+A single Room transaction must:
+
+1. Re-read the reconciliation row and require OPEN, no replacement identifiers, and exact original mutation binding.
+2. Require the authenticated session role to be ADMIN and validate every store in the typed request against session.allowedStoreIds.
+3. Revalidate the fresh readback as REJECTED or CONFLICT; reject APPLIED.
+4. Generate new UUID mutation and idempotency identifiers; require both differ from the original and from all existing outbox identifiers.
+5. Build the payload only from the typed operator input; validate it with the protocol adapter.
+6. Insert the new outbox operation as PENDING and attach its identifiers to the reconciliation row. Both writes must commit or roll back together.
+7. Never alter the original outbox row or its immutable evidence. Never mark the ledger resolved at preparation time.
+
+The replacement may be retried only with its own idempotency key after an ambiguous transport failure. Deterministic rejection of the replacement creates its own immutable quarantine evidence; it does not resolve the original reconciliation.
+
+### Required tests before exposing UI
+
+- Reject non-ADMIN, missing session, offline, Worker-disabled, missing/expired readback, mismatched original identity, and readback status APPLIED.
+- Accept only fresh matching REJECTED/CONFLICT readback.
+- Enforce per-domain required fields, MGA integer/range, UUID, quantity, item-count, CASH/CREDIT customer, and payment-method validation.
+- Enforce one-store grants for SALE/STOCK/DEBT_PAYMENT and both-store grants for TRANSFER.
+- Reject unknown entity/action and unsupported payload keys.
+- Prove transaction rollback when outbox insert or ledger attachment fails.
+- Prove concurrent attempts cannot attach two replacements.
+- Prove original payload/status/idempotency key remain byte-for-byte unchanged.
+- Prove no local stock, sale, transfer, customer debt, or payment tables are mutated by replacement preparation.
+- Prove exact replacement ACK is the only path to REPLACED terminal state.
+
+### Known review risk to address during implementation
+
+The current readback display is a read-only presentation, not a durable preparation authorization. A later implementation must pass the verified WorkerMutationReadback into a domain service and re-check it there. It must not trust a status string supplied by Compose state or a caller-created DTO.
+
+## 10. Updated decision
+
+PRs #209–#212 implement the immutable ledger, server readback, Android readback, and exact-ACK linkage foundations. The next implementation unit is a domain-typed, ADMIN-only, transactionally atomic replacement preparation service, followed by tests and only then UI.
+
+No live D1 writes/migrations, Worker deployment, staging mutation, database deletion, or V1 access is authorized by this plan.
