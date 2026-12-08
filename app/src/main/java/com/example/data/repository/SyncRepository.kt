@@ -134,6 +134,7 @@ class SyncRepositoryImpl(
         }
         val engine = workerV1Sync ?: error("WORKER_SYNC_ENGINE_REQUIRED")
         val cursor = syncCursorDao.getCursor() ?: SyncCursorEntity()
+        require(cursor.isSimulatedOnline) { "WORKER_READBACK_BLOCKED_OFFLINE" }
         val origin = cursor.stagingApiUrl.trim().ifBlank { workerBaseUrl.trim() }
         require(origin.isNotBlank()) { "WORKER_BASE_URL_REQUIRED" }
         return engine.readbackQuarantinedMutation(origin, mutationId, session)
