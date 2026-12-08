@@ -1,0 +1,113 @@
+name: FANEVA V2 Disposable 20261121 SELECT-only Encrypted Backup
+
+on:
+  workflow_dispatch:
+    inputs:
+      database_name:
+        description: "Exact disposable D1 name"
+        required: true
+        type: string
+      database_id:
+        description: "Exact disposable D1 UUID"
+        required: true
+        type: string
+      confirm_database_name:
+        description: "Re-enter exact D1 name"
+        required: true
+        type: string
+      confirm_database_id:
+        description: "Re-enter exact D1 UUID"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: faneva-v2-disposable-20261121-select-only-backup
+  cancel-in-progress: false
+
+jobs:
+  backup:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    environment: disposable-backup-readonly
+    defaults:
+      run:
+        working-directory: backend/cloudflare-worker
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: "22.21.1"
+      - name: Validate exact safety target
+        env:
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.FANEVA_V2_STAGING_ACCOUNT_ID }}
+          INPUT_DATABASE_NAME: ${{ inputs.database_name }}
+          INPUT_DATABASE_ID: ${{ inputs.database_id }}
+          CONFIRM_DATABASE_NAME: ${{ inputs.confirm_database_name }}
+          CONFIRM_DATABASE_ID: ${{ inputs.confirm_database_id }}
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_REF_NAME" == "safety/disposable-20261121-select-only-backup" ]]
+          [[ "$INPUT_DATABASE_NAME" == "faneva-v2-disposable-20261121" ]]
+          [[ "$INPUT_DATABASE_ID" == "6463c2a0-62bd-4ca7-834c-e5fedd8e5d98" ]]
+          [[ "$CONFIRM_DATABASE_NAME" == "$INPUT_DATABASE_NAME" ]]
+          [[ "$CONFIRM_DATABASE_ID" == "$INPUT_DATABASE_ID" ]]
+          [[ "$CLOUDFLARE_ACCOUNT_ID" == "b348dbb1c44604771fe12727de99b560" ]]
+          command -v gpg >/dev/null
+          python3 --version
+      - name: Export through SELECT-only D1 Query API and verify local SQLite
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_D1_READ_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.FANEVA_V2_STAGING_ACCOUNT_ID }}
+          BACKUP_OUTPUT: ${{ runner.temp }}/faneva-v2-disposable-20261121.sql
+          BACKUP_MANIFEST: ${{ runner.temp }}/faneva-v2-disposable-20261121.json
+        run: |
+          set -euo pipefail
+          node scripts/d1-select-only-backup.mjs "$BACKUP_OUTPUT" "$BACKUP_MANIFEST"
+          python3 scripts/verify-d1-select-only-backup.py "$BACKUP_OUTPUT" "$BACKUP_MANIFEST"
+      - name: Encrypt and verify encrypted artifact
+        env:
+          BACKUP_PASSPHRASE: ${{ secrets.FANEVA_V2_BACKUP_PASSPHRASE }}
+          BACKUP_OUTPUT: ${{ runner.temp }}/faneva-v2-disposable-20261121.sql
+          BACKUP_MANIFEST: ${{ runner.temp }}/faneva-v2-disposable-20261121.json
+        run: |
+          set -euo pipefail
+          : "${BACKUP_PASSPHRASE:?Missing backup passphrase}"
+          (( ${#BACKUP_PASSPHRASE} >= 32 ))
+          umask 077
+          encrypted="$RUNNER_TEMP/faneva-v2-disposable-20261121.sql.gpg"
+          passfile="$RUNNER_TEMP/faneva-v2-disposable-20261121.pass"
+          verify="$RUNNER_TEMP/faneva-v2-disposable-20261121.verify.sql"
+          printf '%s' "$BACKUP_PASSPHRASE" > "$passfile"
+          trap 'rm -f "$passfile" "$verify" "$BACKUP_OUTPUT" "$BACKUP_MANIFEST"' EXIT
+          gpg --batch --yes --no-tty --pinentry-mode loopback --passphrase-file "$passfile" --symmetric --cipher-algo AES256 --output "$encrypted" "$BACKUP_OUTPUT"
+          gpg --batch --yes --no-tty --pinentry-mode loopback --passphrase-file "$passfile" --decrypt --output "$verify" "$encrypted"
+          cmp --silent "$BACKUP_OUTPUT" "$verify"
+          sha256sum "$encrypted" > "$RUNNER_TEMP/SHA256SUMS"
+          (cd "$RUNNER_TEMP" && sha256sum --check SHA256SUMS)
+          printf 'D1_BACKUP_NAME=faneva-v2-disposable-20261121\nD1_BACKUP_ID=6463c2a0-62bd-4ca7-834c-e5fedd8e5d98\nMODE=SELECT_ONLY\nENCRYPTION=GPG_AES256\n' > "$RUNNER_TEMP/IDENTITY.txt"
+          rm -f "$passfile" "$verify" "$BACKUP_OUTPUT" "$BACKUP_MANIFEST"
+      - name: Upload encrypted backup and metadata only
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: faneva-v2-disposable-20261121-select-only-encrypted-backup-${{ github.run_id }}
+          path: |
+            ${{ runner.temp }}/faneva-v2-disposable-20261121.sql.gpg
+            ${{ runner.temp }}/SHA256SUMS
+            ${{ runner.temp }}/IDENTITY.txt
+          if-no-files-found: error
+          retention-days: 7
+      - name: Cleanup all temporary backup material
+        if: always()
+        run: |
+          rm -f "$RUNNER_TEMP/faneva-v2-disposable-20261121.sql" \
+            "$RUNNER_TEMP/faneva-v2-disposable-20261121.json" \
+            "$RUNNER_TEMP/faneva-v2-disposable-20261121.verify.sql" \
+            "$RUNNER_TEMP/faneva-v2-disposable-20261121.pass" \
+            "$RUNNER_TEMP/faneva-v2-disposable-20261121.sql.gpg" \
+            "$RUNNER_TEMP/SHA256SUMS" "$RUNNER_TEMP/IDENTITY.txt"
