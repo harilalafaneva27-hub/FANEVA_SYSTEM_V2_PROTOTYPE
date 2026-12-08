@@ -1220,6 +1220,9 @@ describe("signed mutation readback authorization and disclosure", () => {
       await db.prepare("INSERT INTO auth_principals (principal_id,username_normalized,password_hash,status,created_at,role,display_name) VALUES(?1,?2,'test-hash','ACTIVE',?3,?4,'Readback integration test')")
         .bind(principalId, principalId, now, role).run();
     }
+    const storePlaceholders = stores.map((_, index) => "?" + (index + 2)).join(",");
+    await db.prepare("DELETE FROM auth_store_grants WHERE principal_id=?1 AND store_id NOT IN (" + storePlaceholders + ")")
+      .bind(principalId, ...stores).run();
     for (const store of stores) {
       await db.prepare("INSERT OR IGNORE INTO auth_store_grants (principal_id,store_id,granted_at,granted_by_principal_id) VALUES(?1,?2,?3,?1)")
         .bind(principalId, store, now).run();
