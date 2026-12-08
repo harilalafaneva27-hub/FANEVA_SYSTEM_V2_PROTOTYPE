@@ -16,9 +16,10 @@ EXPECTED_MIGRATIONS = [
     "0006_security_audit_chain.sql",
     "0007_auth_password_hash_iterations.sql",
     "0008_customer_store_accounts.sql",
+    "0009_sync_mutation_store_scope.sql",
 ]
 assert [migration.name for migration in MIGRATIONS] == EXPECTED_MIGRATIONS, (
-    "Expected the exact reviewed D1 migration set 0001-0008"
+    "Expected the exact reviewed D1 migration set 0001-0009"
 )
 
 db = sqlite3.connect(":memory:")
@@ -279,6 +280,29 @@ must_reject(
        VALUES ('mut_2', 'idem-1', 'admin_test', 'dev_test', ?, 'PRODUCT', 'UPSERT',
                'APPLIED', '{"status":"APPLIED"}', 103)""",
     ("d" * 64,),
+)
+# Historical rows remain unscoped and therefore cannot be authorized for readback.
+scope_columns = {row[1] for row in db.execute("PRAGMA table_info(sync_mutations)")}
+assert "store_scope_json" in scope_columns
+assert db.execute("SELECT store_scope_json FROM sync_mutations WHERE mutation_id='mut_1'").fetchone()[0] is None
+# A server-derived scope can be set at insert time, but is immutable afterwards.
+db.execute(
+    """INSERT INTO sync_mutations
+       (mutation_id, idempotency_key, principal_id, device_id, request_sha256_hex,
+        entity_type, action, status, response_json, store_scope_json, created_at)
+       VALUES ('mut_scoped', 'idem-scoped', 'admin_test', 'dev_test', ?, 'TRANSFER', 'CREATE',
+               'APPLIED', '{"status":"APPLIED"}', '["A1","A2"]', 104)""",
+    ("e" * 64,),
+)
+assert db.execute("SELECT store_scope_json FROM sync_mutations WHERE mutation_id='mut_scoped'").fetchone()[0] == '["A1","A2"]'
+must_reject("UPDATE sync_mutations SET store_scope_json='[\"A1\"]' WHERE mutation_id='mut_scoped'")
+must_reject(
+    """INSERT INTO sync_mutations
+       (mutation_id, idempotency_key, principal_id, device_id, request_sha256_hex,
+        entity_type, action, status, response_json, store_scope_json, created_at)
+       VALUES ('mut_bad_scope', 'idem-bad-scope', 'admin_test', 'dev_test', ?, 'SALE', 'CREATE',
+               'REJECTED', '{}', '{"store":"A1"}', 105)""",
+    ("f" * 64,),
 )
 # Optimistic concurrency: only the expected version may update the canonical row.
 updated = db.execute(

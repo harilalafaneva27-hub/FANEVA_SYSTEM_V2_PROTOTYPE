@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { readBootstrapSnapshot } from "../src/sync";
-import { isMGA, parseMutation, redactVendorEvent } from "../src/sync";
+import { isMGA, parseMutation, redactVendorEvent, trustedMutationScopeJson, isReadbackScopeAuthorized } from "../src/sync";
 
 const uuid = "123e4567-e89b-42d3-a456-426614174000";
 const key = "223e4567-e89b-42d3-a456-426614174000";
@@ -55,6 +55,40 @@ describe("authoritative sync contract validation", () => {
       expectedVersion: 0, payload: { displayName: "Client", creditLimitMga: 500 },
     };
     expect(parseMutation(customer)).not.toBeNull();
+  });
+});
+
+describe("immutable mutation readback scope derivation", () => {
+  const session = { principalId: "admin-1", deviceId: "dev_" + "a".repeat(64),
+    role: "ADMIN" as const, storeIds: ["A1", "A2"] };
+
+  it("fails closed for legacy, malformed, duplicate, unsorted, and ungranted readback scopes", () => {
+    expect(isReadbackScopeAuthorized(null, ["A1", "A2"])).toBe(false);
+    expect(isReadbackScopeAuthorized("not-json", ["A1", "A2"])).toBe(false);
+    expect(isReadbackScopeAuthorized('{"store":"A1"}', ["A1"])).toBe(false);
+    expect(isReadbackScopeAuthorized('["A1","A1"]', ["A1"])).toBe(false);
+    expect(isReadbackScopeAuthorized('["A2","A1"]', ["A1", "A2"])).toBe(false);
+    expect(isReadbackScopeAuthorized('["A1","A2"]', ["A1"])).toBe(false);
+    expect(isReadbackScopeAuthorized('["A1","A2"]', ["A1", "A2"])).toBe(true);
+  });
+
+  it("uses the complete global store set for PRODUCT and CUSTOMER mutations", () => {
+    const product = parseMutation({ idempotencyKey: key, entityType: "PRODUCT", action: "UPSERT",
+      entityId: uuid, expectedVersion: 0, payload: { productCode: "P-1", name: "P",
+        purchasePriceMga: 10, sellingPriceMga: 20 } });
+    const customer = parseMutation({ idempotencyKey: key, entityType: "CUSTOMER", action: "UPSERT",
+      entityId: uuid, expectedVersion: 0, payload: { displayName: "Client" } });
+    expect(product && trustedMutationScopeJson(product, session)).toBe('["A1","A2","A3","A4","A5"]');
+    expect(customer && trustedMutationScopeJson(customer, session)).toBe('["A1","A2","A3","A4","A5"]');
+  });
+
+  it("limits STOCK and CUSTOMER_ACCOUNT to a server-granted store", () => {
+    const stock = parseMutation({ idempotencyKey: key, entityType: "STOCK", action: "SET",
+      entityId: uuid, expectedVersion: 0, storeId: "A2", payload: { productId: uuid, quantity: 3 } });
+    const ungranted = parseMutation({ idempotencyKey: key, entityType: "STOCK", action: "SET",
+      entityId: uuid, expectedVersion: 0, storeId: "A3", payload: { productId: uuid, quantity: 3 } });
+    expect(stock && trustedMutationScopeJson(stock, session)).toBe('["A2"]');
+    expect(ungranted && trustedMutationScopeJson(ungranted, session)).toBeNull();
   });
 });
 

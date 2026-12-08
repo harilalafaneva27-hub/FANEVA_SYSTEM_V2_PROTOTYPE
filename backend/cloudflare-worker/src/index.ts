@@ -1,6 +1,6 @@
 import { canonicalRequest, decodeBase64Url, sha256Hex, verifyP256Signature } from "./crypto";
 import { approveDevice, login, logout, ownerBootstrap, revokeDevice, validateSession } from "./auth";
-import { syncBootstrap, syncPull, syncPush } from "./sync";
+import { syncBootstrap, syncMutationReadback, syncPull, syncPush } from "./sync";
 
 // SYNC_HANDLER_NOT_READY_FOR_STAGING: live staging D1 smoke verification remains pending explicit approval.
 
@@ -47,6 +47,11 @@ export default {
     }
     if (request.method === "POST" && url.pathname === "/v1/security/verify") {
       return verifySignedRequest(request, env);
+    }
+    if (request.method === "POST" && url.pathname === "/v1/sync/mutations/readback") {
+      const authentication = await verifySignedRequest(request.clone() as unknown as Request, env);
+      if (!authentication.ok) return authentication;
+      return syncMutationReadback(request, env);
     }
     if (request.method === "POST" && ["/v1/sync/push", "/v1/sync/pull", "/v1/sync/bootstrap"].includes(url.pathname)) {
       // Verify the signed device proof on a clone so the handler can consume the original body.
