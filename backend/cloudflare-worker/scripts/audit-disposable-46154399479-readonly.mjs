@@ -117,6 +117,15 @@ async function main() {
   }
   console.log("READ_ONLY_AUDIT_MIGRATION_0008_SCHEMA=PASS");
 
+  const requiredMigration009Objects = [
+    { type: "trigger", name: "trg_sync_mutations_store_scope_immutable" },
+  ];
+  for (const expected of requiredMigration009Objects) {
+    assert.ok(schemaObjectKeys.has(`${expected.type}:${expected.name}`),
+      `Migration 0009 schema object missing: ${expected.type} ${expected.name}`);
+  }
+  console.log("READ_ONLY_AUDIT_MIGRATION_0009_SCHEMA=PASS");
+
   const bootstrap = await query(
     "SELECT status,failed_attempts,expires_at,consumed_at FROM owner_bootstrap ORDER BY issued_at");
   const securityEvents = await query(
