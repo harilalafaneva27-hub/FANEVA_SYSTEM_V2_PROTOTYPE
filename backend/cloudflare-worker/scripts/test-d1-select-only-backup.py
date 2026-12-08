@@ -140,6 +140,37 @@ class BackupFixtureTests(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("schema does not match", result.stderr)
 
+    def test_exporter_end_to_end_against_mock_d1_api(self):
+        import os
+        mock = ROOT / "mock-d1-api.mjs"
+        output = pathlib.Path(self.tmp.name) / "export.sql"
+        manifest_path = pathlib.Path(self.tmp.name) / "export.manifest.json"
+        env = os.environ.copy()
+        env["CLOUDFLARE_ACCOUNT_ID"] = "b348dbb1c44604771fe12727de99b560"
+        env["CLOUDFLARE_API_TOKEN"] = "offline-fixture-token"
+        result = subprocess.run(
+            ["node", "--import", str(mock), str(EXPORTER), str(output), str(manifest_path)],
+            text=True, capture_output=True, check=False, env=env, timeout=30,
+        )
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("SELECT_ONLY_EXPORT=PASS", result.stdout)
+        self.assertIn("TWO_PASS_CONTENT_STABILITY=PASS", result.stdout)
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        self.assertEqual(manifest["tables"]["records"], 2)
+        self.assertEqual(manifest["tables"]["empty_table"], 0)
+        restored = subprocess.run(
+            [sys.executable, str(VERIFIER), str(output), str(manifest_path)],
+            text=True, capture_output=True, check=False,
+        )
+        self.assertEqual(restored.returncode, 0, restored.stdout + restored.stderr)
+        for marker in (
+            "LOCAL_SQLITE_INTEGRITY=PASS",
+            "LOCAL_FOREIGN_KEY_CHECK=PASS",
+            "LOCAL_SCHEMA_MATCH=PASS",
+            "LOCAL_ROW_COUNTS_MATCH=PASS",
+        ):
+            self.assertIn(marker, restored.stdout)
+
     def test_exporter_keeps_read_only_and_two_pass_guards(self):
         source = EXPORTER.read_text(encoding="utf-8")
         self.assertIn("function selectOnly(sql)", source)
