@@ -99,16 +99,29 @@ async function main() {
 
   const firstHash=createHash("sha256");
   for(const t of tables) manifest.tables[t.name]=await scanTable(t,out,firstHash);
-  if(tables.some(t=>/AUTOINCREMENT/i.test(t.sql))) {
-    const seq=await query("SELECT quote(name) AS name_sql, quote(seq) AS seq_sql FROM sqlite_sequence");
-    manifest.sqliteSequence=seq.length;
-    await write(out,"DELETE FROM sqlite_sequence;\n");
+  const hasAutoincrement=tables.some(t=>/AUTOINCREMENT/i.test(t.sql));
+  let firstSequence=[];
+  async function readSequence() {
+    const seq=await query("SELECT quote(name) AS name_sql, quote(seq) AS seq_sql FROM sqlite_sequence ORDER BY name");
     for(const row of seq) {
-      assert.ok(typeof row.name_sql==="string" && typeof row.seq_sql==="string");
-      await write(out,"INSERT INTO sqlite_sequence(name,seq) VALUES ("+row.name_sql+","+row.seq_sql+");\n");
+      assert.ok(typeof row.name_sql==="string" && typeof row.seq_sql==="string","Invalid sqlite_sequence row");
+    }
+    return seq;
+  }
+  function hashSequence(hash, seq) {
+    hashRow(hash,"sqlite_sequence");
+    for(const row of seq) hashRow(hash,row.name_sql+","+row.seq_sql);
+  }
+  if(hasAutoincrement) {
+    firstSequence=await readSequence();
+    hashSequence(firstHash,firstSequence);
+    manifest.sqliteSequence=firstSequence.length;
+    await write(out,"DELETE FROM sqlite_sequence;\\n");
+    for(const row of firstSequence) {
+      await write(out,"INSERT INTO sqlite_sequence(name,seq) VALUES ("+row.name_sql+","+row.seq_sql+");\\n");
     }
   }
-  await write(out,"COMMIT;\n");
+  await write(out,"COMMIT;\\n");
   for(const o of schema.filter(x=>["index","view","trigger"].includes(x.type) && x.sql)) await write(out,o.sql+";\n");
   await new Promise((resolve,reject)=>out.end(err=>err?reject(err):resolve()));
 
@@ -116,6 +129,11 @@ async function main() {
   for(const t of tables) {
     const n=await scanTable(t,null,secondHash);
     assert.equal(n,manifest.tables[t.name],"Row count changed between scans: "+t.name);
+  }
+  if(hasAutoincrement) {
+    const secondSequence=await readSequence();
+    hashSequence(secondHash,secondSequence);
+    assert.deepEqual(secondSequence,firstSequence,"sqlite_sequence changed during export; backup rejected");
   }
   assert.equal(secondHash.digest("hex"),firstHash.digest("hex"),"D1 contents changed during export; backup rejected");
   const schemaAgain=await query("SELECT type,name,tbl_name,sql FROM sqlite_master WHERE name NOT GLOB 'sqlite_*' AND name NOT GLOB '_cf_*' ORDER BY type,name");
