@@ -650,6 +650,9 @@ class WorkerV1SyncCoordinatorTest {
 
     @Test fun server_rejection_keeps_outbox_failed_and_does_not_acknowledge_it() = runBlocking {
         db.syncCursorDao().saveCursor(SyncCursorEntity(lastCursor = 0L))
+        // A non-empty identity map means this is an established device, not first-contact bootstrap.
+        // Pending outbox mutations are intentionally blocked until bootstrap completes.
+        seedPullIdentity()
         val mutationId = UUID.randomUUID().toString()
         val idempotencyKey = UUID.randomUUID().toString()
         db.pendingSyncDao().insertOperation(
