@@ -99,9 +99,10 @@ async function main() {
     "0003_authoritative_business_ledger.sql", "0004_auth_credential_hardening.sql",
     "0005_store_attributed_customer_ledger.sql", "0006_security_audit_chain.sql",
     "0007_auth_password_hash_iterations.sql", "0008_customer_store_accounts.sql",
+    "0009_sync_mutation_store_scope.sql",
   ];
   assert.deepEqual(migrations.map(row => row.name), expectedMigrations,
-    "Disposable D1 migration history differs from reviewed 0001-0008 set");
+    "Disposable D1 migration history differs from reviewed 0001-0009 set");
 
   // Migration 0008 must have materialized all three reviewed schema objects.
   const requiredMigration008Objects = [
