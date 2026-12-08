@@ -86,7 +86,7 @@ async function audit(db, bindings, root){
   const columnsByTable={};
   for(const t of tables){
     assert.match(t.name,/^[A-Za-z_][A-Za-z0-9_]*$/);
-    const cols=await query(db.uuid,`SELECT name,type,"notnull" AS notnull_flag,dflt_value,pk FROM pragma_table_info('${t.name}') ORDER BY cid`);
+    const cols=await query(db.uuid,`SELECT name,type,"notnull" AS notnull_flag,dflt_value,pk,hidden FROM pragma_table_xinfo('${t.name}') ORDER BY cid`);
     columnsByTable[t.name]=cols;
     const rows=await query(db.uuid,`SELECT COUNT(*) AS count FROM "${t.name}"`);
     const n=Number(rows[0]?.count ?? NaN);
