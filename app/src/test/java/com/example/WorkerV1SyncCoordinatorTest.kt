@@ -647,4 +647,71 @@ class WorkerV1SyncCoordinatorTest {
         assertEquals(15L, db.remoteEntityServerVersionDao().get("STOCK", productServerId, "A2")!!.serverVersion)
     }
 
+
+    @Test fun server_rejection_keeps_outbox_failed_and_does_not_acknowledge_it() = runBlocking {
+        db.syncCursorDao().saveCursor(SyncCursorEntity(lastCursor = 0L))
+        // A non-empty identity map means this is an established device, not first-contact bootstrap.
+        // Pending outbox mutations are intentionally blocked until bootstrap completes.
+        seedPullIdentity()
+        val mutationId = UUID.randomUUID().toString()
+        val idempotencyKey = UUID.randomUUID().toString()
+        db.pendingSyncDao().insertOperation(
+            PendingSyncOperationEntity(
+                mutationId = mutationId,
+                entityType = "SALE",
+                action = "CREATE",
+                payloadJson = "{}",
+                idempotencyKey = idempotencyKey
+            )
+        )
+        val push = object : WorkerV1PushGateway {
+            override suspend fun pushWithVersions(
+                url: String,
+                operations: List<PendingSyncOperationEntity>,
+                expectedVersions: Map<String, Long>
+            ) = WorkerV1PushGateway.Outcome(
+                appliedKeys = emptySet(),
+                rejected = mapOf(idempotencyKey to "VERSION_CONFLICT"),
+                nextCursor = 0L
+            )
+            override suspend fun push(
+                url: String,
+                operations: List<PendingSyncOperationEntity>
+            ) = error("Expected protocol-v1 version-aware push")
+        }
+        val read = object : WorkerV1ReadGateway {
+            override suspend fun pull(
+                baseUrl: String,
+                afterCursor: Long,
+                limit: Int,
+                storeId: String?,
+                throughCursor: Long?
+            ) = WorkerV1ReadGateway.PullPage(
+                events = emptyList(),
+                nextCursor = afterCursor,
+                highWatermark = afterCursor,
+                hasMore = false,
+                raw = JSONObject()
+            )
+            override suspend fun bootstrap(baseUrl: String, storeId: String?) =
+                error("Unexpected bootstrap")
+        }
+        val coordinator = WorkerV1SyncCoordinator(
+            context = ApplicationProvider.getApplicationContext(),
+            database = db,
+            configuredBaseUrl = "https://worker.example.test",
+            pushTransport = push,
+            readTransport = read
+        )
+
+        val result = coordinator.sync("https://worker.example.test", session())
+
+        assertTrue("A server rejection must produce a partial sync result", result is SyncPushResult.PartialError)
+        val operation = db.pendingSyncDao().getPendingOperationsSnapshot().single()
+        assertEquals("FAILED", operation.status)
+        assertEquals(1, operation.retryCount)
+        assertEquals("VERSION_CONFLICT", operation.lastError)
+        assertEquals(0L, db.syncCursorDao().getCursor()!!.lastCursor)
+    }
+
 }
