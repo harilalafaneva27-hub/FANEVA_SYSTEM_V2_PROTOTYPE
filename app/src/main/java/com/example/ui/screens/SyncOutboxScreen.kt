@@ -196,7 +196,7 @@ fun SyncOutboxScreen(
                         color = if (pendingCount > 0) FanevaAmber.copy(alpha = 0.2f) else FanevaEmerald.copy(alpha = 0.15f)
                     ) {
                         Text(
-                            text = if (pendingCount > 0) "$pendingCount en attente d'envoi" else "File propre",
+                            text = if (pendingCount > 0) "$pendingCount à traiter" else "File propre",
                             fontSize = 11.sp,
                             fontWeight = FontWeight.Bold,
                             color = if (pendingCount > 0) FanevaAmberDark else FanevaEmeraldDark,
