@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { readBootstrapSnapshot } from "../src/sync";
-import { isMGA, parseMutation, redactVendorEvent, trustedMutationScopeJson } from "../src/sync";
+import { isMGA, parseMutation, redactVendorEvent, trustedMutationScopeJson, isReadbackScopeAuthorized } from "../src/sync";
 
 const uuid = "123e4567-e89b-42d3-a456-426614174000";
 const key = "223e4567-e89b-42d3-a456-426614174000";
@@ -61,6 +61,16 @@ describe("authoritative sync contract validation", () => {
 describe("immutable mutation readback scope derivation", () => {
   const session = { principalId: "admin-1", deviceId: "dev_" + "a".repeat(64),
     role: "ADMIN" as const, storeIds: ["A1", "A2"] };
+
+  it("fails closed for legacy, malformed, duplicate, unsorted, and ungranted readback scopes", () => {
+    expect(isReadbackScopeAuthorized(null, ["A1", "A2"])).toBe(false);
+    expect(isReadbackScopeAuthorized("not-json", ["A1", "A2"])).toBe(false);
+    expect(isReadbackScopeAuthorized('{"store":"A1"}', ["A1"])).toBe(false);
+    expect(isReadbackScopeAuthorized('["A1","A1"]', ["A1"])).toBe(false);
+    expect(isReadbackScopeAuthorized('["A2","A1"]', ["A1", "A2"])).toBe(false);
+    expect(isReadbackScopeAuthorized('["A1","A2"]', ["A1"])).toBe(false);
+    expect(isReadbackScopeAuthorized('["A1","A2"]', ["A1", "A2"])).toBe(true);
+  });
 
   it("uses the complete global store set for PRODUCT and CUSTOMER mutations", () => {
     const product = parseMutation({ idempotencyKey: key, entityType: "PRODUCT", action: "UPSERT",
