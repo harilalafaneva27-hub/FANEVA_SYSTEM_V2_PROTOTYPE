@@ -116,12 +116,12 @@ async function main() {
     firstSequence=await readSequence();
     hashSequence(firstHash,firstSequence);
     manifest.sqliteSequence=firstSequence.length;
-    await write(out,"DELETE FROM sqlite_sequence;\\n");
+    await write(out,"DELETE FROM sqlite_sequence;\n");
     for(const row of firstSequence) {
-      await write(out,"INSERT INTO sqlite_sequence(name,seq) VALUES ("+row.name_sql+","+row.seq_sql+");\\n");
+      await write(out,"INSERT INTO sqlite_sequence(name,seq) VALUES ("+row.name_sql+","+row.seq_sql+");\n");
     }
   }
-  await write(out,"COMMIT;\\n");
+  await write(out,"COMMIT;\n");
   for(const o of schema.filter(x=>["index","view","trigger"].includes(x.type) && x.sql)) await write(out,o.sql+";\n");
   await new Promise((resolve,reject)=>out.end(err=>err?reject(err):resolve()));
 
