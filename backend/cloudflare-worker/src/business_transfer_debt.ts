@@ -241,10 +241,10 @@ export async function applyBusinessDebtPayment(
     env.DB.prepare(`INSERT INTO sync_events(event_id,store_id,entity_type,entity_id,event_type,payload_json,created_at)
       VALUES(?1,?2,'DEBT_PAYMENT',?3,'UPSERT',?4,?5)`)
       .bind(eventId,mutation.storeId,paymentId,JSON.stringify(eventPayload),now),
-    env.DB.prepare(`INSERT INTO sync_mutations(mutation_id,idempotency_key,principal_id,device_id,request_sha256_hex,entity_type,action,status,response_json,server_cursor,created_at)
+    env.DB.prepare(`INSERT INTO sync_mutations(mutation_id,idempotency_key,principal_id,device_id,request_sha256_hex,entity_type,action,status,response_json,server_cursor,store_scope_json,created_at)
       SELECT ?1,?2,?3,?4,?5,'DEBT_PAYMENT','CREATE','APPLIED',
         json_set(?6,'$.serverCursor',(SELECT cursor FROM sync_events WHERE event_id=?7)),
-        (SELECT cursor FROM sync_events WHERE event_id=?7),?8
+        (SELECT cursor FROM sync_events WHERE event_id=?7),?8,?9
       WHERE EXISTS(SELECT 1 FROM sync_events WHERE event_id=?7)`)
       .bind(opaqueId("mut_"),mutation.idempotencyKey,session.principalId,session.deviceId,hash,JSON.stringify(response),eventId,JSON.stringify([mutation.storeId]),now)
   );
