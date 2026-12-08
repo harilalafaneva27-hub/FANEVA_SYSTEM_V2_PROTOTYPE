@@ -622,6 +622,48 @@ class FanevaViewModel(
         }
     }
 
+    /**
+     * Prepares a typed replacement only from the latest in-memory authenticated readback.
+     * The repository/service independently rechecks ADMIN, connectivity, grants, ledger state,
+     * readback age and exact original mutation identity inside the Room transaction.
+     */
+    fun prepareQuarantinedReplacement(
+        originalMutationId: String,
+        input: com.example.data.repository.OutboxReplacementPreparationService.Input,
+        onResult: (Result<com.example.data.repository.OutboxReplacementPreparationService.Prepared>) -> Unit,
+    ) {
+        val session = (_authState.value as? AuthUiState.SignedIn)?.session
+        if (session?.role != UserRole.ADMIN) {
+            onResult(Result.failure(IllegalStateException("RECONCILIATION_ADMIN_REQUIRED")))
+            return
+        }
+        val readback = _quarantineReadbacks.value[originalMutationId]?.readback
+        if (readback == null) {
+            onResult(Result.failure(IllegalStateException("WORKER_READBACK_REQUIRED")))
+            return
+        }
+        if (readback.status == "APPLIED") {
+            onResult(Result.failure(IllegalStateException("RECONCILIATION_ALREADY_APPLIED_NO_REPLACEMENT")))
+            return
+        }
+        if (readback.status != "REJECTED" && readback.status != "CONFLICT") {
+            onResult(Result.failure(IllegalStateException("WORKER_READBACK_OUTCOME_INVALID")))
+            return
+        }
+        viewModelScope.launch {
+            try {
+                val prepared = syncRepository.prepareQuarantinedReplacement(
+                    originalMutationId, readback, input
+                )
+                onResult(Result.success(prepared))
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                onResult(Result.failure(error))
+            }
+        }
+    }
+
     fun purgeSyncedOutbox() {
         viewModelScope.launch {
             syncRepository.purgeSyncedOperations()
