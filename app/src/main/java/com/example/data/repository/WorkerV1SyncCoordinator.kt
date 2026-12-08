@@ -22,7 +22,7 @@ interface WorkerV1SyncEngine {
         baseUrl: String,
         mutationId: String,
         session: UserSession,
-    ): WorkerV1ReadGateway.MutationReadback = error("WORKER_MUTATION_READBACK_UNSUPPORTED")
+    ): WorkerMutationReadback = error("WORKER_MUTATION_READBACK_UNSUPPORTED")
 }
 
 internal class WorkerV1SyncCoordinator(
@@ -40,7 +40,7 @@ internal class WorkerV1SyncCoordinator(
         baseUrl: String,
         mutationId: String,
         session: UserSession,
-    ): WorkerV1ReadGateway.MutationReadback {
+    ): WorkerMutationReadback {
         require(session.role == UserRole.ADMIN) { "RECONCILIATION_ADMIN_REQUIRED" }
         require(mutationId.isNotBlank()) { "RECONCILIATION_MUTATION_ID_REQUIRED" }
         val record = database.outboxReconciliationDao().getByOriginalMutationId(mutationId)
