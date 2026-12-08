@@ -463,34 +463,15 @@ fun SyncOutboxScreen(
                         "ADMIN uniquement. Une nouvelle mutation sera créée dans l'Outbox; aucune donnée métier locale ne sera modifiée.",
                         style = MaterialTheme.typography.bodySmall
                     )
-                    var typeMenuExpanded by remember { mutableStateOf(false) }
-                    Box {
-                        OutlinedButton(onClick = { typeMenuExpanded = true }, enabled = !replacementSubmitting) {
-                            Text(when (replacementKind) {
-                                "SALE" -> "Vente"
-                                "TRANSFER" -> "Transfert"
-                                "DEBT_PAYMENT" -> "Paiement dette"
-                                else -> "Ajustement stock"
-                            })
-                        }
-                        DropdownMenu(expanded = typeMenuExpanded, onDismissRequest = { typeMenuExpanded = false }) {
-                            listOf("SALE", "TRANSFER", "STOCK_SET", "DEBT_PAYMENT").forEach { kind ->
-                                DropdownMenuItem(
-                                    text = { Text(when (kind) {
-                                        "SALE" -> "Vente"
-                                        "TRANSFER" -> "Transfert"
-                                        "DEBT_PAYMENT" -> "Paiement dette"
-                                        else -> "Ajustement stock"
-                                    }) },
-                                    onClick = {
-                                        replacementKind = kind
-                                        replacementFields = emptyMap()
-                                        typeMenuExpanded = false
-                                    }
-                                )
-                            }
-                        }
-                    }
+                    Text(
+                        "Type de remplacement : " + when (replacementKind) {
+                            "SALE" -> "Vente"
+                            "TRANSFER" -> "Transfert"
+                            "DEBT_PAYMENT" -> "Paiement dette"
+                            else -> "Ajustement stock"
+                        },
+                        fontWeight = FontWeight.SemiBold
+                    )
                     fields.forEach { (key, label) ->
                         OutlinedTextField(
                             value = replacementFields[key].orEmpty(),
