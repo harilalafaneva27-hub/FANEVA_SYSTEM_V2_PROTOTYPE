@@ -59,9 +59,11 @@ jobs:
             --name "$BACKUP_ARTIFACT_NAME" \
             --dir "$RUNNER_TEMP/independent-restore/input"
           find "$RUNNER_TEMP/independent-restore/input" -maxdepth 2 -type f -printf '%P\n'
-          test "$(find "$RUNNER_TEMP/independent-restore/input" -type f -name 'disposable-d1.sql.gpg' | wc -l)" -eq 1
-          test "$(find "$RUNNER_TEMP/independent-restore/input" -type f -name 'SHA256SUMS' | wc -l)" -eq 1
-          test "$(find "$RUNNER_TEMP/independent-restore/input" -type f -name 'IDENTITY.txt' | wc -l)" -eq 1
+          mapfile -t encrypted_files < <(find "$RUNNER_TEMP/independent-restore/input" -maxdepth 1 -type f -name '*.sql.gpg' -printf '%f\n')
+          test "${#encrypted_files[@]}" -eq 1
+          printf 'GPG_FILE=%s\n' "${encrypted_files[0]}" >> "$GITHUB_ENV"
+          test "$(find "$RUNNER_TEMP/independent-restore/input" -maxdepth 1 -type f -name 'SHA256SUMS' | wc -l)" -eq 1
+          test "$(find "$RUNNER_TEMP/independent-restore/input" -maxdepth 1 -type f -name 'IDENTITY.txt' | wc -l)" -eq 1
 
       - name: Verify artifact identity and pinned encrypted checksum
         shell: bash
@@ -72,7 +74,7 @@ jobs:
           grep -Fx 'D1_BACKUP_ID=6463c2a0-62bd-4ca7-834c-e5fedd8e5d98' IDENTITY.txt
           grep -Fx 'ENCRYPTION=GPG_AES256' IDENTITY.txt
           sha256sum --check SHA256SUMS
-          actual="$(sha256sum disposable-d1.sql.gpg | cut -d' ' -f1)"
+          actual="$(sha256sum "$GPG_FILE" | cut -d' ' -f1)"
           [[ "$actual" == "$EXPECTED_GPG_SHA256" ]]
           echo "ORIGINAL_ARTIFACT_SHA256=PASS"
 
@@ -87,7 +89,7 @@ jobs:
           printf '%s' "$FANEVA_V2_BACKUP_PASSPHRASE" > "$passfile"
           gpg --batch --yes --no-tty --pinentry-mode loopback \
             --passphrase-file "$passfile" --decrypt \
-            --output "$plaintext" "$input/disposable-d1.sql.gpg"
+            --output "$plaintext" "$input/$GPG_FILE"
           test -s "$plaintext"
           python3 - "$plaintext" <<'PY'
           import sqlite3, sys
