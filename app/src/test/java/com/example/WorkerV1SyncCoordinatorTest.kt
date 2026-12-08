@@ -1018,4 +1018,74 @@ class WorkerV1SyncCoordinatorTest {
         assertEquals(false, readbackCalled)
     }
 
+    @Test fun admin_readback_rejects_server_outcome_that_differs_from_immutable_quarantine() = runBlocking {
+        val mutationId = UUID.randomUUID().toString()
+        val idempotencyKey = UUID.randomUUID().toString()
+        db.outboxReconciliationDao().insert(
+            OutboxReconciliationEntity(
+                reconciliationId = UUID.randomUUID().toString(),
+                originalMutationId = mutationId,
+                originalEntityType = "SALE",
+                originalAction = "CREATE",
+                originalPayloadJson = """{"saleId":"local-sale"}""",
+                originalIdempotencyKey = idempotencyKey,
+                originalStatus = "CONFLICT",
+                originalLastError = "VERSION_CONFLICT",
+                originalCreatedAt = 100L,
+                openedByUserId = session().id,
+                openedByRole = "ADMIN",
+                openedReason = "VERSION_CONFLICT",
+                openedAt = 200L
+            )
+        )
+        val push = object : WorkerV1PushGateway {
+            override suspend fun push(url: String, operations: List<PendingSyncOperationEntity>) =
+                error("Readback must not push")
+        }
+        val read = object : WorkerV1ReadGateway {
+            override suspend fun pull(
+                baseUrl: String, afterCursor: Long, limit: Int, storeId: String?, throughCursor: Long?
+            ) = error("Readback must not pull")
+            override suspend fun bootstrap(baseUrl: String, storeId: String?) =
+                error("Readback must not bootstrap")
+            override suspend fun readMutation(
+                baseUrl: String,
+                idempotencyKey: String
+            ): WorkerMutationReadback = WorkerMutationReadback(
+                idempotencyKey = idempotencyKey,
+                entityType = "SALE",
+                action = "CREATE",
+                status = "REJECTED",
+                error = "VALIDATION_REJECTED",
+                entityId = null,
+                version = null,
+                serverCursor = null,
+                serverVersion = null,
+                sourceVersion = null,
+                destinationVersion = null,
+                createdAt = 1796745600L
+            )
+        }
+        val coordinator = WorkerV1SyncCoordinator(
+            context = ApplicationProvider.getApplicationContext(),
+            database = db,
+            configuredBaseUrl = "https://worker.example.test",
+            pushTransport = push,
+            readTransport = read
+        )
+
+        try {
+            coordinator.readbackQuarantinedMutation(
+                "https://worker.example.test", mutationId, session()
+            )
+            throw AssertionError("Expected server outcome mismatch")
+        } catch (expected: IllegalArgumentException) {
+            assertEquals("RECONCILIATION_READBACK_OUTCOME_MISMATCH", expected.message)
+        }
+        assertEquals(
+            "OPEN",
+            db.outboxReconciliationDao().getByOriginalMutationId(mutationId)!!.state
+        )
+    }
+
 }
