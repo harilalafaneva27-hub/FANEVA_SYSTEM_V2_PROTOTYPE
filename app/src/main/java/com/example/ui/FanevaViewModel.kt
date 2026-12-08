@@ -29,7 +29,7 @@ data class ProductWithStock(
 
 data class QuarantineReadbackUiState(
     val isLoading: Boolean = false,
-    val readback: WorkerV1ReadGateway.MutationReadback? = null,
+    val readback: WorkerMutationReadback? = null,
     val error: String? = null
 )
 
