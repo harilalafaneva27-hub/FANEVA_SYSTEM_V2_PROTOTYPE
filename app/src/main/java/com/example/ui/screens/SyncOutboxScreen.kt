@@ -368,7 +368,6 @@ fun SyncOutboxScreen(
                                     }
                                     if (currentRole != com.example.domain.model.UserRole.VENDEUR) {
                                         Text("Payload JSON :", fontWeight = FontWeight.SemiBold, fontSize = 11.sp)
-                                    if (currentRole != com.example.domain.model.UserRole.VENDEUR) {
                                         Surface(
                                             shape = RoundedCornerShape(6.dp),
                                             color = MaterialTheme.colorScheme.surfaceVariant,
