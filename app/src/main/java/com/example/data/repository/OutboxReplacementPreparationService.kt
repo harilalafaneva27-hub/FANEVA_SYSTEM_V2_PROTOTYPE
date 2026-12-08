@@ -99,6 +99,12 @@ internal class OutboxReplacementPreparationService(
                 dao.getOpenRecords().firstOrNull { it.reconciliationId == reconciliationId }
                     ?: error("RECONCILIATION_RECORD_NOT_OPEN")
 
+            require(mutationId != record.originalMutationId &&
+                mutationId != record.originalIdempotencyKey &&
+                idempotencyKey != record.originalMutationId &&
+                idempotencyKey != record.originalIdempotencyKey) {
+                "REPLACEMENT_IDENTIFIERS_OVERLAP_ORIGINAL"
+            }
             require(record.state == "OPEN" &&
                 record.replacementMutationId == null &&
                 record.replacementIdempotencyKey == null) {
