@@ -101,6 +101,12 @@ interface SyncRepository {
         input: OutboxReplacementPreparationService.Input,
     ): OutboxReplacementPreparationService.Prepared =
         error("WORKER_REPLACEMENT_PREPARATION_UNSUPPORTED")
+    suspend fun prepareQuarantinedReplacementFromLocalIds(
+        originalMutationId: String,
+        readback: WorkerMutationReadback,
+        input: OutboxReplacementPreparationService.LocalInput,
+    ): OutboxReplacementPreparationService.Prepared =
+        error("WORKER_REPLACEMENT_LOCAL_ID_PREPARATION_UNSUPPORTED")
     suspend fun purgeSyncedOperations()
     suspend fun setSimulatedNetwork(isOnline: Boolean)
     suspend fun setStagingUrl(url: String)
@@ -167,6 +173,26 @@ class SyncRepositoryImpl(
             database = db,
             workerSyncEnabled = workerSyncEnabled,
         ).prepare(record.reconciliationId, readback, session, input)
+    }
+    override suspend fun prepareQuarantinedReplacementFromLocalIds(
+        originalMutationId: String,
+        readback: WorkerMutationReadback,
+        input: OutboxReplacementPreparationService.LocalInput,
+    ): OutboxReplacementPreparationService.Prepared {
+        require(workerSyncEnabled) { "WORKER_SYNC_DISABLED" }
+        val session = workerSession ?: error("WORKER_SESSION_REQUIRED")
+        require(session.role == com.example.domain.model.UserRole.ADMIN) {
+            "RECONCILIATION_ADMIN_REQUIRED"
+        }
+        val cursor = syncCursorDao.getCursor() ?: error("WORKER_SYNC_CURSOR_REQUIRED")
+        require(cursor.isSimulatedOnline) { "WORKER_READBACK_BLOCKED_OFFLINE" }
+        val db = database ?: error("WORKER_REPLACEMENT_DATABASE_REQUIRED")
+        val record = db.outboxReconciliationDao().getByOriginalMutationId(originalMutationId)
+            ?: error("RECONCILIATION_RECORD_NOT_FOUND")
+        return OutboxReplacementPreparationService(
+            database = db,
+            workerSyncEnabled = workerSyncEnabled,
+        ).prepareFromLocalIds(record.reconciliationId, readback, session, input)
     }
 
     override suspend fun triggerSync(): SyncPushResult {
