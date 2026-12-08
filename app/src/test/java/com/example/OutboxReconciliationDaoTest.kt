@@ -130,7 +130,6 @@ class OutboxReconciliationDaoTest {
     }
 
     @Test
-    @Test
     fun replacementMustUseNewMutationAndIdempotencyIdentifiers() = runBlocking {
         val dao = database.outboxReconciliationDao()
         dao.insert(record("rec-3", "mutation-5", "idem-5"))
