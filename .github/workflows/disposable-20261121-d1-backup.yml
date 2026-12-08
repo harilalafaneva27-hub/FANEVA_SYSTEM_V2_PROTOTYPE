@@ -1,0 +1,179 @@
+name: FANEVA V2 Disposable 20261121 Encrypted Backup
+
+on:
+  workflow_dispatch:
+    inputs:
+      database_name:
+        description: "Exact disposable D1 name"
+        required: true
+        type: string
+      database_id:
+        description: "Exact disposable D1 UUID"
+        required: true
+        type: string
+      confirm_database_name:
+        description: "Re-enter the exact disposable D1 name"
+        required: true
+        type: string
+      confirm_database_id:
+        description: "Re-enter the exact disposable D1 UUID"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: faneva-v2-disposable-20261121-backup
+  cancel-in-progress: false
+
+jobs:
+  backup:
+    name: Export and verify encrypted backup of the exact orphan disposable D1
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    environment: disposable-backup-readonly
+    defaults:
+      run:
+        working-directory: backend/cloudflare-worker
+    env:
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_D1_READ_TOKEN }}
+      CLOUDFLARE_ACCOUNT_ID: ${{ vars.FANEVA_V2_STAGING_ACCOUNT_ID }}
+      FANEVA_V2_BACKUP_PASSPHRASE: ${{ secrets.FANEVA_V2_BACKUP_PASSPHRASE }}
+      INPUT_DATABASE_NAME: ${{ inputs.database_name }}
+      INPUT_DATABASE_ID: ${{ inputs.database_id }}
+      INPUT_CONFIRM_DATABASE_NAME: ${{ inputs.confirm_database_name }}
+      INPUT_CONFIRM_DATABASE_ID: ${{ inputs.confirm_database_id }}
+    steps:
+      - name: Checkout immutable source from this safety branch
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - name: Set up pinned Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: "22.21.1"
+
+      - name: Install pinned Wrangler and verify encryption tool
+        shell: bash
+        run: |
+          set -euo pipefail
+          npm install --global wrangler@4.168.0
+          command -v gpg >/dev/null || {
+            sudo apt-get update
+            sudo apt-get install --yes gnupg
+          }
+          wrangler --version
+          gpg --version | head -n 1
+
+      - name: Validate safety branch, exact target, and protected credentials
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_REF_NAME" == "safety/disposable-20261121-encrypted-backup" ]] || {
+            echo "Backup is restricted to its dedicated safety branch." >&2
+            exit 25
+          }
+          [[ "$(git rev-parse HEAD)" == "$GITHUB_SHA" ]]
+          [[ "$CLOUDFLARE_ACCOUNT_ID" == "b348dbb1c44604771fe12727de99b560" ]]
+          [[ "$INPUT_DATABASE_NAME" == "faneva-v2-disposable-20261121" ]]
+          [[ "$INPUT_DATABASE_ID" == "6463c2a0-62bd-4ca7-834c-e5fedd8e5d98" ]]
+          [[ "$INPUT_CONFIRM_DATABASE_NAME" == "$INPUT_DATABASE_NAME" ]]
+          [[ "$INPUT_CONFIRM_DATABASE_ID" == "$INPUT_DATABASE_ID" ]]
+          : "${CLOUDFLARE_API_TOKEN:?Missing read-only D1 token in disposable-backup-readonly}"
+          : "${FANEVA_V2_BACKUP_PASSPHRASE:?Missing protected backup passphrase}"
+          if (( ${#FANEVA_V2_BACKUP_PASSPHRASE} < 32 )); then
+            echo "Backup passphrase must contain at least 32 characters." >&2
+            exit 2
+          fi
+          echo "Dedicated branch, exact D1 target, and protected credentials validated."
+
+      - name: Verify Cloudflare account-scoped D1 identity before export
+        shell: bash
+        run: |
+          set -euo pipefail
+          response="$RUNNER_TEMP/d1-identity.json"
+          curl --fail --silent --show-error \
+            -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" \
+            -H "Content-Type: application/json" \
+            "https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID/d1/database/$INPUT_DATABASE_ID" \
+            -o "$response"
+          jq -e --arg id "$INPUT_DATABASE_ID" --arg name "$INPUT_DATABASE_NAME" \
+            '.success == true and .result.uuid == $id and .result.name == $name' "$response" >/dev/null
+          rm -f "$response"
+          echo "Cloudflare D1 name and UUID independently verified."
+
+      - name: Export exact D1, encrypt AES-256, decrypt, and verify checksum
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          backup_dir="$RUNNER_TEMP/faneva-v2-disposable-20261121-backup"
+          mkdir -m 700 -p "$backup_dir"
+          backup_file="$backup_dir/disposable-d1.sql"
+          encrypted_file="$backup_dir/disposable-d1.sql.gpg"
+          passphrase_file="$RUNNER_TEMP/disposable-20261121-backup-passphrase"
+          verify_file="$RUNNER_TEMP/disposable-20261121-backup-verify.sql"
+          config_file="$PWD/.wrangler-disposable-20261121-backup-$GITHUB_RUN_ID.toml"
+          printf '%s' "$FANEVA_V2_BACKUP_PASSPHRASE" > "$passphrase_file"
+          python3 - "$PWD/wrangler.toml" "$config_file" "$INPUT_DATABASE_NAME" "$INPUT_DATABASE_ID" "$GITHUB_RUN_ID" <<'PY'
+          import pathlib, sys, uuid
+          source, target, db_name, db_id, run_id = sys.argv[1:]
+          if str(uuid.UUID(db_id)) != db_id:
+              raise SystemExit("Non-canonical D1 UUID.")
+          content = pathlib.Path(source).read_text(encoding="utf-8")
+          expected = {
+              'name = "faneva-v2-staging-api"': f'name = "faneva-v2-disposable-backup-{run_id}"',
+              'database_name = "faneva-v2-staging-db"': f'database_name = "{db_name}"',
+              'database_id = "REPLACE_WITH_VERIFIED_STAGING_DATABASE_ID"': f'database_id = "{db_id}"',
+          }
+          for old, new in expected.items():
+              if content.count(old) != 1:
+                  raise SystemExit("Unexpected committed Wrangler config; refusing rewrite.")
+              content = content.replace(old, new)
+          if "faneva-v2-staging-db" in content or "REPLACE_WITH_VERIFIED_STAGING_DATABASE_ID" in content:
+              raise SystemExit("Main staging target or unresolved placeholder remains.")
+          pathlib.Path(target).write_text(content, encoding="utf-8")
+          PY
+          cleanup() {
+            # Keep only the encrypted backup and its metadata for the following upload step.
+            rm -f "$config_file" "$passphrase_file" "$verify_file" "$backup_file"
+          }
+          trap cleanup EXIT
+          wrangler d1 export "$INPUT_DATABASE_NAME" --remote --output "$backup_file" --config "$config_file"
+          test -s "$backup_file"
+          gpg --batch --yes --no-tty --pinentry-mode loopback \
+            --passphrase-file "$passphrase_file" --symmetric --cipher-algo AES256 \
+            --output "$encrypted_file" "$backup_file"
+          test -s "$encrypted_file"
+          gpg --batch --yes --no-tty --pinentry-mode loopback \
+            --passphrase-file "$passphrase_file" --decrypt --output "$verify_file" "$encrypted_file"
+          cmp --silent "$backup_file" "$verify_file"
+          (cd "$backup_dir" && sha256sum disposable-d1.sql.gpg > SHA256SUMS && sha256sum --check SHA256SUMS)
+          printf 'D1_BACKUP_NAME=%s\nD1_BACKUP_ID=%s\nENCRYPTION=GPG_AES256\n' \
+            "$INPUT_DATABASE_NAME" "$INPUT_DATABASE_ID" > "$backup_dir/IDENTITY.txt"
+          echo "DISPOSABLE_20261121_BACKUP_AES256_AND_INTEGRITY_VERIFIED=PASS"
+
+      - name: Upload encrypted backup and identity metadata only
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: faneva-v2-disposable-20261121-encrypted-backup-${{ github.run_id }}
+          path: |
+            ${{ runner.temp }}/faneva-v2-disposable-20261121-backup/disposable-d1.sql.gpg
+            ${{ runner.temp }}/faneva-v2-disposable-20261121-backup/SHA256SUMS
+            ${{ runner.temp }}/faneva-v2-disposable-20261121-backup/IDENTITY.txt
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Remove temporary plaintext, passphrase, and generated config
+        if: always()
+        shell: bash
+        run: |
+          set -euo pipefail
+          rm -f "$RUNNER_TEMP/disposable-20261121-backup-passphrase"
+          rm -f "$RUNNER_TEMP/disposable-20261121-backup-verify.sql"
+          rm -f "$RUNNER_TEMP/d1-identity.json"
+          rm -rf "$RUNNER_TEMP/faneva-v2-disposable-20261121-backup"
+          rm -f "$PWD/.wrangler-disposable-20261121-backup-$GITHUB_RUN_ID.toml"
