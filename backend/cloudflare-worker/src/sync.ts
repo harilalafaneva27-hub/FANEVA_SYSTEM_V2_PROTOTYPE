@@ -22,6 +22,13 @@ export function isMGA(value: unknown, allowZero = true): value is number {
 }
 function text(value: unknown, max: number): value is string { return typeof value === "string" && value.trim().length > 0 && value.length <= max; }
 function id(prefix: string): string { return prefix + crypto.randomUUID().replace(/-/g, ""); }
+function trustedMutationScopeJson(m: Mutation, s: SessionContext): string | null {
+  if (m.entityType === "PRODUCT" || m.entityType === "CUSTOMER") return JSON.stringify([...STORE_IDS].sort());
+  if ((m.entityType === "STOCK" || m.entityType === "CUSTOMER_ACCOUNT") &&
+      typeof m.storeId === "string" && STORE_IDS.has(m.storeId) && s.storeIds.includes(m.storeId))
+    return JSON.stringify([m.storeId]);
+  return null;
+}
 interface Mutation { mutationId?: string; idempotencyKey: string; entityType: "PRODUCT" | "CUSTOMER" | "CUSTOMER_ACCOUNT" | "STOCK"; action: "UPSERT" | "SET"; entityId: string; expectedVersion: number; storeId?: string; payload: JsonObject }
 export function parseMutation(value: unknown): Mutation | null {
   if (!object(value) || typeof value.idempotencyKey !== "string" || !UUID.test(value.idempotencyKey) ||
@@ -160,9 +167,9 @@ async function buildWrite(env: SyncEnv, m: Mutation, s: SessionContext, now: num
   return { write, storeIds: [store], version: nextVersion, entityType: "STOCK", entityId: m.entityId, stockMovement: movement };
 }
 async function recordResult(env: SyncEnv, s: SessionContext, m: Mutation, hash: string, result: JsonObject, status: "REJECTED" | "CONFLICT"): Promise<void> {
-  await env.DB.prepare(`INSERT OR IGNORE INTO sync_mutations(mutation_id,idempotency_key,principal_id,device_id,request_sha256_hex,entity_type,action,status,response_json,created_at)
-    VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)`)
-    .bind(id("mut_"),m.idempotencyKey,s.principalId,s.deviceId,hash,m.entityType,m.action,status,JSON.stringify(result),Math.floor(Date.now()/1000)).run();
+  await env.DB.prepare(`INSERT OR IGNORE INTO sync_mutations(mutation_id,idempotency_key,principal_id,device_id,request_sha256_hex,entity_type,action,status,response_json,store_scope_json,created_at)
+    VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11)`)
+    .bind(id("mut_"),m.idempotencyKey,s.principalId,s.deviceId,hash,m.entityType,m.action,status,JSON.stringify(result),trustedMutationScopeJson(m,s),Math.floor(Date.now()/1000)).run();
 }
 export async function syncMutationReadback(request: Request, env: SyncEnv): Promise<Response> {
   const session = await getSession(request, env);
@@ -258,11 +265,11 @@ export async function syncPush(request: Request, env: SyncEnv): Promise<Response
         .bind(eventIds[i],built.storeIds[i],built.entityType,built.entityId,JSON.stringify(payload),Math.floor(Date.now()/1000)));
     }
     const responseJson = JSON.stringify({idempotencyKey:m.idempotencyKey,status:"APPLIED",entityId:built.entityId,version:built.version});
-    statements.push(env.DB.prepare(`INSERT INTO sync_mutations(mutation_id,idempotency_key,principal_id,device_id,request_sha256_hex,entity_type,action,status,response_json,server_cursor,created_at)
+    statements.push(env.DB.prepare(`INSERT INTO sync_mutations(mutation_id,idempotency_key,principal_id,device_id,request_sha256_hex,entity_type,action,status,response_json,server_cursor,store_scope_json,created_at)
       SELECT ?,?,?,?,?,?,?,'APPLIED',json_set(?,'$.serverCursor',(SELECT MAX(cursor) FROM sync_events WHERE event_id IN (${eventIds.map(()=>"?").join(",")}))),
-        (SELECT MAX(cursor) FROM sync_events WHERE event_id IN (${eventIds.map(()=>"?").join(",")})),?
+        (SELECT MAX(cursor) FROM sync_events WHERE event_id IN (${eventIds.map(()=>"?").join(",")})),?,?
       WHERE EXISTS(SELECT 1 FROM sync_events WHERE event_id IN (${eventIds.map(()=>"?").join(",")}))`)
-      .bind(id("mut_"),m.idempotencyKey,session.principalId,session.deviceId,hash,m.entityType,m.action,responseJson,...eventIds,...eventIds,Math.floor(Date.now()/1000),...eventIds));
+      .bind(id("mut_"),m.idempotencyKey,session.principalId,session.deviceId,hash,m.entityType,m.action,responseJson,...eventIds,...eventIds,JSON.stringify(JSON.parse(trustedMutationScopeJson(m,session) ?? "null")),Math.floor(Date.now()/1000),...eventIds));
     try {
       const batch = await env.DB.batch(statements);
       const applied = (batch[0]?.meta.changes ?? 0) === 1 && (batch[batch.length-1]?.meta.changes ?? 0) === 1;
