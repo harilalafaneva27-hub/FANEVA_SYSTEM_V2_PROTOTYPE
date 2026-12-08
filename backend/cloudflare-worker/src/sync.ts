@@ -164,6 +164,42 @@ async function recordResult(env: SyncEnv, s: SessionContext, m: Mutation, hash: 
     VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)`)
     .bind(id("mut_"),m.idempotencyKey,s.principalId,s.deviceId,hash,m.entityType,m.action,status,JSON.stringify(result),Math.floor(Date.now()/1000)).run();
 }
+export async function syncMutationReadback(request: Request, env: SyncEnv): Promise<Response> {
+  const session = await getSession(request, env);
+  if (isResponse(session)) return session;
+  if (session.role !== "ADMIN") return json({ error: "ADMIN_REQUIRED" }, 403);
+  let input: { originalDeviceId?: unknown; idempotencyKey?: unknown };
+  try { input = await request.json() as typeof input; } catch { return json({ error: "REQUEST_INVALID" }, 400); }
+  if (Object.keys(input).some(key => key !== "originalDeviceId" && key !== "idempotencyKey") ||
+      typeof input.originalDeviceId !== "string" || !/^dev_[a-f0-9]{64}$/.test(input.originalDeviceId) ||
+      typeof input.idempotencyKey !== "string" || !UUID.test(input.idempotencyKey)) {
+    return json({ error: "READBACK_REQUEST_INVALID" }, 400);
+  }
+  const row = await env.DB.prepare(`SELECT entity_type,action,status,response_json,store_scope_json,created_at
+    FROM sync_mutations
+    WHERE principal_id=?1 AND device_id=?2 AND idempotency_key=?3`)
+    .bind(session.principalId, input.originalDeviceId, input.idempotencyKey)
+    .first<{ entity_type: string; action: string; status: string; response_json: string; store_scope_json: string | null; created_at: number }>();
+  // Missing, legacy, malformed, or untrusted scope is intentionally indistinguishable.
+  if (!row || !row.store_scope_json) return json({ error: "MUTATION_READBACK_UNAVAILABLE" }, 404);
+  let scope: unknown;
+  try { scope = JSON.parse(row.store_scope_json); } catch { return json({ error: "MUTATION_READBACK_UNAVAILABLE" }, 404); }
+  if (!Array.isArray(scope) || scope.length < 1 || scope.length > 5 ||
+      scope.some(store => typeof store !== "string" || !STORE_IDS.has(store)) ||
+      new Set(scope).size !== scope.length ||
+      scope.some((store, i) => i > 0 && String(scope[i - 1]) >= String(store)) ||
+      scope.some(store => !session.storeIds.includes(store))) {
+    return json({ error: "MUTATION_READBACK_UNAVAILABLE" }, 404);
+  }
+  if (!["APPLIED", "REJECTED", "CONFLICT"].includes(row.status)) return json({ error: "MUTATION_READBACK_UNAVAILABLE" }, 404);
+  let result: unknown;
+  try { result = JSON.parse(row.response_json); } catch { return json({ error: "MUTATION_READBACK_UNAVAILABLE" }, 404); }
+  if (!object(result)) return json({ error: "MUTATION_READBACK_UNAVAILABLE" }, 404);
+  // Deliberately return only the terminal idempotency result; never expose the original payload.
+  return json({ idempotencyKey: input.idempotencyKey, entityType: row.entity_type,
+    action: row.action, status: row.status, result, createdAt: row.created_at });
+}
+
 export async function syncPush(request: Request, env: SyncEnv): Promise<Response> {
   const session = await getSession(request,env); if (isResponse(session)) return session;
   let input: { protocolVersion?: unknown; mutations?: unknown };
