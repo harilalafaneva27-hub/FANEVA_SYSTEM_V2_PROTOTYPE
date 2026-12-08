@@ -64,6 +64,12 @@ async function main() {
     const cols = info.filter(c => Number(c.hidden || 0) === 0);
     assert.ok(cols.length > 0,"No ordinary columns in " + table.name);
     const names = cols.map(c=>String(c.name));
+    // SQLite quote() truncates TEXT at an embedded NUL; fail closed rather than emit a lossy backup.
+    const nulPredicate = names.map(c=>"(typeof("+qi(c)+")='text' AND instr("+qi(c)+",char(0))>0)").join(" OR ");
+    if (nulPredicate) {
+      const nulRows = await query("SELECT 1 AS found FROM "+qi(table.name)+" WHERE "+nulPredicate+" LIMIT 1");
+      assert.equal(nulRows.length,0,"Embedded NUL in TEXT cannot be safely represented by quote(): "+table.name);
+    }
     const pk = cols.filter(c=>Number(c.pk)>0).sort((a,b)=>Number(a.pk)-Number(b.pk));
     const order = (pk.length ? pk : cols).map(c=>qi(c.name)).join(",");
     const projection = names.map((c,i)=>"quote("+qi(c)+") AS "+qi("c"+i)).join(",");
