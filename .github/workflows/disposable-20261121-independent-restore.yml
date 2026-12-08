@@ -73,9 +73,14 @@ jobs:
           grep -Fx 'D1_BACKUP_NAME=faneva-v2-disposable-20261121' IDENTITY.txt
           grep -Fx 'D1_BACKUP_ID=6463c2a0-62bd-4ca7-834c-e5fedd8e5d98' IDENTITY.txt
           grep -Fx 'ENCRYPTION=GPG_AES256' IDENTITY.txt
-          sha256sum --check SHA256SUMS
+          mapfile -t manifest_hashes < <(awk 'NF {print $1}' SHA256SUMS)
+          test "${#manifest_hashes[@]}" -eq 1
+          manifest_hash="${manifest_hashes[0]}"
+          [[ "$manifest_hash" =~ ^[0-9a-f]{64}$ ]]
+          [[ "$manifest_hash" == "$EXPECTED_GPG_SHA256" ]]
           actual="$(sha256sum "$GPG_FILE" | cut -d' ' -f1)"
-          [[ "$actual" == "$EXPECTED_GPG_SHA256" ]]
+          [[ "$actual" == "$manifest_hash" ]]
+          echo "MANIFEST_AND_PINNED_SHA256=PASS"
           echo "ORIGINAL_ARTIFACT_SHA256=PASS"
 
       - name: Decrypt independently and restore into isolated local SQLite
