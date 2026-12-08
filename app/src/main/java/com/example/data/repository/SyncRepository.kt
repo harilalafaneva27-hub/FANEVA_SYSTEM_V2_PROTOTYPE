@@ -5,7 +5,7 @@ import com.example.data.local.dao.SyncCursorDao
 import com.example.data.local.entity.PendingSyncOperationEntity
 import com.example.data.local.entity.SyncCursorEntity
 import com.example.domain.model.UserSession
-import com.example.data.security.WorkerV1ReadGateway
+import com.example.data.security.WorkerMutationReadback
 import com.squareup.moshi.JsonClass
 import com.squareup.moshi.Moshi
 import com.squareup.moshi.kotlin.reflect.KotlinJsonAdapterFactory
