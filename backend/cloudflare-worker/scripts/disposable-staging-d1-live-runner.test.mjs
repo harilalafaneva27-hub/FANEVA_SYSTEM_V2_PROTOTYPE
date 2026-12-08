@@ -34,7 +34,7 @@ test("rejects missing, extra, non-contiguous, or non-SQL migration entries", asy
   try {
     for (const name of ["0001_auth.sql", "0002_business.sql", "0003_sync.sql", "0005_extra.sql", "0006_unexpected.sql"])
       await writeFile(join(directory, name), "-- fixture");
-    await assert.rejects(readExpectedMigrationNames(directory), /exactly eight|contiguous versions/);
+    await assert.rejects(readExpectedMigrationNames(directory), /exactly nine|contiguous versions/);
     await rm(join(directory, "0006_unexpected.sql"));
     await writeFile(join(directory, "README.md"), "unexpected");
     await assert.rejects(readExpectedMigrationNames(directory), /only SQL migration files/);
