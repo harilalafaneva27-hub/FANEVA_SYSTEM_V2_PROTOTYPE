@@ -44,7 +44,8 @@ class MainActivity : ComponentActivity() {
                         BuildConfig.WORKER_BASE_URL
                     ),
                     workerBaseUrl = BuildConfig.WORKER_BASE_URL,
-                    workerSyncEnabled = BuildConfig.WORKER_SYNC_ENABLED
+                    workerSyncEnabled = BuildConfig.WORKER_SYNC_ENABLED,
+                    database = database,
                 )
 
                 // No default/staging URL. Invalid or empty configuration leaves auth networking disabled.

@@ -41,3 +41,5 @@ jobs:
   offline-audit:
     name: Offline Audit
     uses: ./.github/workflows/disposable-d1-readonly-audit-offline.yml
+
+# Keep this SHA gate pull-request triggered; it validates the exact PR head SHA.
