@@ -171,6 +171,18 @@ async function recordResult(env: SyncEnv, s: SessionContext, m: Mutation, hash: 
     VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11)`)
     .bind(id("mut_"),m.idempotencyKey,s.principalId,s.deviceId,hash,m.entityType,m.action,status,JSON.stringify(result),trustedMutationScopeJson(m,s),Math.floor(Date.now()/1000)).run();
 }
+export function isReadbackScopeAuthorized(scopeJson: string | null, grants: string[]): boolean {
+  if (!scopeJson) return false;
+  let scope: unknown;
+  try { scope = JSON.parse(scopeJson); } catch { return false; }
+  if (!Array.isArray(scope) || scope.length < 1 || scope.length > 5 ||
+      scope.some(store => typeof store !== "string" || !STORE_IDS.has(store)) ||
+      new Set(scope).size !== scope.length ||
+      scope.some((store, i) => i > 0 && String(scope[i - 1]) >= String(store)) ||
+      scope.some(store => !grants.includes(store))) return false;
+  return true;
+}
+
 export async function syncMutationReadback(request: Request, env: SyncEnv): Promise<Response> {
   const session = await getSession(request, env);
   if (isResponse(session)) return session;
@@ -189,15 +201,8 @@ export async function syncMutationReadback(request: Request, env: SyncEnv): Prom
     .first<{ entity_type: string; action: string; status: string; response_json: string; store_scope_json: string | null; created_at: number }>();
   // Missing, legacy, malformed, or untrusted scope is intentionally indistinguishable.
   if (!row || !row.store_scope_json) return json({ error: "MUTATION_READBACK_UNAVAILABLE" }, 404);
-  let scope: unknown;
-  try { scope = JSON.parse(row.store_scope_json); } catch { return json({ error: "MUTATION_READBACK_UNAVAILABLE" }, 404); }
-  if (!Array.isArray(scope) || scope.length < 1 || scope.length > 5 ||
-      scope.some(store => typeof store !== "string" || !STORE_IDS.has(store)) ||
-      new Set(scope).size !== scope.length ||
-      scope.some((store, i) => i > 0 && String(scope[i - 1]) >= String(store)) ||
-      scope.some(store => !session.storeIds.includes(store))) {
+  if (!isReadbackScopeAuthorized(row.store_scope_json, session.storeIds))
     return json({ error: "MUTATION_READBACK_UNAVAILABLE" }, 404);
-  }
   if (!["APPLIED", "REJECTED", "CONFLICT"].includes(row.status)) return json({ error: "MUTATION_READBACK_UNAVAILABLE" }, 404);
   let result: unknown;
   try { result = JSON.parse(row.response_json); } catch { return json({ error: "MUTATION_READBACK_UNAVAILABLE" }, 404); }
