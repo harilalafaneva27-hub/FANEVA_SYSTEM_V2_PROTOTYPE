@@ -715,13 +715,29 @@ class WorkerV1SyncCoordinatorTest {
         assertEquals("CONFLICT", operation.status)
         assertEquals(1, operation.retryCount)
         assertEquals("VERSION_CONFLICT", operation.lastError)
+        val evidence = db.outboxReconciliationDao().getByOriginalMutationId(mutationId)
+            ?: throw AssertionError("Quarantine evidence must be persisted with the outbox status")
+        assertEquals(mutationId, evidence.originalMutationId)
+        assertEquals("SALE", evidence.originalEntityType)
+        assertEquals("CREATE", evidence.originalAction)
+        assertEquals("{}", evidence.originalPayloadJson)
+        assertEquals(idempotencyKey, evidence.originalIdempotencyKey)
+        assertEquals("CONFLICT", evidence.originalStatus)
+        assertEquals("VERSION_CONFLICT", evidence.originalLastError)
+        assertEquals("usr_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", evidence.openedByUserId)
+        assertEquals("ADMIN", evidence.openedByRole)
+        assertEquals("OPEN", evidence.state)
+        assertEquals(1, db.outboxReconciliationDao().getOpenRecords().size)
         assertEquals(0L, db.syncCursorDao().getCursor()!!.lastCursor)
 
-        // A later manual sync must not replay a deterministic conflict with the same key.
+        // A later manual sync must not replay or duplicate deterministic conflict evidence.
         val secondResult = coordinator.sync("https://worker.example.test", session())
         assertTrue(secondResult is SyncPushResult.PartialError)
         assertEquals(1, pushCalls)
         assertEquals("CONFLICT", db.pendingSyncDao().getPendingOperationsSnapshot().single().status)
+        assertEquals(1, db.outboxReconciliationDao().getOpenRecords().size)
+        assertEquals(evidence.reconciliationId, db.outboxReconciliationDao()
+            .getByOriginalMutationId(mutationId)!!.reconciliationId)
     }
 
 }
