@@ -194,6 +194,11 @@ class OutboxReplacementPreparationService(
                 dao.getOpenRecords().firstOrNull { it.reconciliationId == reconciliationId }
                     ?: error("RECONCILIATION_RECORD_NOT_OPEN")
 
+            require(draft.entityType == record.originalEntityType &&
+                draft.action == record.originalAction) {
+                "RECONCILIATION_REPLACEMENT_DOMAIN_MISMATCH"
+            }
+
             require(mutationId != record.originalMutationId &&
                 mutationId != record.originalIdempotencyKey &&
                 idempotencyKey != record.originalMutationId &&
