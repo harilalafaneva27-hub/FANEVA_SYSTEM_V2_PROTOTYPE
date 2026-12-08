@@ -57,6 +57,10 @@ internal class WorkerV1SyncCoordinator(
             readback.action == record.originalAction) {
             "RECONCILIATION_READBACK_ORIGINAL_MISMATCH"
         }
+        require(readback.status == record.originalStatus &&
+            readback.error == record.originalLastError) {
+            "RECONCILIATION_READBACK_OUTCOME_MISMATCH"
+        }
         readback
     }
 
