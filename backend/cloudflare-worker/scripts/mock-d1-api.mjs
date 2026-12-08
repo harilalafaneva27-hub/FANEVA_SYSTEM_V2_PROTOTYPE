@@ -41,18 +41,20 @@ globalThis.fetch = async (input, init={}) => {
  if (!String(init.headers?.authorization||"").startsWith("Bearer "))
    return response({errors:["missing auth"]},401);
  const {sql,params=[]}=JSON.parse(init.body||"{}");
- if (!/^SELECT\b/i.test(sql.trim()) || /;\s*\S|--|\/\*/.test(sql) ||
-     /\b(INSERT|UPDATE|DELETE|REPLACE|DROP|ALTER|CREATE|TRUNCATE|VACUUM|ATTACH|DETACH|REINDEX|PRAGMA)\b/i.test(sql))
-   return response({errors:["non-SELECT query rejected"]},400);
+ const directPragma = /^PRAGMA\\s+table_xinfo\\("((?:""|[^"])*)"\\)$/i.exec(sql.trim());
+ const isSelect = /^SELECT\\b/i.test(sql.trim()) && !/;|--|\\*\\//.test(sql) &&
+   !/\\b(INSERT|UPDATE|DELETE|REPLACE|DROP|ALTER|CREATE|TRUNCATE|VACUUM|ATTACH|DETACH|REINDEX|PRAGMA)\\b/i.test(sql);
+ if (!isSelect && !directPragma)
+   return response({errors:["query is outside the read-only allowlist"]},400);
  let result=[];
  if (/FROM sqlite_master/i.test(sql)) result=schema;
  else {
-  const pragma=sql.match(/FROM pragma_table_xinfo\('((?:''|[^'])*)'\)/i);
+  const pragma=directPragma;
   const nul=sql.match(/SELECT 1 AS found FROM "((?:""|[^"])*)"/i);
   const count=sql.match(/SELECT COUNT\(\*\) AS n FROM "((?:""|[^"])*)"/i);
   const page=sql.match(/FROM "((?:""|[^"])*)" ORDER BY /i);
   if (pragma) {
-   const t=pragma[1].replaceAll("''","'");
+   const t=pragma[1].replaceAll('""','"');
    result=(columns[t]||[]).map(([name,hidden,pk],cid)=>({cid,name,type:"TEXT",notnull:0,dflt_value:null,pk,hidden}));
   } else if (nul) result=[];
   else if (count) {
