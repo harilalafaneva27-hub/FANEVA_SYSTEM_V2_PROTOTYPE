@@ -14,12 +14,15 @@ const PAGE_SIZE = 50;
 assert.equal(ACCOUNT, "b348dbb1c44604771fe12727de99b560");
 assert.ok(TOKEN && OUTPUT && MANIFEST);
 
-function selectOnly(sql) {
+function readOnlyStatement(sql) {
   const s = sql.trim();
-  assert.match(s, /^SELECT\b/i, "Only SELECT is allowed against D1");
-  assert.ok(!s.includes(";") && !/--|\/\*/.test(s), "Multiple statements/comments forbidden");
+  const pragma = /^PRAGMA\s+table_xinfo\("((?:""|[^"])*)"\)$/i.exec(s);
+  if (pragma) return "pragma-table-xinfo";
+  assert.match(s, /^SELECT\b/i, "Only SELECT or the exact PRAGMA table_xinfo form is allowed against D1");
+  assert.ok(!s.includes(";") && !/--|\*\//.test(s), "Multiple statements/comments forbidden");
   assert.doesNotMatch(s, /\b(INSERT|UPDATE|DELETE|REPLACE|DROP|ALTER|CREATE|TRUNCATE|VACUUM|ATTACH|DETACH|REINDEX|PRAGMA)\b/i,
     "Mutating/stateful SQL forbidden");
+  return "select";
 }
 async function request(path, init = {}) {
   const response = await fetch(API + path, { ...init, headers: {
@@ -30,7 +33,7 @@ async function request(path, init = {}) {
   return body.result;
 }
 async function query(sql, params = []) {
-  selectOnly(sql);
+  readOnlyStatement(sql);
   const result = await request("/accounts/" + ACCOUNT + "/d1/database/" + DB_ID + "/query", {
     method: "POST", body: JSON.stringify({sql, params})
   });
@@ -51,19 +54,17 @@ async function main() {
   assert.ok(tables.every(x => typeof x.sql === "string" && x.sql.trim()), "Table without CREATE SQL");
   assert.ok(!tables.some(x => /^\s*CREATE\s+VIRTUAL\s+TABLE/i.test(x.sql)), "Virtual tables unsupported; refusing incomplete backup");
   const objects = schema.filter(x => ["table","index","view","trigger"].includes(x.type));
-  const manifest = {format:"FANEVA_D1_SELECT_ONLY_SQL_V1",databaseName:DB_NAME,databaseId:DB_ID,
+  const manifest = {format:"FANEVA_D1_READ_ONLY_ALLOWLIST_SQL_V1",databaseName:DB_NAME,databaseId:DB_ID,
     accountId:ACCOUNT,exportedAt:new Date().toISOString(),pageSize:PAGE_SIZE,
     consistency:"two-pass content hash; D1 API has no multi-query snapshot transaction",
     schemaObjects:objects.map(({type,name,tbl_name,sql})=>({type,name,tbl_name,sql})),tables:{}};
   const out = createWriteStream(OUTPUT,{flags:"wx",mode:0o600});
-  await write(out,"-- FANEVA D1 SELECT-only backup; exact target identity pinned.\nPRAGMA foreign_keys=OFF;\nBEGIN TRANSACTION;\n");
+  await write(out,"-- FANEVA D1 read-only allowlist backup; exact target identity pinned.\nPRAGMA foreign_keys=OFF;\nBEGIN TRANSACTION;\n");
   for (const t of tables) await write(out,t.sql + ";\n");
 
   async function scanTable(table, destination, hash) {
-    // Cloudflare D1 documents table-valued PRAGMA queries, but parameter binding for the PRAGMA argument is not guaranteed.
-    // Escape the identifier as a SQL string literal; the table name also comes from sqlite_master and is quoted below.
-    const pragmaTableName = "'" + String(table.name).replaceAll("'", "''") + "'";
-    const info = await query("SELECT * FROM pragma_table_xinfo(" + pragmaTableName + ")");
+    // Cloudflare documents this direct PRAGMA form. The guard permits only this exact read-only PRAGMA.
+    const info = await query("PRAGMA table_xinfo(" + qi(table.name) + ")");
     const cols = info.filter(c => Number(c.hidden || 0) === 0);
     assert.ok(cols.length > 0,"No ordinary columns in " + table.name);
     const names = cols.map(c=>String(c.name));
@@ -141,7 +142,7 @@ async function main() {
   const fs=await import("node:fs/promises");
   manifest.contentSha256=createHash("sha256").update(await fs.readFile(OUTPUT)).digest("hex");
   await fs.writeFile(MANIFEST,JSON.stringify(manifest,null,2)+"\n",{flag:"wx",mode:0o600});
-  console.log("SELECT_ONLY_EXPORT=PASS");
+  console.log("READ_ONLY_ALLOWLIST_EXPORT=PASS");
   console.log("D1_IDENTITY=PASS");
   console.log("TWO_PASS_CONTENT_STABILITY=PASS");
   console.log("APPLICATION_TABLES="+tables.length);
