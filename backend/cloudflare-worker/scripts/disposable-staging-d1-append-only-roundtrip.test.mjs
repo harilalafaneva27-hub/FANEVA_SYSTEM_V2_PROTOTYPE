@@ -1,7 +1,31 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { readFile } from "node:fs/promises";
-import { verifyAppendOnlyBaseline, buildExpiredBootstrapLockQuery, makeTemporaryWranglerConfig, decideAdminQuarantine } from "./disposable-staging-d1-append-only-roundtrip.mjs";
+import { mkdtemp, readFile, writeFile, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { verifyAppendOnlyBaseline, buildExpiredBootstrapLockQuery, makeTemporaryWranglerConfig, decideAdminQuarantine, readExpectedMigrationNames } from "./disposable-staging-d1-append-only-roundtrip.mjs";
+
+
+test("append-only runner accepts the exact reviewed migration set through 0009", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "faneva-append-migrations-"));
+  try {
+    const expected = [
+      "0001_device_registry.sql",
+      "0002_owner_bootstrap_sessions.sql",
+      "0003_authoritative_business_ledger.sql",
+      "0004_auth_credential_hardening.sql",
+      "0005_store_attributed_customer_ledger.sql",
+      "0006_security_audit_chain.sql",
+      "0007_auth_password_hash_iterations.sql",
+      "0008_customer_store_accounts.sql",
+      "0009_sync_mutation_store_scope.sql",
+    ];
+    for (const name of expected) await writeFile(join(directory, name), "-- fixture");
+    assert.deepEqual(await readExpectedMigrationNames(directory), expected);
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});
 
 const nowSeconds = 200;
 const base = {

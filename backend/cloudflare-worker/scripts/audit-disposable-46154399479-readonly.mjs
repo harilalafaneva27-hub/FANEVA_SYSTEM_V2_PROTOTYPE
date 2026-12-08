@@ -99,9 +99,10 @@ async function main() {
     "0003_authoritative_business_ledger.sql", "0004_auth_credential_hardening.sql",
     "0005_store_attributed_customer_ledger.sql", "0006_security_audit_chain.sql",
     "0007_auth_password_hash_iterations.sql", "0008_customer_store_accounts.sql",
+    "0009_sync_mutation_store_scope.sql",
   ];
   assert.deepEqual(migrations.map(row => row.name), expectedMigrations,
-    "Disposable D1 migration history differs from reviewed 0001-0008 set");
+    "Disposable D1 migration history differs from reviewed 0001-0009 set");
 
   // Migration 0008 must have materialized all three reviewed schema objects.
   const requiredMigration008Objects = [
@@ -115,6 +116,15 @@ async function main() {
       `Migration 0008 schema object missing: ${expected.type} ${expected.name}`);
   }
   console.log("READ_ONLY_AUDIT_MIGRATION_0008_SCHEMA=PASS");
+
+  const requiredMigration009Objects = [
+    { type: "trigger", name: "trg_sync_mutations_store_scope_immutable" },
+  ];
+  for (const expected of requiredMigration009Objects) {
+    assert.ok(schemaObjectKeys.has(`${expected.type}:${expected.name}`),
+      `Migration 0009 schema object missing: ${expected.type} ${expected.name}`);
+  }
+  console.log("READ_ONLY_AUDIT_MIGRATION_0009_SCHEMA=PASS");
 
   const bootstrap = await query(
     "SELECT status,failed_attempts,expires_at,consumed_at FROM owner_bootstrap ORDER BY issued_at");
