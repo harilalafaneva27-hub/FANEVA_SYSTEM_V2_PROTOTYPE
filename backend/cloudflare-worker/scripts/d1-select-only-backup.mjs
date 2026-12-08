@@ -90,6 +90,15 @@ async function main() {
 
   const firstHash=createHash("sha256");
   for(const t of tables) manifest.tables[t.name]=await scanTable(t,out,firstHash);
+  if(tables.some(t=>/AUTOINCREMENT/i.test(t.sql))) {
+    const seq=await query("SELECT quote(name) AS name_sql, quote(seq) AS seq_sql FROM sqlite_sequence");
+    manifest.sqliteSequence=seq.length;
+    await write(out,"DELETE FROM sqlite_sequence;\n");
+    for(const row of seq) {
+      assert.ok(typeof row.name_sql==="string" && typeof row.seq_sql==="string");
+      await write(out,"INSERT INTO sqlite_sequence(name,seq) VALUES ("+row.name_sql+","+row.seq_sql+");\n");
+    }
+  }
   await write(out,"COMMIT;\n");
   for(const o of schema.filter(x=>["index","view","trigger"].includes(x.type) && x.sql)) await write(out,o.sql+";\n");
   await new Promise((resolve,reject)=>out.end(err=>err?reject(err):resolve()));
