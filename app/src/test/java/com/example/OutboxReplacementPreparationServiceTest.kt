@@ -111,6 +111,22 @@ class OutboxReplacementPreparationServiceTest {
     )
 
     @Test
+    fun rejectsReplacementForDifferentDomainTypeWithoutCreatingOutboxRow() = runBlocking {
+        seed(record(entityType = "SALE", action = "CREATE"))
+        val stock = OutboxReplacementPreparationService.Input.StockSet(
+            productId = uuid(30), storeId = "A1", absoluteQuantity = 4
+        )
+
+        val result = runCatching {
+            service().prepare("rec-1", readback("SALE", "CREATE"), session(), stock)
+        }
+
+        assertTrue(result.isFailure)
+        assertNull(database.pendingSyncDao().getByIdempotencyKey(uuid(101)))
+        assertEquals("OPEN", database.outboxReconciliationDao().getByOriginalMutationId(uuid(1))?.state)
+    }
+
+    @Test
     fun preparesTypedSaleAtomicallyWithoutApplyingLocalBusinessEffect() = runBlocking {
         seed(record())
 
