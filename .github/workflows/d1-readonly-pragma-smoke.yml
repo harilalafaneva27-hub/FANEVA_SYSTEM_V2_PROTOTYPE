@@ -1,0 +1,126 @@
+name: FANEVA V2 Disposable D1 Read-only PRAGMA Smoke Test
+
+on:
+  workflow_dispatch:
+    inputs:
+      database_name:
+        description: "Exact disposable D1 name"
+        required: true
+        type: string
+      database_id:
+        description: "Exact disposable D1 UUID"
+        required: true
+        type: string
+      confirm_database_name:
+        description: "Re-enter exact D1 name"
+        required: true
+        type: string
+      confirm_database_id:
+        description: "Re-enter exact D1 UUID"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: faneva-v2-disposable-d1-read-only-pragma-smoke
+  cancel-in-progress: false
+
+jobs:
+  pragma-smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    environment: disposable-backup-readonly
+    steps:
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: "22.21.1"
+      - name: Validate exact pinned disposable target
+        env:
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.FANEVA_V2_STAGING_ACCOUNT_ID }}
+          INPUT_DATABASE_NAME: ${{ inputs.database_name }}
+          INPUT_DATABASE_ID: ${{ inputs.database_id }}
+          CONFIRM_DATABASE_NAME: ${{ inputs.confirm_database_name }}
+          CONFIRM_DATABASE_ID: ${{ inputs.confirm_database_id }}
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_REF_NAME" == "safety/disposable-20261121-select-only-backup" ]]
+          [[ "$INPUT_DATABASE_NAME" == "faneva-v2-disposable-20261121" ]]
+          [[ "$INPUT_DATABASE_ID" == "6463c2a0-62bd-4ca7-834c-e5fedd8e5d98" ]]
+          [[ "$CONFIRM_DATABASE_NAME" == "$INPUT_DATABASE_NAME" ]]
+          [[ "$CONFIRM_DATABASE_ID" == "$INPUT_DATABASE_ID" ]]
+          [[ "$CLOUDFLARE_ACCOUNT_ID" == "b348dbb1c44604771fe12727de99b560" ]]
+      - name: Run one read-only table_xinfo compatibility query
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_D1_READ_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.FANEVA_V2_STAGING_ACCOUNT_ID }}
+        run: |
+          set -euo pipefail
+          node --input-type=module <<'NODE'
+          import assert from "node:assert/strict";
+
+          const account = process.env.CLOUDFLARE_ACCOUNT_ID;
+          const token = process.env.CLOUDFLARE_API_TOKEN;
+          const dbName = "faneva-v2-disposable-20261121";
+          const dbId = "6463c2a0-62bd-4ca7-834c-e5fedd8e5d98";
+          const api = "https://api.cloudflare.com/client/v4";
+          assert.equal(account, "b348dbb1c44604771fe12727de99b560");
+          assert.ok(token, "Read-only D1 token is missing");
+
+          async function request(path, init = {}) {
+            const response = await fetch(api + path, {
+              ...init,
+              headers: {
+                authorization: "Bearer " + token,
+                "content-type": "application/json",
+                ...(init.headers || {})
+              },
+              signal: AbortSignal.timeout(20000)
+            });
+            const body = await response.json().catch(() => ({}));
+            assert.ok(response.ok && body.success === true,
+              "Cloudflare API failed: HTTP " + response.status);
+            return body.result;
+          }
+
+          async function query(sql) {
+            const result = await request(
+              "/accounts/" + account + "/d1/database/" + dbId + "/query",
+              {method: "POST", body: JSON.stringify({sql, params: []})}
+            );
+            assert.ok(Array.isArray(result) && result.length === 1 && result[0].success === true,
+              "D1 Query API returned an invalid result envelope");
+            return result[0].results || [];
+          }
+
+          const identity = await request("/accounts/" + account + "/d1/database/" + dbId);
+          assert.equal(identity.uuid, dbId, "D1 UUID mismatch");
+          assert.equal(identity.name, dbName, "D1 name mismatch");
+
+          const tables = await query(
+            "SELECT name FROM sqlite_master WHERE type='table' " +
+            "AND name NOT GLOB 'sqlite_*' AND name NOT GLOB '_cf_*' " +
+            "ORDER BY name LIMIT 1"
+          );
+          assert.ok(tables.length === 1 && typeof tables[0].name === "string",
+            "No ordinary application table found for the PRAGMA smoke test");
+
+          const table = tables[0].name;
+          const quoted = '"' + table.replaceAll('"', '""') + '"';
+          const pragmaSql = "PRAGMA table_xinfo(" + quoted + ")";
+          assert.match(pragmaSql, /^PRAGMA table_xinfo\("((?:""|[^"])*)"\)$/);
+
+          const columns = await query(pragmaSql);
+          assert.ok(columns.length > 0, "Direct PRAGMA table_xinfo returned no column metadata");
+          assert.ok(columns.every(column =>
+            typeof column.name === "string" && Number.isInteger(Number(column.cid))
+          ), "PRAGMA result does not contain valid column metadata");
+
+          console.log("D1_IDENTITY=PASS");
+          console.log("READ_ONLY_SELECT=PASS");
+          console.log("DIRECT_PRAGMA_TABLE_XINFO=PASS");
+          console.log("TABLE_NAME=" + table);
+          console.log("COLUMN_COUNT=" + columns.length);
+          console.log("D1_WRITE_OPERATIONS=0");
+          NODE
