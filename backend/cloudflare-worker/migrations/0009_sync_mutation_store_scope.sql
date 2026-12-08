@@ -19,6 +19,3 @@ WHEN OLD.store_scope_json IS NOT NEW.store_scope_json
 BEGIN
   SELECT RAISE(ABORT, 'SYNC_MUTATION_SCOPE_IMMUTABLE');
 END;
-
-CREATE INDEX IF NOT EXISTS idx_sync_mutations_scope_lookup
-  ON sync_mutations(principal_id, device_id, idempotency_key);
