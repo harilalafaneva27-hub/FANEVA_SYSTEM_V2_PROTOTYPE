@@ -109,6 +109,8 @@ async function main() {
     assert.equal(n,manifest.tables[t.name],"Row count changed between scans: "+t.name);
   }
   assert.equal(secondHash.digest("hex"),firstHash.digest("hex"),"D1 contents changed during export; backup rejected");
+  const schemaAgain=await query("SELECT type,name,tbl_name,sql FROM sqlite_master WHERE name NOT LIKE 'sqlite_%' AND name NOT LIKE '_cf_%' ORDER BY type,name");
+  assert.deepEqual(schemaAgain,schema,"D1 schema changed during export; backup rejected");
   const fs=await import("node:fs/promises");
   manifest.contentSha256=createHash("sha256").update(await fs.readFile(OUTPUT)).digest("hex");
   await fs.writeFile(MANIFEST,JSON.stringify(manifest,null,2)+"\n",{flag:"wx",mode:0o600});
