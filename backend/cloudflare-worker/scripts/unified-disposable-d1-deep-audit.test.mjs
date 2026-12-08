@@ -30,6 +30,8 @@ test("audit implementation includes schema, FK and security evidence collection"
   const {readFile}=await import("node:fs/promises");
   const source=await readFile(new URL("./unified-disposable-d1-deep-audit.mjs",import.meta.url),"utf8");
   assert.match(source,/pragma_table_xinfo/);
+  assert.ok(source.includes("pragma_table_xinfo('${t.name}')"));
+  assert.doesNotMatch(source,/pragma_table_xinfo\(\?\)/);
   assert.match(source,/pragma_foreign_key_check/);
   assert.match(source,/securityDimensions/);
   assert.match(source,/repositoryReferences/);
