@@ -175,9 +175,9 @@ export async function syncMutationReadback(request: Request, env: SyncEnv): Prom
   const session = await getSession(request, env);
   if (isResponse(session)) return session;
   if (session.role !== "ADMIN") return json({ error: "ADMIN_REQUIRED" }, 403);
-  let input: { originalDeviceId?: unknown; idempotencyKey?: unknown };
-  try { input = await request.json() as typeof input; } catch { return json({ error: "REQUEST_INVALID" }, 400); }
-  if (Object.keys(input).some(key => key !== "originalDeviceId" && key !== "idempotencyKey") ||
+  let input: unknown;
+  try { input = await request.json(); } catch { return json({ error: "REQUEST_INVALID" }, 400); }
+  if (!object(input) || Object.keys(input).some(key => key !== "originalDeviceId" && key !== "idempotencyKey") ||
       typeof input.originalDeviceId !== "string" || !/^dev_[a-f0-9]{64}$/.test(input.originalDeviceId) ||
       typeof input.idempotencyKey !== "string" || !UUID.test(input.idempotencyKey)) {
     return json({ error: "READBACK_REQUEST_INVALID" }, 400);
