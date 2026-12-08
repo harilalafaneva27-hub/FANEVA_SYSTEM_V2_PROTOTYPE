@@ -109,7 +109,7 @@ internal class WorkerV1ReadTransport(
         baseUrl: String,
         idempotencyKey: String,
     ): WorkerV1ReadGateway.MutationReadback {
-        require(idempotencyKey.matches(Regex("[0-9a-fA-F-]{36}"))) {
+        require(idempotencyKey.matches(Regex("[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89aAbB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}"))) {
             "WORKER_READBACK_IDEMPOTENCY_KEY_INVALID"
         }
         val body = JSONObject()
@@ -212,7 +212,7 @@ internal fun parseMutationReadback(
         "WORKER_READBACK_ENTITY_TYPE_INVALID"
     }
     val action = response.optString("action")
-    require(action in setOf("CREATE", "UPDATE", "DELETE", "UPSERT")) {
+    require(action in setOf("CREATE", "UPSERT", "SET")) {
         "WORKER_READBACK_ACTION_INVALID"
     }
     val status = response.optString("status")
