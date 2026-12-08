@@ -346,7 +346,14 @@ fun SyncOutboxScreen(
                                                     verticalArrangement = Arrangement.spacedBy(3.dp)
                                                 ) {
                                                     Text("Lecture serveur authentifiée", fontWeight = FontWeight.Bold, fontSize = 12.sp)
-                                                    Text("Statut distant : ${result.status}", fontSize = 12.sp)
+                                                    Text("Statut local : ${op.status} • distant : ${result.status}", fontSize = 12.sp)
+                                                    if (result.status != op.status || result.error != op.lastError) {
+                                                        Text(
+                                                            "Écart local/serveur détecté : vérification métier obligatoire avant toute résolution.",
+                                                            color = MaterialTheme.colorScheme.error,
+                                                            fontSize = 10.sp
+                                                        )
+                                                    }
                                                     Text("Type/action : ${result.entityType} / ${result.action}", fontSize = 11.sp)
                                                     result.entityId?.let { Text("ID serveur : $it", fontSize = 11.sp) }
                                                     result.serverCursor?.let { Text("Curseur serveur : #$it", fontSize = 11.sp) }
