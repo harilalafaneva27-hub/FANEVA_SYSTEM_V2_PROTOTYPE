@@ -935,9 +935,9 @@ class WorkerV1SyncCoordinatorTest {
             override suspend fun readMutation(
                 baseUrl: String,
                 idempotencyKey: String
-            ): WorkerV1ReadGateway.MutationReadback {
+            ): WorkerMutationReadback {
                 requestedKey = idempotencyKey
-                return WorkerV1ReadGateway.MutationReadback(
+                return WorkerMutationReadback(
                     idempotencyKey = idempotencyKey,
                     entityType = "SALE",
                     action = "CREATE",
@@ -990,7 +990,7 @@ class WorkerV1SyncCoordinatorTest {
             override suspend fun readMutation(
                 baseUrl: String,
                 idempotencyKey: String
-            ): WorkerV1ReadGateway.MutationReadback {
+            ): WorkerMutationReadback {
                 readbackCalled = true
                 error("Non-admin readback must be denied before network access")
             }
