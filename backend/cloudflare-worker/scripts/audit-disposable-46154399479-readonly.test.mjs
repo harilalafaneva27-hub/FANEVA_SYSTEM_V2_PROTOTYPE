@@ -4,7 +4,7 @@ import test from "node:test";
 
 const script = await readFile(new URL("./audit-disposable-46154399479-readonly.mjs", import.meta.url), "utf8");
 
-test("read-only disposable audit expects the complete reviewed migration history through 0008", () => {
+test("read-only disposable audit expects the complete reviewed migration history through 0009", () => {
   for (const migration of [
     "0001_device_registry.sql",
     "0002_owner_bootstrap_sessions.sql",
@@ -14,10 +14,11 @@ test("read-only disposable audit expects the complete reviewed migration history
     "0006_security_audit_chain.sql",
     "0007_auth_password_hash_iterations.sql",
     "0008_customer_store_accounts.sql",
+    "0009_sync_mutation_store_scope.sql",
   ]) {
     assert.ok(script.includes(`"${migration}"`), `Missing expected migration: ${migration}`);
   }
-  assert.match(script, /reviewed 0001-0008 set/);
+  assert.match(script, /reviewed 0001-0009 set/);
 });
 
 test("migration 0008 table, index and view are verified in sqlite_master", () => {
