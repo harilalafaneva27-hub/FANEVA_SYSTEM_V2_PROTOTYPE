@@ -59,9 +59,9 @@ jobs:
             --name "$BACKUP_ARTIFACT_NAME" \
             --dir "$RUNNER_TEMP/independent-restore/input"
           find "$RUNNER_TEMP/independent-restore/input" -maxdepth 2 -type f -printf '%P\n'
-          mapfile -t encrypted_files < <(find "$RUNNER_TEMP/independent-restore/input" -maxdepth 1 -type f -name '*.sql.gpg' -printf '%f\\n')
+          mapfile -t encrypted_files < <(find "$RUNNER_TEMP/independent-restore/input" -maxdepth 1 -type f -name '*.sql.gpg' -printf '%f\n')
           test "${#encrypted_files[@]}" -eq 1
-          printf 'GPG_FILE=%s\\n' "${encrypted_files[0]}" >> "$GITHUB_ENV"
+          printf 'GPG_FILE=%s\n' "${encrypted_files[0]}" >> "$GITHUB_ENV"
           test "$(find "$RUNNER_TEMP/independent-restore/input" -maxdepth 1 -type f -name 'SHA256SUMS' | wc -l)" -eq 1
           test "$(find "$RUNNER_TEMP/independent-restore/input" -maxdepth 1 -type f -name 'IDENTITY.txt' | wc -l)" -eq 1
 
