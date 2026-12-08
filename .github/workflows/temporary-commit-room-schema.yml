@@ -30,7 +30,8 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p app/schemas/com.example.data.local.FanevaDatabase
-          unzip -p /tmp/room-schema/faneva-room-schema-v2.zip com.example.data.local.FanevaDatabase/9.json > app/schemas/com.example.data.local.FanevaDatabase/9.json
+          test -f /tmp/room-schema/com.example.data.local.FanevaDatabase/9.json
+          cp /tmp/room-schema/com.example.data.local.FanevaDatabase/9.json app/schemas/com.example.data.local.FanevaDatabase/9.json
           python - <<'PY'
           import json, hashlib
           p = "app/schemas/com.example.data.local.FanevaDatabase/9.json"
