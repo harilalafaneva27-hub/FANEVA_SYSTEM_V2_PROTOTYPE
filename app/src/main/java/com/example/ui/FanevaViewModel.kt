@@ -265,6 +265,7 @@ class FanevaViewModel(
             val result = authRepository.logoutWorker()
             if (result.isSuccess) {
                 syncRepository.setWorkerSession(null)
+                _quarantineReadbacks.value = emptyMap()
                 _authState.value = AuthUiState.SignedOut
                 _currentRole.value = UserRole.VENDEUR
                 _operatorName.value = ""
@@ -289,6 +290,7 @@ class FanevaViewModel(
     }
 
     private fun applySession(session: UserSession) {
+        _quarantineReadbacks.value = emptyMap()
         require(session.allowedStoreIds.isNotEmpty() && session.defaultStoreId in session.allowedStoreIds) {
             "WORKER_SESSION_STORE_GRANTS_INVALID"
         }
