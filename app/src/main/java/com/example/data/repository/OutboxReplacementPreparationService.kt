@@ -18,7 +18,7 @@ import java.util.UUID
  * The only way out of quarantine remains an exact authenticated Worker ACK, which
  * the sync coordinator links to this replacement in its existing Room transaction.
  */
-internal class OutboxReplacementPreparationService(
+class OutboxReplacementPreparationService(
     private val database: FanevaDatabase,
     private val now: () -> Long = System::currentTimeMillis,
     private val newUuid: () -> String = { UUID.randomUUID().toString() },
