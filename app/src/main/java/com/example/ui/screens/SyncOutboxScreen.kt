@@ -43,6 +43,7 @@ fun SyncOutboxScreen(
     val syncCursor by viewModel.syncCursor.collectAsStateWithLifecycle()
     val isSyncing by viewModel.isSyncing.collectAsStateWithLifecycle()
     val syncMessage by viewModel.syncMessage.collectAsStateWithLifecycle()
+    val quarantineReadbacks by viewModel.quarantineReadbacks.collectAsStateWithLifecycle()
 
     var expandedOpId by remember { mutableStateOf<String?>(null) }
     val lastSyncTime = syncCursor?.lastSyncTimestamp ?: 0L
@@ -317,18 +318,69 @@ fun SyncOutboxScreen(
                                         )
                                         Spacer(modifier = Modifier.height(6.dp))
                                     }
-                                    Text("Payload JSON :", fontWeight = FontWeight.SemiBold, fontSize = 11.sp)
-                                    Surface(
-                                        shape = RoundedCornerShape(6.dp),
-                                        color = MaterialTheme.colorScheme.surfaceVariant,
-                                        modifier = Modifier.fillMaxWidth()
-                                    ) {
-                                        Text(
-                                            text = op.payloadJson,
-                                            fontFamily = FontFamily.Monospace,
-                                            fontSize = 10.sp,
-                                            modifier = Modifier.padding(8.dp)
-                                        )
+                                    if ((op.status == "CONFLICT" || op.status == "REJECTED") &&
+                                        currentRole == com.example.domain.model.UserRole.ADMIN) {
+                                        val readbackState = quarantineReadbacks[op.mutationId]
+                                        Button(
+                                            onClick = { viewModel.readbackQuarantinedMutation(op.mutationId) },
+                                            enabled = readbackState?.isLoading != true,
+                                            modifier = Modifier.fillMaxWidth()
+                                        ) {
+                                            if (readbackState?.isLoading == true) {
+                                                CircularProgressIndicator(
+                                                    modifier = Modifier.size(16.dp),
+                                                    strokeWidth = 2.dp
+                                                )
+                                                Spacer(modifier = Modifier.width(8.dp))
+                                            }
+                                            Text("Vérifier le résultat côté Worker")
+                                        }
+                                        readbackState?.readback?.let { result ->
+                                            Surface(
+                                                shape = RoundedCornerShape(8.dp),
+                                                color = MaterialTheme.colorScheme.secondaryContainer,
+                                                modifier = Modifier.fillMaxWidth()
+                                            ) {
+                                                Column(
+                                                    modifier = Modifier.padding(10.dp),
+                                                    verticalArrangement = Arrangement.spacedBy(3.dp)
+                                                ) {
+                                                    Text("Lecture serveur authentifiée", fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                                                    Text("Statut distant : ${result.status}", fontSize = 12.sp)
+                                                    Text("Type/action : ${result.entityType} / ${result.action}", fontSize = 11.sp)
+                                                    result.entityId?.let { Text("ID serveur : $it", fontSize = 11.sp) }
+                                                    result.serverCursor?.let { Text("Curseur serveur : #$it", fontSize = 11.sp) }
+                                                    result.version?.let { Text("Version : $it", fontSize = 11.sp) }
+                                                    result.error?.let { Text("Erreur distante : $it", fontSize = 11.sp) }
+                                                    Text("Créé côté serveur : ${result.createdAt}", fontSize = 10.sp)
+                                                    Text(
+                                                        "Cette lecture ne résout pas le conflit et ne renvoie aucune mutation.",
+                                                        fontSize = 10.sp,
+                                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                    )
+                                                }
+                                            }
+                                        }
+                                        readbackState?.error?.let { message ->
+                                            Text(message, color = MaterialTheme.colorScheme.error, fontSize = 11.sp)
+                                        }
+                                        Spacer(modifier = Modifier.height(8.dp))
+                                    }
+                                    if (currentRole != com.example.domain.model.UserRole.VENDEUR) {
+                                        Text("Payload JSON :", fontWeight = FontWeight.SemiBold, fontSize = 11.sp)
+                                    if (currentRole != com.example.domain.model.UserRole.VENDEUR) {
+                                        Surface(
+                                            shape = RoundedCornerShape(6.dp),
+                                            color = MaterialTheme.colorScheme.surfaceVariant,
+                                            modifier = Modifier.fillMaxWidth()
+                                        ) {
+                                            Text(
+                                                text = op.payloadJson,
+                                                fontFamily = FontFamily.Monospace,
+                                                fontSize = 10.sp,
+                                                modifier = Modifier.padding(8.dp)
+                                            )
+                                        }
                                     }
                                 }
                             }
