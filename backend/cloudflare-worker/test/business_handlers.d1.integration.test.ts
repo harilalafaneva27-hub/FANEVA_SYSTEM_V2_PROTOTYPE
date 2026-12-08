@@ -1270,14 +1270,16 @@ describe("signed mutation readback authorization and disclosure", () => {
     expect(await response.json()).toEqual({ error: "MUTATION_READBACK_UNAVAILABLE" });
   });
 
-  it("denies readback to non-ADMIN roles even when all scoped grants are present", async () => {
-    const auth = await signedPrincipal("VENDEUR", ["A1", "A2"]);
-    const original = await seedMutation(auth.principalId, '["A1","A2"]');
-    const request = await signedWorkerRequest(auth.pair, auth.deviceId, auth.token,
-      "/v1/sync/mutations/readback", original);
-    const response = await worker.fetch(request, { DB: db, FANEVA_ENVIRONMENT: "staging" });
-    expect(response.status).toBe(403);
-    expect(await response.json()).toEqual({ error: "ADMIN_REQUIRED" });
+  it("denies GERANT and VENDEUR readback even when all scoped grants are present", async () => {
+    for (const role of ["GERANT", "VENDEUR"] as const) {
+      const auth = await signedPrincipal(role, ["A1", "A2"]);
+      const original = await seedMutation(auth.principalId, '["A1","A2"]');
+      const request = await signedWorkerRequest(auth.pair, auth.deviceId, auth.token,
+        "/v1/sync/mutations/readback", original);
+      const response = await worker.fetch(request, { DB: db, FANEVA_ENVIRONMENT: "staging" });
+      expect(response.status).toBe(403);
+      expect(await response.json()).toEqual({ error: "ADMIN_REQUIRED" });
+    }
   });
 
   it("fails closed for historical mutation rows without a trusted store scope", async () => {
