@@ -201,7 +201,7 @@ internal class WorkerV1ReadTransport(
 internal fun parseMutationReadback(
     response: JSONObject,
     expectedIdempotencyKey: String,
-): WorkerV1ReadGateway.MutationReadback {
+): WorkerMutationReadback {
     val allowedTopLevel = setOf("idempotencyKey", "entityType", "action", "status", "result", "createdAt")
     require(response.keys().asSequence().all { it in allowedTopLevel } &&
         allowedTopLevel.all(response::has)) { "WORKER_READBACK_ENVELOPE_INVALID" }
@@ -251,7 +251,7 @@ internal fun parseMutationReadback(
         createdAtValue.toDouble() >= 0.0 && createdAtValue.toDouble() <= 9007199254740991.0 && createdAtValue.toDouble() % 1.0 == 0.0) {
         "WORKER_READBACK_CREATED_AT_INVALID"
     }
-    return WorkerV1ReadGateway.MutationReadback(
+    return WorkerMutationReadback(
         idempotencyKey = key,
         entityType = entityType,
         action = action,
