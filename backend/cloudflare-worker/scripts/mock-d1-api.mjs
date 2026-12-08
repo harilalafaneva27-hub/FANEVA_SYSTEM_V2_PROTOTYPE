@@ -4,7 +4,7 @@ const DB_ID = "6463c2a0-62bd-4ca7-834c-e5fedd8e5d98";
 const ACCOUNT = "b348dbb1c44604771fe12727de99b560";
 const schema = [
   {type:"table",name:"parent",tbl_name:"parent",sql:"CREATE TABLE parent (tenant TEXT NOT NULL, code INTEGER NOT NULL, PRIMARY KEY (tenant, code)) WITHOUT ROWID"},
-  {type:"table",name:"records",tbl_name:"records",sql:"CREATE TABLE records (id INTEGER PRIMARY KEY AUTOINCREMENT, tenant TEXT NOT NULL, payload BLOB, optional_text TEXT, label TEXT NOT NULL, generated_lower TEXT GENERATED ALWAYS AS (lower(label)) STORED)"},
+  {type:"table",name:"records",tbl_name:"records",sql:"CREATE TABLE records (id INTEGER PRIMARY KEY AUTOINCREMENT, tenant TEXT NOT NULL, payload BLOB, optional_text TEXT, label TEXT NOT NULL, generated_lower TEXT GENERATED ALWAYS AS (lower(label)) STORED, FOREIGN KEY (tenant) REFERENCES tenants(name))"},
   {type:"table",name:"tenants",tbl_name:"tenants",sql:"CREATE TABLE tenants (name TEXT PRIMARY KEY)"},
   {type:"table",name:"empty_table",tbl_name:"empty_table",sql:"CREATE TABLE empty_table (id INTEGER PRIMARY KEY, note TEXT)"},
   {type:"table",name:"audit_log",tbl_name:"audit_log",sql:"CREATE TABLE audit_log (message TEXT)"},
@@ -25,6 +25,7 @@ const rows = {
  empty_table:[],
  audit_log:[["'fixture-loaded'"]]
 };
+let sequenceReads=0;
 const names = {parent:["tenant","code"],records:["id","tenant","payload","optional_text","label"],tenants:["name"],empty_table:["id","note"],audit_log:["message"]};
 function response(result, status=200) {
  return new Response(JSON.stringify({success:status===200,result}),{status,headers:{"content-type":"application/json"}});
@@ -64,7 +65,9 @@ globalThis.fetch = async (input, init={}) => {
     const out={}; row.forEach((v,i)=>out["c"+i]=v); return out;
    });
   } else if (/FROM sqlite_sequence/i.test(sql)) {
-   result=[{name_sql:"'records'",seq_sql:"9"}];
+   sequenceReads++;
+   const seq=(process.env.MOCK_D1_SEQUENCE_MUTATE==="1" && sequenceReads>1) ? "10" : "9";
+   result=[{name_sql:"'records'",seq_sql:seq}];
   } else {
    return response({errors:["unhandled SELECT: "+sql]},400);
   }
