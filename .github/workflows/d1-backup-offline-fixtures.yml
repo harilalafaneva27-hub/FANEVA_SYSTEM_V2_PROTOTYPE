@@ -10,7 +10,7 @@ on:
       - ".github/workflows/d1-backup-offline-fixtures.yml"
   push:
     branches:
-      - "test/disposable-d1-backup-fixtures"
+      - "safety/disposable-20261121-backup-rebased"
     paths:
       - "backend/cloudflare-worker/scripts/mock-d1-api.mjs"
       - "backend/cloudflare-worker/scripts/d1-select-only-backup.mjs"
@@ -26,7 +26,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - uses: actions/checkout@11bd71901bbe5b1633a9c4bbf147cad7ce801b47
         with:
           persist-credentials: false
       - name: Run offline backup restore fixtures
