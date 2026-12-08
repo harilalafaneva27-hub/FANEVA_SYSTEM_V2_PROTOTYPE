@@ -43,8 +43,9 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
           node-version: "22.21.1"
-      - name: Validate exact safety target and credentials
+      - name: Validate exact safety target
         env:
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.FANEVA_V2_STAGING_ACCOUNT_ID }}
           INPUT_DATABASE_NAME: ${{ inputs.database_name }}
           INPUT_DATABASE_ID: ${{ inputs.database_id }}
           CONFIRM_DATABASE_NAME: ${{ inputs.confirm_database_name }}
