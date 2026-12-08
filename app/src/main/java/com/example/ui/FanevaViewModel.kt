@@ -8,7 +8,7 @@ import com.example.data.repository.AuthResult
 import com.example.data.repository.FanevaRepository
 import com.example.data.repository.SyncPushResult
 import com.example.data.repository.SyncRepository
-import com.example.data.security.WorkerV1ReadGateway
+import com.example.data.security.WorkerMutationReadback
 import com.example.domain.model.*
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.*
