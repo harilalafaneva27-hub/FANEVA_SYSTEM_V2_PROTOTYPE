@@ -7,7 +7,7 @@ import { validateInputs, makeTemporaryWranglerConfig, checkResult, shouldVerifyD
 import { buildCleanupPlan, cleanupAndVerify, createFixtureManifest } from "./disposable-staging-roundtrip-harness.mjs";
 
 
-test("accepts exactly the eight contiguous reviewed SQL migrations", async () => {
+test("accepts exactly the nine contiguous reviewed SQL migrations", async () => {
   const directory = await mkdtemp(join(tmpdir(), "faneva-migrations-"));
   try {
     for (const name of [
@@ -19,10 +19,11 @@ test("accepts exactly the eight contiguous reviewed SQL migrations", async () =>
       "0006_security_audit_chain.sql",
       "0007_auth_password_hash_iterations.sql",
       "0008_customer_store_accounts.sql",
+      "0009_sync_mutation_store_scope.sql",
     ]) await writeFile(join(directory, name), "-- fixture");
     const names = await readExpectedMigrationNames(directory);
-    assert.equal(names.length, 8);
-    assert.deepEqual(names.map(name => Number(name.slice(0, 4))), [1, 2, 3, 4, 5, 6, 7, 8]);
+    assert.equal(names.length, 9);
+    assert.deepEqual(names.map(name => Number(name.slice(0, 4))), [1, 2, 3, 4, 5, 6, 7, 8, 9]);
   } finally {
     await rm(directory, { recursive: true, force: true });
   }
