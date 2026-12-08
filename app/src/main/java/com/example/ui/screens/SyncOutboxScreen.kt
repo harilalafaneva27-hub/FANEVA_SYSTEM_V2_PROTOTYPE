@@ -46,6 +46,11 @@ fun SyncOutboxScreen(
     val quarantineReadbacks by viewModel.quarantineReadbacks.collectAsStateWithLifecycle()
 
     var expandedOpId by remember { mutableStateOf<String?>(null) }
+    var replacementDialogMutationId by remember { mutableStateOf<String?>(null) }
+    var replacementKind by remember { mutableStateOf("STOCK_SET") }
+    var replacementFields by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
+    var replacementFeedback by remember { mutableStateOf<String?>(null) }
+    var replacementSubmitting by remember { mutableStateOf(false) }
     val lastSyncTime = syncCursor?.lastSyncTimestamp ?: 0L
     val dateFormat = SimpleDateFormat("dd/MM/yyyy HH:mm:ss", Locale.getDefault())
     val formattedLastSync = if (lastSyncTime > 0) dateFormat.format(Date(lastSyncTime)) else "Aucune synchronisation"
@@ -371,6 +376,25 @@ fun SyncOutboxScreen(
                                         readbackState?.error?.let { message ->
                                             Text(message, color = MaterialTheme.colorScheme.error, fontSize = 11.sp)
                                         }
+                                        if (result.status == "REJECTED" || result.status == "CONFLICT") {
+                                            OutlinedButton(
+                                                onClick = {
+                                                    replacementDialogMutationId = op.mutationId
+                                                    replacementKind = when (result.entityType) {
+                                                        "SALE" -> "SALE"
+                                                        "TRANSFER" -> "TRANSFER"
+                                                        "DEBT_PAYMENT" -> "DEBT_PAYMENT"
+                                                        else -> "STOCK_SET"
+                                                    }
+                                                    replacementFields = emptyMap()
+                                                    replacementFeedback = null
+                                                    replacementSubmitting = false
+                                                },
+                                                modifier = Modifier.fillMaxWidth()
+                                            ) {
+                                                Text("Préparer une mutation corrigée (ADMIN)")
+                                            }
+                                        }
                                         Spacer(modifier = Modifier.height(8.dp))
                                     }
                                     if (currentRole != com.example.domain.model.UserRole.VENDEUR) {
@@ -395,5 +419,176 @@ fun SyncOutboxScreen(
                 }
             }
         }
+
+    replacementDialogMutationId?.let { originalMutationId ->
+        val fields = when (replacementKind) {
+            "SALE" -> listOf(
+                "saleId" to "Nouvel UUID vente",
+                "saleNumber" to "Numéro vente",
+                "storeId" to "Magasin (A1–A5)",
+                "saleType" to "Type (CASH ou CREDIT)",
+                "customerLocalId" to "ID local client (facultatif)",
+                "paidAmountMga" to "Montant payé (MGA)",
+                "paymentMethod" to "Mode de paiement",
+                "productLocalId" to "ID local produit",
+                "quantity" to "Quantité",
+            )
+            "TRANSFER" -> listOf(
+                "transferId" to "Nouvel UUID transfert",
+                "productLocalId" to "ID local produit",
+                "fromStoreId" to "Magasin source (A1–A5)",
+                "toStoreId" to "Magasin destination (A1–A5)",
+                "quantity" to "Quantité",
+                "reason" to "Motif",
+            )
+            "DEBT_PAYMENT" -> listOf(
+                "customerLocalId" to "ID local client",
+                "storeId" to "Magasin (A1–A5)",
+                "amountMga" to "Montant (MGA)",
+                "paymentMethod" to "Mode de paiement",
+                "note" to "Note",
+            )
+            else -> listOf(
+                "productLocalId" to "ID local produit",
+                "storeId" to "Magasin (A1–A5)",
+                "absoluteQuantity" to "Nouvelle quantité absolue",
+            )
+        }
+        AlertDialog(
+            onDismissRequest = { if (!replacementSubmitting) replacementDialogMutationId = null },
+            title = { Text("Préparer un remplacement contrôlé") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        "ADMIN uniquement. Une nouvelle mutation sera créée dans l'Outbox; aucune donnée métier locale ne sera modifiée.",
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                    var typeMenuExpanded by remember { mutableStateOf(false) }
+                    Box {
+                        OutlinedButton(onClick = { typeMenuExpanded = true }, enabled = !replacementSubmitting) {
+                            Text(when (replacementKind) {
+                                "SALE" -> "Vente"
+                                "TRANSFER" -> "Transfert"
+                                "DEBT_PAYMENT" -> "Paiement dette"
+                                else -> "Ajustement stock"
+                            })
+                        }
+                        DropdownMenu(expanded = typeMenuExpanded, onDismissRequest = { typeMenuExpanded = false }) {
+                            listOf("SALE", "TRANSFER", "STOCK_SET", "DEBT_PAYMENT").forEach { kind ->
+                                DropdownMenuItem(
+                                    text = { Text(when (kind) {
+                                        "SALE" -> "Vente"
+                                        "TRANSFER" -> "Transfert"
+                                        "DEBT_PAYMENT" -> "Paiement dette"
+                                        else -> "Ajustement stock"
+                                    }) },
+                                    onClick = {
+                                        replacementKind = kind
+                                        replacementFields = emptyMap()
+                                        typeMenuExpanded = false
+                                    }
+                                )
+                            }
+                        }
+                    }
+                    fields.forEach { (key, label) ->
+                        OutlinedTextField(
+                            value = replacementFields[key].orEmpty(),
+                            onValueChange = { value ->
+                                replacementFields = replacementFields.toMutableMap().apply { put(key, value) }
+                            },
+                            label = { Text(label) },
+                            singleLine = true,
+                            enabled = !replacementSubmitting,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+                    replacementFeedback?.let { message ->
+                        Text(message, color = if (message.startsWith("Préparé")) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error)
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    enabled = !replacementSubmitting && replacementFeedback?.startsWith("Préparé") != true,
+                    onClick = {
+                        fun text(key: String) = replacementFields[key].orEmpty().trim()
+                        fun long(key: String) = text(key).toLongOrNull()
+                        fun int(key: String) = text(key).toIntOrNull()
+                        val input = try {
+                            when (replacementKind) {
+                                "SALE" -> {
+                                    val saleId = text("saleId")
+                                    val saleNumber = text("saleNumber")
+                                    val storeId = text("storeId")
+                                    val saleType = text("saleType").uppercase()
+                                    val customerId = text("customerLocalId").takeIf { it.isNotBlank() }?.toLongOrNull()
+                                    val paid = long("paidAmountMga")
+                                    val productId = long("productLocalId")
+                                    val quantity = int("quantity")
+                                    require(saleId.isNotBlank() && saleNumber.isNotBlank() && storeId.isNotBlank())
+                                    require(paid != null && productId != null && quantity != null)
+                                    require(text("customerLocalId").isBlank() || customerId != null)
+                                    com.example.data.repository.OutboxReplacementPreparationService.LocalInput.Sale(
+                                        saleId, saleNumber, storeId, saleType, customerId, paid,
+                                        text("paymentMethod"),
+                                        listOf(com.example.data.repository.OutboxReplacementPreparationService.LocalInput.LocalSaleItem(productId, quantity))
+                                    )
+                                }
+                                "TRANSFER" -> {
+                                    val productId = long("productLocalId")
+                                    val quantity = int("quantity")
+                                    require(productId != null && quantity != null)
+                                    com.example.data.repository.OutboxReplacementPreparationService.LocalInput.Transfer(
+                                        text("transferId"), productId, text("fromStoreId"), text("toStoreId"),
+                                        quantity, text("reason")
+                                    )
+                                }
+                                "DEBT_PAYMENT" -> {
+                                    val customerId = long("customerLocalId")
+                                    val amount = long("amountMga")
+                                    require(customerId != null && amount != null)
+                                    com.example.data.repository.OutboxReplacementPreparationService.LocalInput.DebtPayment(
+                                        customerId, text("storeId"), amount, text("paymentMethod"), text("note")
+                                    )
+                                }
+                                else -> {
+                                    val productId = long("productLocalId")
+                                    val quantity = int("absoluteQuantity")
+                                    require(productId != null && quantity != null)
+                                    com.example.data.repository.OutboxReplacementPreparationService.LocalInput.StockSet(
+                                        productId, text("storeId"), quantity
+                                    )
+                                }
+                            }
+                        } catch (_: Exception) {
+                            replacementFeedback = "Champs invalides ou incomplets : vérifiez les identifiants et nombres."
+                            null
+                        }
+                        if (input != null) {
+                            replacementSubmitting = true
+                            viewModel.prepareQuarantinedReplacementFromLocalIds(originalMutationId, input) { result ->
+                                replacementSubmitting = false
+                                replacementFeedback = result.fold(
+                                    onSuccess = { prepared ->
+                                        "Préparé : ${prepared.entityType}/${prepared.action}. En attente d'un ACK Worker vérifié."
+                                    },
+                                    onFailure = { error ->
+                                        "Échec : ${error.message ?: "validation refusée"}"
+                                    }
+                                )
+                            }
+                        }
+                    }
+                ) {
+                    if (replacementSubmitting) CircularProgressIndicator(modifier = Modifier.size(16.dp))
+                    else Text("Valider et préparer")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { replacementDialogMutationId = null }) { Text("Fermer") }
+            }
+        )
+    }
     }
 }
