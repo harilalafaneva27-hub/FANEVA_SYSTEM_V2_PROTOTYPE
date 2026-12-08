@@ -283,3 +283,74 @@ interface TransferRequestDao {
     @Update
     suspend fun updateRequest(request: TransferRequestEntity): Int
 }
+
+ 
+/**
+ * Append-only evidence plus narrowly scoped, conditional resolution updates.
+ * There is intentionally no general @Update or @Delete operation for this ledger.
+ */
+@Dao
+interface OutboxReconciliationDao {
+    @Insert(onConflict = OnConflictStrategy.ABORT)
+    suspend fun insert(record: OutboxReconciliationEntity)
+
+    @Query("SELECT * FROM outbox_reconciliation_records WHERE originalMutationId = :mutationId LIMIT 1")
+    suspend fun getByOriginalMutationId(mutationId: String): OutboxReconciliationEntity?
+
+    @Query("SELECT * FROM outbox_reconciliation_records WHERE state = 'OPEN' ORDER BY openedAt ASC")
+    suspend fun getOpenRecords(): List<OutboxReconciliationEntity>
+
+    @Query("""
+        UPDATE outbox_reconciliation_records
+        SET state = 'REPLACED',
+            replacementMutationId = :replacementMutationId,
+            replacementIdempotencyKey = :replacementIdempotencyKey,
+            resolvedByUserId = :actorUserId,
+            resolvedByRole = :actorRole,
+            resolutionReason = :reason,
+            resolutionEvidenceJson = :ackEvidenceJson,
+            evidenceCursor = :evidenceCursor,
+            resolvedAt = :resolvedAt
+        WHERE reconciliationId = :reconciliationId
+          AND state = 'OPEN'
+          AND replacementMutationId IS NULL
+          AND replacementIdempotencyKey IS NULL
+          AND :replacementMutationId != originalMutationId
+          AND :replacementIdempotencyKey != originalIdempotencyKey
+    """)
+    suspend fun markReplacementAcknowledged(
+        reconciliationId: String,
+        replacementMutationId: String,
+        replacementIdempotencyKey: String,
+        actorUserId: String,
+        actorRole: String,
+        reason: String,
+        ackEvidenceJson: String,
+        evidenceCursor: Long?,
+        resolvedAt: Long
+    ): Int
+
+    @Query("""
+        UPDATE outbox_reconciliation_records
+        SET state = 'ALREADY_APPLIED',
+            resolvedByUserId = :actorUserId,
+            resolvedByRole = :actorRole,
+            resolutionReason = :reason,
+            resolutionEvidenceJson = :authoritativeEvidenceJson,
+            evidenceCursor = :evidenceCursor,
+            resolvedAt = :resolvedAt
+        WHERE reconciliationId = :reconciliationId
+          AND state = 'OPEN'
+          AND replacementMutationId IS NULL
+          AND replacementIdempotencyKey IS NULL
+    """)
+    suspend fun markAlreadyApplied(
+        reconciliationId: String,
+        actorUserId: String,
+        actorRole: String,
+        reason: String,
+        authoritativeEvidenceJson: String,
+        evidenceCursor: Long?,
+        resolvedAt: Long
+    ): Int
+}
