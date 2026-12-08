@@ -5,6 +5,7 @@ import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import com.example.data.local.FanevaDatabase
 import com.example.data.local.entity.OutboxReconciliationEntity
+import com.example.data.local.entity.SyncCursorEntity
 import com.example.data.repository.OutboxReplacementPreparationService
 import com.example.data.security.WorkerMutationReadback
 import com.example.domain.model.UserRole
@@ -86,7 +87,13 @@ class OutboxReplacementPreparationServiceTest {
         database = database,
         now = { now },
         newUuid = { uuid(100 + generated++) },
+        workerSyncEnabled = true,
     )
+
+    private suspend fun seed(record: OutboxReconciliationEntity) {
+        database.syncCursorDao().saveCursor(SyncCursorEntity())
+        database.outboxReconciliationDao().insert(record)
+    }
 
     private var generated = 0
 
@@ -105,7 +112,7 @@ class OutboxReplacementPreparationServiceTest {
 
     @Test
     fun preparesTypedSaleAtomicallyWithoutApplyingLocalBusinessEffect() = runBlocking {
-        database.outboxReconciliationDao().insert(record())
+        seed(record())
 
         val prepared = service().prepare("rec-1", readback(), session(), saleInput())
 
@@ -146,9 +153,7 @@ class OutboxReplacementPreparationServiceTest {
 
     @Test
     fun requiresAdminAndEveryTransferStoreGrant() = runBlocking {
-        database.outboxReconciliationDao().insert(
-            record(entityType = "TRANSFER", action = "CREATE")
-        )
+        seed(record(entityType = "TRANSFER", action = "CREATE"))
         val transfer = OutboxReplacementPreparationService.Input.Transfer(
             transferId = uuid(20),
             productId = uuid(21),
@@ -176,9 +181,7 @@ class OutboxReplacementPreparationServiceTest {
 
     @Test
     fun rejectsSecondReplacementAttemptAndInvalidAbsoluteStockQuantity() = runBlocking {
-        database.outboxReconciliationDao().insert(
-            record(entityType = "STOCK", action = "SET")
-        )
+        seed(record(entityType = "STOCK", action = "SET"))
         val stock = OutboxReplacementPreparationService.Input.StockSet(
             productId = uuid(30), storeId = "A1", absoluteQuantity = -1
         )
