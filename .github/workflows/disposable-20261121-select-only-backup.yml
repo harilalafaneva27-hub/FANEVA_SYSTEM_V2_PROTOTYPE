@@ -1,4 +1,4 @@
-name: FANEVA V2 Disposable 20261121 SELECT-only Encrypted Backup
+name: FANEVA V2 Disposable 20261121 Read-only Allowlist Encrypted Backup
 
 on:
   workflow_dispatch:
@@ -24,7 +24,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: faneva-v2-disposable-20261121-select-only-backup
+  group: faneva-v2-disposable-20261121-read-only-backup
   cancel-in-progress: false
 
 jobs:
@@ -43,6 +43,10 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
           node-version: "22.21.1"
+      - name: Run offline backup and restore fixture tests
+        run: |
+          set -euo pipefail
+          python3 scripts/test-d1-select-only-backup.py
       - name: Validate exact safety target
         env:
           CLOUDFLARE_ACCOUNT_ID: ${{ vars.FANEVA_V2_STAGING_ACCOUNT_ID }}
@@ -60,7 +64,7 @@ jobs:
           [[ "$CLOUDFLARE_ACCOUNT_ID" == "b348dbb1c44604771fe12727de99b560" ]]
           command -v gpg >/dev/null
           python3 --version
-      - name: Export through SELECT-only D1 Query API and verify local SQLite
+      - name: Export through read-only allowlist D1 Query API and verify local SQLite
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_D1_READ_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ vars.FANEVA_V2_STAGING_ACCOUNT_ID }}
@@ -90,12 +94,12 @@ jobs:
           cmp --silent "$BACKUP_OUTPUT" "$verify"
           sha256sum "$encrypted" > "$RUNNER_TEMP/SHA256SUMS"
           (cd "$RUNNER_TEMP" && sha256sum --check SHA256SUMS)
-          printf 'D1_BACKUP_NAME=faneva-v2-disposable-20261121\nD1_BACKUP_ID=6463c2a0-62bd-4ca7-834c-e5fedd8e5d98\nMODE=SELECT_ONLY\nENCRYPTION=GPG_AES256\n' > "$RUNNER_TEMP/IDENTITY.txt"
+          printf 'D1_BACKUP_NAME=faneva-v2-disposable-20261121\nD1_BACKUP_ID=6463c2a0-62bd-4ca7-834c-e5fedd8e5d98\nMODE=READ_ONLY_ALLOWLIST\nENCRYPTION=GPG_AES256\n' > "$RUNNER_TEMP/IDENTITY.txt"
           rm -f "$passfile" "$verify" "$BACKUP_OUTPUT" "$BACKUP_MANIFEST"
       - name: Upload encrypted backup and metadata only
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: faneva-v2-disposable-20261121-select-only-encrypted-backup-${{ github.run_id }}
+          name: faneva-v2-disposable-20261121-read-only-encrypted-backup-${{ github.run_id }}
           path: |
             ${{ runner.temp }}/faneva-v2-disposable-20261121.sql.gpg
             ${{ runner.temp }}/SHA256SUMS
