@@ -180,6 +180,39 @@ class OutboxReplacementPreparationServiceTest {
     }
 
     @Test
+    fun preparesValidStockSetAndDebtPaymentWithWorkerContractFields() = runBlocking {
+        seed(record(entityType = "STOCK", action = "SET"))
+        val stock = OutboxReplacementPreparationService.Input.StockSet(
+            productId = uuid(30), storeId = "A1", absoluteQuantity = 12
+        )
+        val stockPrepared = service().prepare(
+            "rec-1", readback("STOCK", "SET"), session(), stock
+        )
+        val stockRow = database.pendingSyncDao().getByIdempotencyKey(stockPrepared.idempotencyKey)
+        assertEquals("STOCK", stockRow?.entityType)
+        assertEquals("SET", stockRow?.action)
+        assertEquals(12, org.json.JSONObject(stockRow!!.payloadJson).getInt("quantity"))
+
+        seed(record(
+            id = "rec-2", entityType = "DEBT_PAYMENT", action = "CREATE"
+        ).copy(originalMutationId = uuid(40), originalIdempotencyKey = uuid(41)))
+        val debt = OutboxReplacementPreparationService.Input.DebtPayment(
+            customerId = uuid(42), storeId = "A2", amountMga = 25_000L,
+            paymentMethod = "CHEQUE", note = "Reçu vérifié"
+        )
+        val debtPrepared = service().prepare(
+            "rec-2", readback("DEBT_PAYMENT", "CREATE").copy(idempotencyKey = uuid(41)),
+            session(), debt
+        )
+        val debtRow = database.pendingSyncDao().getByIdempotencyKey(debtPrepared.idempotencyKey)
+        assertEquals("DEBT_PAYMENT", debtRow?.entityType)
+        assertEquals("CREATE", debtRow?.action)
+        val debtPayload = org.json.JSONObject(debtRow!!.payloadJson)
+        assertEquals(25_000L, debtPayload.getLong("amountMga"))
+        assertEquals("CHEQUE", debtPayload.getString("paymentMethod"))
+    }
+
+    @Test
     fun rejectsSecondReplacementAttemptAndInvalidAbsoluteStockQuantity() = runBlocking {
         seed(record(entityType = "STOCK", action = "SET"))
         val stock = OutboxReplacementPreparationService.Input.StockSet(
