@@ -17,22 +17,22 @@ import java.net.URI
  * applying a bootstrap or event page must be coordinated with UUID mappings,
  * server versions and the cursor in one Room transaction by the sync repository.
  */
-internal interface WorkerV1ReadGateway {
-    data class MutationReadback(
-        val idempotencyKey: String,
-        val entityType: String,
-        val action: String,
-        val status: String,
-        val error: String?,
-        val entityId: String?,
-        val version: Long?,
-        val serverCursor: Long?,
-        val serverVersion: Long?,
-        val sourceVersion: Long?,
-        val destinationVersion: Long?,
-        val createdAt: Long,
-    )
+data class WorkerMutationReadback(
+    val idempotencyKey: String,
+    val entityType: String,
+    val action: String,
+    val status: String,
+    val error: String?,
+    val entityId: String?,
+    val version: Long?,
+    val serverCursor: Long?,
+    val serverVersion: Long?,
+    val sourceVersion: Long?,
+    val destinationVersion: Long?,
+    val createdAt: Long,
+)
 
+internal interface WorkerV1ReadGateway {
     data class PullPage(
         val events: List<JSONObject>,
         val nextCursor: Long,
@@ -108,7 +108,7 @@ internal class WorkerV1ReadTransport(
     override suspend fun readMutation(
         baseUrl: String,
         idempotencyKey: String,
-    ): WorkerV1ReadGateway.MutationReadback {
+    ): WorkerMutationReadback {
         require(idempotencyKey.matches(Regex("[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89aAbB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}"))) {
             "WORKER_READBACK_IDEMPOTENCY_KEY_INVALID"
         }
