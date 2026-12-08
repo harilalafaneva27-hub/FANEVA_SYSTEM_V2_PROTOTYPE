@@ -207,3 +207,42 @@ data class TransferRequestEntity(
     val createdAt: Long,
     val completedAt: Long?
 )
+
+ 
+/**
+ * Durable audit ledger for a quarantined outbox mutation.
+ * Original mutation evidence is copied once and has no DAO update method.
+ */
+@Entity(
+    tableName = "outbox_reconciliation_records",
+    indices = [
+        Index(value = ["originalMutationId"], unique = true),
+        Index(value = ["replacementMutationId"], unique = true),
+        Index(value = ["replacementIdempotencyKey"], unique = true),
+        Index(value = ["state"])
+    ]
+)
+data class OutboxReconciliationEntity(
+    @PrimaryKey val reconciliationId: String,
+    val originalMutationId: String,
+    val originalEntityType: String,
+    val originalAction: String,
+    val originalPayloadJson: String,
+    val originalIdempotencyKey: String,
+    val originalStatus: String,
+    val originalLastError: String?,
+    val originalCreatedAt: Long,
+    val state: String = "OPEN",
+    val replacementMutationId: String? = null,
+    val replacementIdempotencyKey: String? = null,
+    val openedByUserId: String,
+    val openedByRole: String,
+    val openedReason: String,
+    val openedAt: Long,
+    val resolvedByUserId: String? = null,
+    val resolvedByRole: String? = null,
+    val resolutionReason: String? = null,
+    val resolutionEvidenceJson: String? = null,
+    val evidenceCursor: Long? = null,
+    val resolvedAt: Long? = null
+)
