@@ -1,5 +1,6 @@
 package com.example.data.repository
 
+import com.example.data.local.FanevaDatabase
 import com.example.data.local.dao.PendingSyncDao
 import com.example.data.local.dao.SyncCursorDao
 import com.example.data.local.entity.PendingSyncOperationEntity
@@ -94,6 +95,12 @@ interface SyncRepository {
     suspend fun triggerSync(): SyncPushResult
     suspend fun readbackQuarantinedMutation(mutationId: String): WorkerMutationReadback =
         error("WORKER_MUTATION_READBACK_UNSUPPORTED")
+    suspend fun prepareQuarantinedReplacement(
+        originalMutationId: String,
+        readback: WorkerMutationReadback,
+        input: OutboxReplacementPreparationService.Input,
+    ): OutboxReplacementPreparationService.Prepared =
+        error("WORKER_REPLACEMENT_PREPARATION_UNSUPPORTED")
     suspend fun purgeSyncedOperations()
     suspend fun setSimulatedNetwork(isOnline: Boolean)
     suspend fun setStagingUrl(url: String)
@@ -107,7 +114,8 @@ class SyncRepositoryImpl(
     private val deviceId: String = "android-client",
     private val workerV1Sync: WorkerV1SyncEngine? = null,
     private val workerBaseUrl: String = "",
-    private val workerSyncEnabled: Boolean = true
+    private val workerSyncEnabled: Boolean = true,
+    private val database: FanevaDatabase? = null,
 ) : SyncRepository {
     @Volatile private var workerSession: UserSession? = null
 
@@ -138,6 +146,27 @@ class SyncRepositoryImpl(
         val origin = cursor.stagingApiUrl.trim().ifBlank { workerBaseUrl.trim() }
         require(origin.isNotBlank()) { "WORKER_BASE_URL_REQUIRED" }
         return engine.readbackQuarantinedMutation(origin, mutationId, session)
+    }
+
+    override suspend fun prepareQuarantinedReplacement(
+        originalMutationId: String,
+        readback: WorkerMutationReadback,
+        input: OutboxReplacementPreparationService.Input,
+    ): OutboxReplacementPreparationService.Prepared {
+        require(workerSyncEnabled) { "WORKER_SYNC_DISABLED" }
+        val session = workerSession ?: error("WORKER_SESSION_REQUIRED")
+        require(session.role == com.example.domain.model.UserRole.ADMIN) {
+            "RECONCILIATION_ADMIN_REQUIRED"
+        }
+        val cursor = syncCursorDao.getCursor() ?: error("WORKER_SYNC_CURSOR_REQUIRED")
+        require(cursor.isSimulatedOnline) { "WORKER_READBACK_BLOCKED_OFFLINE" }
+        val db = database ?: error("WORKER_REPLACEMENT_DATABASE_REQUIRED")
+        val record = db.outboxReconciliationDao().getByOriginalMutationId(originalMutationId)
+            ?: error("RECONCILIATION_RECORD_NOT_FOUND")
+        return OutboxReplacementPreparationService(
+            database = db,
+            workerSyncEnabled = workerSyncEnabled,
+        ).prepare(record.reconciliationId, readback, session, input)
     }
 
     override suspend fun triggerSync(): SyncPushResult {
