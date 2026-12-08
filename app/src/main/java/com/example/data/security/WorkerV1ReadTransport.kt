@@ -30,6 +30,8 @@ data class WorkerMutationReadback(
     val sourceVersion: Long?,
     val destinationVersion: Long?,
     val createdAt: Long,
+    /** Local observation time; stale cached readbacks cannot authorize replacement preparation. */
+    val observedAtMs: Long = System.currentTimeMillis(),
 )
 
 internal interface WorkerV1ReadGateway {
