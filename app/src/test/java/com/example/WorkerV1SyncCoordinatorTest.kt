@@ -765,4 +765,80 @@ class WorkerV1SyncCoordinatorTest {
             .getByOriginalMutationId(rejectedMutationId)!!.reconciliationId)
     }
 
+    @Test fun quarantine_status_rolls_back_when_evidence_insert_fails() = runBlocking {
+        db.syncCursorDao().saveCursor(SyncCursorEntity(lastCursor = 0L))
+        seedPullIdentity()
+        val mutationId = UUID.randomUUID().toString()
+        val idempotencyKey = UUID.randomUUID().toString()
+        db.pendingSyncDao().insertOperation(
+            PendingSyncOperationEntity(
+                mutationId = mutationId,
+                entityType = "SALE",
+                action = "CREATE",
+                payloadJson = """{"saleId":"sale-rollback"}""",
+                idempotencyKey = idempotencyKey
+            )
+        )
+        db.openHelper.writableDatabase.execSQL(
+            """
+            CREATE TRIGGER reject_reconciliation_evidence
+            BEFORE INSERT ON outbox_reconciliation_records
+            BEGIN
+                SELECT RAISE(ABORT, 'TEST_LEDGER_INSERT_FAILURE');
+            END
+            """.trimIndent()
+        )
+        val push = object : WorkerV1PushGateway {
+            override suspend fun pushWithVersions(
+                url: String,
+                operations: List<PendingSyncOperationEntity>,
+                expectedVersions: Map<String, Long>
+            ) = WorkerV1PushGateway.Outcome(
+                appliedKeys = emptySet(),
+                rejected = mapOf(idempotencyKey to "VERSION_CONFLICT"),
+                nextCursor = 0L
+            )
+            override suspend fun push(
+                url: String,
+                operations: List<PendingSyncOperationEntity>
+            ) = error("Expected protocol-v1 version-aware push")
+        }
+        val read = object : WorkerV1ReadGateway {
+            override suspend fun pull(
+                baseUrl: String,
+                afterCursor: Long,
+                limit: Int,
+                storeId: String?,
+                throughCursor: Long?
+            ) = WorkerV1ReadGateway.PullPage(
+                events = emptyList(),
+                nextCursor = afterCursor,
+                highWatermark = afterCursor,
+                hasMore = false,
+                raw = JSONObject()
+            )
+            override suspend fun bootstrap(baseUrl: String, storeId: String?) =
+                error("Unexpected bootstrap")
+        }
+        val coordinator = WorkerV1SyncCoordinator(
+            context = ApplicationProvider.getApplicationContext(),
+            database = db,
+            configuredBaseUrl = "https://worker.example.test",
+            pushTransport = push,
+            readTransport = read
+        )
+
+        val result = coordinator.sync("https://worker.example.test", session())
+
+        assertTrue(result is SyncPushResult.PartialError)
+        val savedOperation = db.pendingSyncDao().getPendingOperationsSnapshot().single()
+        assertEquals("FAILED", savedOperation.status)
+        assertEquals(1, savedOperation.retryCount)
+        assertEquals(
+            null,
+            db.outboxReconciliationDao().getByOriginalMutationId(mutationId)
+        )
+        assertTrue(db.outboxReconciliationDao().getOpenRecords().isEmpty())
+    }
+
 }
