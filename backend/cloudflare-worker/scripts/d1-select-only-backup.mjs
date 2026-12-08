@@ -16,11 +16,11 @@ assert.ok(TOKEN && OUTPUT && MANIFEST);
 
 function readOnlyStatement(sql) {
   const s = sql.trim();
-  const pragma = /^PRAGMA\\s+table_xinfo\\("((?:""|[^"])*)"\\)$/i.exec(s);
+  const pragma = /^PRAGMA\s+table_xinfo\\("((?:""|[^"])*)"\\)$/i.exec(s);
   if (pragma) return "pragma-table-xinfo";
-  assert.match(s, /^SELECT\\b/i, "Only SELECT or the exact PRAGMA table_xinfo form is allowed against D1");
-  assert.ok(!s.includes(";") && !/--|\\*\\//.test(s), "Multiple statements/comments forbidden");
-  assert.doesNotMatch(s, /\\b(INSERT|UPDATE|DELETE|REPLACE|DROP|ALTER|CREATE|TRUNCATE|VACUUM|ATTACH|DETACH|REINDEX|PRAGMA)\\b/i,
+  assert.match(s, /^SELECT\b/i, "Only SELECT or the exact PRAGMA table_xinfo form is allowed against D1");
+  assert.ok(!s.includes(";") && !/--|\*\//.test(s), "Multiple statements/comments forbidden");
+  assert.doesNotMatch(s, /\b(INSERT|UPDATE|DELETE|REPLACE|DROP|ALTER|CREATE|TRUNCATE|VACUUM|ATTACH|DETACH|REINDEX|PRAGMA)\b/i,
     "Mutating/stateful SQL forbidden");
   return "select";
 }
