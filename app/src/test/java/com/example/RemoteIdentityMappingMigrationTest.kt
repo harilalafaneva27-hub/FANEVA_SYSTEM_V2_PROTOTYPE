@@ -12,6 +12,7 @@ import com.example.data.local.MIGRATION_4_5
 import com.example.data.local.MIGRATION_5_6
 import com.example.data.local.MIGRATION_6_7
 import com.example.data.local.MIGRATION_7_8
+import com.example.data.local.MIGRATION_8_9
 import com.example.data.repository.RemoteIdentityMappingStore
 import com.example.data.local.entity.RemoteEntityIdentityEntity
 import org.json.JSONArray
@@ -125,9 +126,9 @@ class RemoteIdentityMappingMigrationTest {
     }
 
     @Test
-    fun `migration 4 to 5 preserves local data and does not invent legacy UUIDs`() {
+    fun `migration 4 to 9 preserves local data and does not invent legacy UUIDs`() {
         val context = ApplicationProvider.getApplicationContext<Context>()
-        val dbName = "remote_identity_migration_4_5_test.db"
+        val dbName = "remote_identity_migration_4_9_test.db"
         context.deleteDatabase(dbName)
         createVersion4Database(context, dbName)
 
@@ -142,12 +143,13 @@ class RemoteIdentityMappingMigrationTest {
             MIGRATION_4_5,
             MIGRATION_5_6,
             MIGRATION_6_7,
-            MIGRATION_7_8
+            MIGRATION_7_8,
+            MIGRATION_8_9
         ).build()
 
         try {
             val db = roomDb.openHelper.writableDatabase
-            assertEquals(8, db.version)
+            assertEquals(9, db.version)
 
             db.query("SELECT id, code FROM products WHERE id = 7").use {
                 assertTrue(it.moveToFirst())
@@ -195,6 +197,10 @@ class RemoteIdentityMappingMigrationTest {
 
             db.query("SELECT name FROM sqlite_master WHERE type='table' AND name='remote_entity_server_versions'").use {
                 assertTrue("Server version table missing after 6→7", it.moveToFirst())
+            }
+            db.query("SELECT COUNT(*) FROM outbox_reconciliation_records").use {
+                assertTrue(it.moveToFirst())
+                assertEquals("Migration must not fabricate reconciliation records", 0, it.getInt(0))
             }
 
             runBlocking {

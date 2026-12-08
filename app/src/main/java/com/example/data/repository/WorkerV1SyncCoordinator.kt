@@ -4,6 +4,7 @@ import androidx.room.withTransaction
 import android.content.Context
 import com.example.data.local.FanevaDatabase
 import com.example.data.local.entity.PendingSyncOperationEntity
+import com.example.data.local.entity.OutboxReconciliationEntity
 import com.example.data.local.entity.SyncCursorEntity
 import com.example.data.security.WorkerSyncTransport
 import com.example.data.security.WorkerV1PushGateway
@@ -65,8 +66,12 @@ internal class WorkerV1SyncCoordinator(
             // First contact: bootstrap is the only safe way to establish server UUID mappings.
             if (identityCount == 0) {
                 require(cursor.lastCursor == 0L) { "BOOTSTRAP_REQUIRED_CURSOR_NOT_ZERO" }
-                require(outboxSnapshot.none { it.status in setOf("PENDING", "SYNCING", "FAILED", "CONFLICT", "REJECTED") }) {
-                    "BOOTSTRAP_BLOCKED_PENDING_OUTBOX"
+                val unresolvedReconciliations = database.outboxReconciliationDao().getOpenRecords()
+                require(
+                    outboxSnapshot.none { it.status in setOf("PENDING", "SYNCING", "FAILED", "CONFLICT", "REJECTED") } &&
+                        unresolvedReconciliations.isEmpty()
+                ) {
+                    "BOOTSTRAP_BLOCKED_PENDING_OUTBOX_OR_RECONCILIATION"
                 }
                 val snapshot = readTransport.bootstrap(origin)
                 require(snapshot.storeIds.toSet() == session.allowedStoreIds) {
@@ -134,11 +139,46 @@ internal class WorkerV1SyncCoordinator(
                                     // A deterministic server result is not a transport retry.
                                     // Replaying the same idempotency key would return the cached rejection forever.
                                     val quarantinedStatus = if (rejection == "VERSION_CONFLICT") "CONFLICT" else "REJECTED"
-                                    pendingDao.updateOperation(operation.copy(
+                                    val quarantinedOperation = operation.copy(
                                         status = quarantinedStatus,
                                         retryCount = operation.retryCount + 1,
                                         lastError = rejection
-                                    ))
+                                    )
+                                    // The quarantine status and immutable evidence must commit together.
+                                    // A retry may encounter an existing record; verify it rather than
+                                    // replacing or silently changing the original evidence.
+                                    val ledgerDao = database.outboxReconciliationDao()
+                                    val existingEvidence = ledgerDao.getByOriginalMutationId(operation.mutationId)
+                                    if (existingEvidence == null) {
+                                        ledgerDao.insert(
+                                            OutboxReconciliationEntity(
+                                                reconciliationId = java.util.UUID.randomUUID().toString(),
+                                                originalMutationId = operation.mutationId,
+                                                originalEntityType = operation.entityType,
+                                                originalAction = operation.action,
+                                                originalPayloadJson = operation.payloadJson,
+                                                originalIdempotencyKey = operation.idempotencyKey,
+                                                originalStatus = quarantinedStatus,
+                                                originalLastError = rejection,
+                                                originalCreatedAt = operation.createdAt,
+                                                openedByUserId = session.id,
+                                                openedByRole = session.role.name,
+                                                openedReason = rejection,
+                                                openedAt = now
+                                            )
+                                        )
+                                    } else {
+                                        require(
+                                            existingEvidence.originalEntityType == operation.entityType &&
+                                                existingEvidence.originalAction == operation.action &&
+                                                existingEvidence.originalPayloadJson == operation.payloadJson &&
+                                                existingEvidence.originalIdempotencyKey == operation.idempotencyKey &&
+                                                existingEvidence.originalStatus == quarantinedStatus &&
+                                                existingEvidence.originalLastError == rejection &&
+                                                existingEvidence.originalCreatedAt == operation.createdAt
+                                        ) { "OUTBOX_RECONCILIATION_EVIDENCE_MISMATCH" }
+                                    }
+                                    pendingDao.updateOperation(quarantinedOperation)
                                     batchFailed++
                                 }
                                 else -> error("WORKER_PUSH_RESULT_INCOMPLETE")

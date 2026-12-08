@@ -12,6 +12,7 @@ import com.example.data.local.MIGRATION_4_5
 import com.example.data.local.MIGRATION_5_6
 import com.example.data.local.MIGRATION_6_7
 import com.example.data.local.MIGRATION_7_8
+import com.example.data.local.MIGRATION_8_9
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
@@ -183,7 +184,7 @@ class RoomMigrationIntegrationTest {
     }
 
     @Test
-    fun roomAutomaticallyMigratesVersion2ToVersion7AndPreservesData() {
+    fun roomAutomaticallyMigratesVersion2ToVersion9AndPreservesData() {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val dbName = "room_migration_integration_test.db"
 
@@ -202,14 +203,15 @@ class RoomMigrationIntegrationTest {
                 MIGRATION_4_5,
                 MIGRATION_5_6,
                 MIGRATION_6_7,
-                MIGRATION_7_8
+                MIGRATION_7_8,
+                MIGRATION_8_9
             )
             .build()
 
         try {
             // Opening the database triggers Room migrations and schema validation.
             val db = roomDb.openHelper.writableDatabase
-            assertEquals("Database version", 8, db.version)
+            assertEquals("Database version", 9, db.version)
 
             val accountColumns = mutableSetOf<String>()
             db.query("PRAGMA table_info(auth_accounts)").use { cursor ->
@@ -330,6 +332,22 @@ class RoomMigrationIntegrationTest {
 
             db.query("SELECT name FROM sqlite_master WHERE type='table' AND name='remote_entity_server_versions'").use { cursor ->
                 assertTrue("remote_entity_server_versions table missing", cursor.moveToFirst())
+            }
+            db.query("SELECT name FROM sqlite_master WHERE type='table' AND name='outbox_reconciliation_records'").use { cursor ->
+                assertTrue("outbox_reconciliation_records table missing", cursor.moveToFirst())
+            }
+            db.query("PRAGMA table_info(outbox_reconciliation_records)").use { cursor ->
+                val columns = mutableSetOf<String>()
+                while (cursor.moveToNext()) columns.add(cursor.getString(1))
+                assertTrue(columns.contains("originalPayloadJson"))
+                assertTrue(columns.contains("originalIdempotencyKey"))
+                assertTrue(columns.contains("replacementMutationId"))
+                assertTrue(columns.contains("resolutionEvidenceJson"))
+                assertTrue(columns.contains("evidenceCursor"))
+            }
+            db.query("SELECT COUNT(*) FROM outbox_reconciliation_records").use { cursor ->
+                assertTrue(cursor.moveToFirst())
+                assertEquals("Migration must not invent reconciliation history", 0, cursor.getInt(0))
             }
 
             val debtPaymentColumns = mutableSetOf<String>()
