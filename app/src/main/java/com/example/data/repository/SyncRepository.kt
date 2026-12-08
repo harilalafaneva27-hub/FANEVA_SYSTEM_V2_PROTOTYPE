@@ -127,6 +127,7 @@ class SyncRepositoryImpl(
     override suspend fun readbackQuarantinedMutation(
         mutationId: String
     ): WorkerMutationReadback {
+        require(workerSyncEnabled) { "WORKER_SYNC_DISABLED" }
         val session = workerSession ?: error("WORKER_SESSION_REQUIRED")
         require(session.role == com.example.domain.model.UserRole.ADMIN) {
             "RECONCILIATION_ADMIN_REQUIRED"
