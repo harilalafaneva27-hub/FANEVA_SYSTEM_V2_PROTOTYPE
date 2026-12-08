@@ -242,13 +242,13 @@ internal fun parseMutationReadback(
         val value = result.opt(name)
         require(value is Number) { "WORKER_READBACK_" + name.uppercase() + "_INVALID" }
         val number = value.toDouble()
-        require(number.isFinite() && number >= 0.0 && number <= Long.MAX_VALUE.toDouble() &&
+        require(number.isFinite() && number >= 0.0 && number <= 9007199254740991.0 &&
             number % 1.0 == 0.0) { "WORKER_READBACK_" + name.uppercase() + "_INVALID" }
         return number.toLong()
     }
     val createdAtValue = response.opt("createdAt")
     require(createdAtValue is Number && createdAtValue.toDouble().isFinite() &&
-        createdAtValue.toDouble() >= 0.0 && createdAtValue.toDouble() % 1.0 == 0.0) {
+        createdAtValue.toDouble() >= 0.0 && createdAtValue.toDouble() <= 9007199254740991.0 && createdAtValue.toDouble() % 1.0 == 0.0) {
         "WORKER_READBACK_CREATED_AT_INVALID"
     }
     return WorkerV1ReadGateway.MutationReadback(
