@@ -114,6 +114,9 @@ class OutboxReplacementPreparationService(
         session: UserSession,
         input: LocalInput,
     ): Prepared {
+        require(workerSyncEnabled) { "WORKER_SYNC_DISABLED" }
+        require(session.role == UserRole.ADMIN) { "RECONCILIATION_ADMIN_REQUIRED" }
+        require(session.id.isNotBlank()) { "RECONCILIATION_ACTOR_REQUIRED" }
         suspend fun productId(localId: Long): String {
             require(localId > 0L) { "REPLACEMENT_LOCAL_PRODUCT_ID_INVALID" }
             return database.remoteEntityIdentityDao()
