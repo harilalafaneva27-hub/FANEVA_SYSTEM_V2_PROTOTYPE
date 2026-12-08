@@ -33,6 +33,22 @@ internal interface WorkerV1ReadGateway {
         val storeIds: List<String>,
         val raw: JSONObject,
     )
+    /** Minimal allowlisted terminal result; never contains the original mutation payload. */
+    data class MutationReadback(
+        val idempotencyKey: String,
+        val entityType: String,
+        val action: String,
+        val status: String,
+        val error: String?,
+        val entityId: String?,
+        val version: Long?,
+        val serverCursor: Long?,
+        val serverVersion: Long?,
+        val sourceVersion: Long?,
+        val destinationVersion: Long?,
+        val createdAt: Long,
+    )
+    suspend fun readbackMutation(baseUrl: String, idempotencyKey: String): MutationReadback
     suspend fun pull(
         baseUrl: String,
         afterCursor: Long,
@@ -50,6 +66,22 @@ internal class WorkerV1ReadTransport(
 ) : WorkerV1ReadGateway {
     private val sessions = WorkerSessionStore(context.applicationContext)
     private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
+
+    override suspend fun readbackMutation(
+        baseUrl: String,
+        idempotencyKey: String,
+    ): WorkerV1ReadGateway.MutationReadback {
+        require(idempotencyKey.matches(Regex("(?i)^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"))) {
+            "WORKER_READBACK_IDEMPOTENCY_KEY_INVALID"
+        }
+        // The server looks up the original mutation under this exact device identity.
+        // It independently authorizes the active ADMIN session and all original store scopes.
+        val body = JSONObject()
+            .put("originalDeviceId", signer.identity().deviceId)
+            .put("idempotencyKey", idempotencyKey)
+        val response = post(baseUrl, "/v1/sync/mutations/readback", body)
+        return parseMutationReadback(response, idempotencyKey)
+    }
 
     override suspend fun pull(
         baseUrl: String,
@@ -162,4 +194,63 @@ internal class WorkerV1ReadTransport(
         }
         return normalized
     }
+}
+
+/** Strictly parse the Worker readback allowlist and reject payload-bearing responses. */
+internal fun parseMutationReadback(
+    response: JSONObject,
+    expectedIdempotencyKey: String,
+): WorkerV1ReadGateway.MutationReadback {
+    val status = response.optString("status")
+    require(status in setOf("APPLIED", "REJECTED", "CONFLICT")) {
+        "WORKER_READBACK_STATUS_INVALID"
+    }
+    val idempotencyKey = response.optString("idempotencyKey")
+    require(idempotencyKey == expectedIdempotencyKey) {
+        "WORKER_READBACK_IDEMPOTENCY_KEY_MISMATCH"
+    }
+    val entityType = response.optString("entityType")
+    require(entityType in setOf("PRODUCT", "CUSTOMER", "CUSTOMER_ACCOUNT", "STOCK", "SALE", "TRANSFER", "DEBT_PAYMENT")) {
+        "WORKER_READBACK_ENTITY_TYPE_INVALID"
+    }
+    val action = response.optString("action")
+    require(action in setOf("UPSERT", "SET", "CREATE")) { "WORKER_READBACK_ACTION_INVALID" }
+    val result = response.optJSONObject("result") ?: error("WORKER_READBACK_RESULT_MISSING")
+    require(!result.has("payload") && !result.has("originalPayload") && !result.has("request")) {
+        "WORKER_READBACK_PAYLOAD_FORBIDDEN"
+    }
+    require(result.optString("idempotencyKey") == expectedIdempotencyKey &&
+        result.optString("status") == status) {
+        "WORKER_READBACK_RESULT_MISMATCH"
+    }
+    fun optionalString(key: String): String? {
+        if (!result.has(key) || result.isNull(key)) return null
+        return result.optString(key).also { require(it.length <= 128) { "WORKER_READBACK_FIELD_INVALID" } }
+    }
+    fun optionalLong(key: String): Long? {
+        if (!result.has(key) || result.isNull(key)) return null
+        val raw = result.get(key)
+        require(raw is Number) { "WORKER_READBACK_FIELD_INVALID" }
+        val value = raw.toDouble()
+        require(value.isFinite() && value >= 0.0 && value <= Long.MAX_VALUE.toDouble() && value % 1.0 == 0.0) {
+            "WORKER_READBACK_FIELD_INVALID"
+        }
+        return raw.toLong()
+    }
+    val createdAt = response.optLong("createdAt", -1L)
+    require(createdAt >= 0L) { "WORKER_READBACK_CREATED_AT_INVALID" }
+    return WorkerV1ReadGateway.MutationReadback(
+        idempotencyKey = idempotencyKey,
+        entityType = entityType,
+        action = action,
+        status = status,
+        error = optionalString("error"),
+        entityId = optionalString("entityId"),
+        version = optionalLong("version"),
+        serverCursor = optionalLong("serverCursor"),
+        serverVersion = optionalLong("serverVersion"),
+        sourceVersion = optionalLong("sourceVersion"),
+        destinationVersion = optionalLong("destinationVersion"),
+        createdAt = createdAt,
+    )
 }
