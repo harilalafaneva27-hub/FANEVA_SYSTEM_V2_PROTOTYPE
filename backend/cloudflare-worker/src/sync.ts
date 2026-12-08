@@ -269,7 +269,7 @@ export async function syncPush(request: Request, env: SyncEnv): Promise<Response
       SELECT ?,?,?,?,?,?,?,'APPLIED',json_set(?,'$.serverCursor',(SELECT MAX(cursor) FROM sync_events WHERE event_id IN (${eventIds.map(()=>"?").join(",")}))),
         (SELECT MAX(cursor) FROM sync_events WHERE event_id IN (${eventIds.map(()=>"?").join(",")})),?,?
       WHERE EXISTS(SELECT 1 FROM sync_events WHERE event_id IN (${eventIds.map(()=>"?").join(",")}))`)
-      .bind(id("mut_"),m.idempotencyKey,session.principalId,session.deviceId,hash,m.entityType,m.action,responseJson,...eventIds,...eventIds,JSON.stringify(JSON.parse(trustedMutationScopeJson(m,session) ?? "null")),Math.floor(Date.now()/1000),...eventIds));
+      .bind(id("mut_"),m.idempotencyKey,session.principalId,session.deviceId,hash,m.entityType,m.action,responseJson,...eventIds,...eventIds,trustedMutationScopeJson(m,session),Math.floor(Date.now()/1000),...eventIds));
     try {
       const batch = await env.DB.batch(statements);
       const applied = (batch[0]?.meta.changes ?? 0) === 1 && (batch[batch.length-1]?.meta.changes ?? 0) === 1;
