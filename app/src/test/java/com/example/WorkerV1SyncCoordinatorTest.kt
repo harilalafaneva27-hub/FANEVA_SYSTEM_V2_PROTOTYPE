@@ -20,6 +20,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -834,10 +835,7 @@ class WorkerV1SyncCoordinatorTest {
         val savedOperation = db.pendingSyncDao().getPendingOperationsSnapshot().single()
         assertEquals("FAILED", savedOperation.status)
         assertEquals(1, savedOperation.retryCount)
-        assertEquals(
-            null,
-            db.outboxReconciliationDao().getByOriginalMutationId(mutationId)
-        )
+        assertNull(db.outboxReconciliationDao().getByOriginalMutationId(mutationId))
         assertTrue(db.outboxReconciliationDao().getOpenRecords().isEmpty())
     }
 
