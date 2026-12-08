@@ -58,7 +58,7 @@ internal interface WorkerV1ReadGateway {
     suspend fun bootstrap(baseUrl: String, storeId: String? = null): BootstrapSnapshot
 
     /** Read-only, server-authoritative lookup of one mutation previously sent by this device. */
-    suspend fun readMutation(baseUrl: String, idempotencyKey: String): MutationReadback =
+    suspend fun readMutation(baseUrl: String, idempotencyKey: String): WorkerMutationReadback =
         error("WORKER_MUTATION_READBACK_UNSUPPORTED")
 }
 
