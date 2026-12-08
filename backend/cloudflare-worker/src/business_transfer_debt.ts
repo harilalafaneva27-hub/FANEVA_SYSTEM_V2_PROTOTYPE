@@ -155,7 +155,7 @@ export async function applyBusinessTransfer(
     env.DB.prepare(`INSERT INTO sync_mutations(mutation_id,idempotency_key,principal_id,device_id,request_sha256_hex,entity_type,action,status,response_json,server_cursor,store_scope_json,created_at)
       SELECT ?1,?2,?3,?4,?5,'TRANSFER','CREATE','APPLIED',
         json_set(?6,'$.serverCursor',(SELECT MAX(cursor) FROM sync_events WHERE event_id IN (?7,?8))),
-        (SELECT MAX(cursor) FROM sync_events WHERE event_id IN (?7,?8)),?9
+        (SELECT MAX(cursor) FROM sync_events WHERE event_id IN (?7,?8)),?9,?10
       WHERE (SELECT COUNT(*) FROM sync_events WHERE event_id IN (?7,?8))=2`)
       .bind(opaqueId("mut_"),mutation.idempotencyKey,session.principalId,session.deviceId,hash,JSON.stringify(response),eventIds[0],eventIds[1],JSON.stringify([p.fromStoreId,p.toStoreId].sort()),now)
   );
