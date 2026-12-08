@@ -12,6 +12,7 @@ on:
     branches:
       - "test/disposable-d1-backup-fixtures"
     paths:
+      - "backend/cloudflare-worker/scripts/mock-d1-api.mjs"
       - "backend/cloudflare-worker/scripts/d1-select-only-backup.mjs"
       - "backend/cloudflare-worker/scripts/verify-d1-select-only-backup.py"
       - "backend/cloudflare-worker/scripts/test-d1-select-only-backup.py"
