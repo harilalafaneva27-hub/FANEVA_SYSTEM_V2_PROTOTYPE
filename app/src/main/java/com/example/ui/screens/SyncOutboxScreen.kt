@@ -298,6 +298,25 @@ fun SyncOutboxScreen(
                                 ) {
                                     HorizontalDivider()
                                     Spacer(modifier = Modifier.height(6.dp))
+                                    if (op.status == "CONFLICT" || op.status == "REJECTED") {
+                                        Text(
+                                            text = if (op.status == "CONFLICT")
+                                                "Conflit serveur : cette mutation est mise en quarantaine et ne sera pas renvoyée automatiquement. Réconciliation nécessaire avant toute nouvelle opération."
+                                            else
+                                                "Rejet serveur : cette mutation est conservée et ne sera pas renvoyée automatiquement. Corriger la cause avant de créer une nouvelle opération.",
+                                            color = FanevaRed,
+                                            fontSize = 11.sp
+                                        )
+                                        Spacer(modifier = Modifier.height(6.dp))
+                                    }
+                                    if (!op.lastError.isNullOrBlank()) {
+                                        Text(
+                                            text = "Dernière erreur : ${op.lastError}",
+                                            color = MaterialTheme.colorScheme.error,
+                                            fontSize = 11.sp
+                                        )
+                                        Spacer(modifier = Modifier.height(6.dp))
+                                    }
                                     Text("Payload JSON :", fontWeight = FontWeight.SemiBold, fontSize = 11.sp)
                                     Surface(
                                         shape = RoundedCornerShape(6.dp),
