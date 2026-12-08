@@ -62,12 +62,104 @@ class OutboxReplacementPreparationService(
         ) : Input
     }
 
+    /** UI-safe draft shape: callers select local rows, never type server UUIDs. */
+    sealed interface LocalInput {
+        data class Sale(
+            val saleId: String,
+            val saleNumber: String,
+            val storeId: String,
+            val saleType: String,
+            val customerLocalId: Long?,
+            val paidAmountMga: Long,
+            val paymentMethod: String,
+            val items: List<LocalSaleItem>,
+        ) : LocalInput
+        data class LocalSaleItem(val productLocalId: Long, val quantity: Int)
+        data class Transfer(
+            val transferId: String,
+            val productLocalId: Long,
+            val fromStoreId: String,
+            val toStoreId: String,
+            val quantity: Int,
+            val reason: String,
+        ) : LocalInput
+        data class StockSet(
+            val productLocalId: Long,
+            val storeId: String,
+            val absoluteQuantity: Int,
+        ) : LocalInput
+        data class DebtPayment(
+            val customerLocalId: Long,
+            val storeId: String,
+            val amountMga: Long,
+            val paymentMethod: String,
+            val note: String,
+        ) : LocalInput
+    }
+
     data class Prepared(
         val mutationId: String,
         val idempotencyKey: String,
         val entityType: String,
         val action: String,
     )
+
+    /**
+     * Resolves local selections through immutable, server-issued identity mappings.
+     * Missing mappings fail closed; local numeric IDs are never serialized to Worker.
+     */
+    suspend fun prepareFromLocalIds(
+        reconciliationId: String,
+        readback: WorkerMutationReadback,
+        session: UserSession,
+        input: LocalInput,
+    ): Prepared {
+        suspend fun productId(localId: Long): String {
+            require(localId > 0L) { "REPLACEMENT_LOCAL_PRODUCT_ID_INVALID" }
+            return database.remoteEntityIdentityDao()
+                .getByLocalId(com.example.data.local.entity.RemoteEntityIdentityEntity.PRODUCT, localId)
+                ?.serverId ?: error("REPLACEMENT_PRODUCT_SERVER_ID_MISSING")
+        }
+        suspend fun customerId(localId: Long): String {
+            require(localId > 0L) { "REPLACEMENT_LOCAL_CUSTOMER_ID_INVALID" }
+            return database.remoteEntityIdentityDao()
+                .getByLocalId(com.example.data.local.entity.RemoteEntityIdentityEntity.CUSTOMER, localId)
+                ?.serverId ?: error("REPLACEMENT_CUSTOMER_SERVER_ID_MISSING")
+        }
+        val resolved = when (input) {
+            is LocalInput.Sale -> Input.Sale(
+                saleId = input.saleId,
+                saleNumber = input.saleNumber,
+                storeId = input.storeId,
+                saleType = input.saleType,
+                customerId = input.customerLocalId?.let { customerId(it) },
+                paidAmountMga = input.paidAmountMga,
+                paymentMethod = input.paymentMethod,
+                items = input.items.map { Input.SaleItem(productId(it.productLocalId), it.quantity) },
+            )
+            is LocalInput.Transfer -> Input.Transfer(
+                transferId = input.transferId,
+                productId = productId(input.productLocalId),
+                fromStoreId = input.fromStoreId,
+                toStoreId = input.toStoreId,
+                quantity = input.quantity,
+                reason = input.reason,
+            )
+            is LocalInput.StockSet -> Input.StockSet(
+                productId = productId(input.productLocalId),
+                storeId = input.storeId,
+                absoluteQuantity = input.absoluteQuantity,
+            )
+            is LocalInput.DebtPayment -> Input.DebtPayment(
+                customerId = customerId(input.customerLocalId),
+                storeId = input.storeId,
+                amountMga = input.amountMga,
+                paymentMethod = input.paymentMethod,
+                note = input.note,
+            )
+        }
+        return prepare(reconciliationId, readback, session, resolved)
+    }
 
     suspend fun prepare(
         reconciliationId: String,
