@@ -8,6 +8,7 @@ import com.example.data.repository.AuthResult
 import com.example.data.repository.FanevaRepository
 import com.example.data.repository.SyncPushResult
 import com.example.data.repository.SyncRepository
+import com.example.data.security.WorkerV1ReadGateway
 import com.example.domain.model.*
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.*
@@ -26,6 +27,12 @@ data class ProductWithStock(
     val stocksByStore: Map<String, Int> // "A1" to 140, "A2" to 280, etc.
 )
 
+data class QuarantineReadbackUiState(
+    val isLoading: Boolean = false,
+    val readback: WorkerV1ReadGateway.MutationReadback? = null,
+    val error: String? = null
+)
+
 class FanevaViewModel(
     private val fanevaRepository: FanevaRepository,
     private val syncRepository: SyncRepository,
@@ -34,6 +41,11 @@ class FanevaViewModel(
 
     private val _authState = MutableStateFlow<AuthUiState>(AuthUiState.Loading)
     val authState: StateFlow<AuthUiState> = _authState.asStateFlow()
+
+    private val _quarantineReadbacks =
+        MutableStateFlow<Map<String, QuarantineReadbackUiState>>(emptyMap())
+    val quarantineReadbacks: StateFlow<Map<String, QuarantineReadbackUiState>> =
+        _quarantineReadbacks.asStateFlow()
     val workerConfigured: Boolean get() = authRepository.isWorkerConfigured
     val allowedStoreIds: Set<String> get() =
         (_authState.value as? AuthUiState.SignedIn)?.session?.allowedStoreIds.orEmpty()
@@ -578,6 +590,33 @@ class FanevaViewModel(
                 is SyncPushResult.PartialError -> "Avertissement : ${result.syncedCount} réussis, ${result.failedCount} échecs : ${result.error}"
             }
             onComplete(result)
+        }
+    }
+
+    fun readbackQuarantinedMutation(mutationId: String) {
+        val session = (_authState.value as? AuthUiState.SignedIn)?.session
+        if (session?.role != UserRole.ADMIN) {
+            _quarantineReadbacks.update {
+                it + (mutationId to QuarantineReadbackUiState(error = "Action réservée à l'ADMIN authentifié."))
+            }
+            return
+        }
+        viewModelScope.launch {
+            _quarantineReadbacks.update {
+                it + (mutationId to QuarantineReadbackUiState(isLoading = true))
+            }
+            try {
+                val result = syncRepository.readbackQuarantinedMutation(mutationId)
+                _quarantineReadbacks.update {
+                    it + (mutationId to QuarantineReadbackUiState(readback = result))
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                _quarantineReadbacks.update {
+                    it + (mutationId to QuarantineReadbackUiState(error = error.message ?: "WORKER_READBACK_FAILED"))
+                }
+            }
         }
     }
 
