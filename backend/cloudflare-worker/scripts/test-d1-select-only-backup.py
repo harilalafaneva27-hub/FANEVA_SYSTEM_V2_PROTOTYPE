@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Offline regression fixtures for the SELECT-only D1 backup verifier/export contract.
+"""Offline regression fixtures for the read-only allowlist D1 backup verifier/export contract.
 
 No network, Cloudflare credentials, or D1 database is used by this test.
 """
@@ -153,7 +153,7 @@ class BackupFixtureTests(unittest.TestCase):
             text=True, capture_output=True, check=False, env=env, timeout=30,
         )
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertIn("SELECT_ONLY_EXPORT=PASS", result.stdout)
+        self.assertIn("READ_ONLY_ALLOWLIST_EXPORT=PASS", result.stdout)
         self.assertIn("TWO_PASS_CONTENT_STABILITY=PASS", result.stdout)
         manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
         self.assertEqual(manifest["tables"]["records"], 2)
@@ -188,13 +188,41 @@ class BackupFixtureTests(unittest.TestCase):
         self.assertIn("sqlite_sequence changed during export", result.stderr)
         self.assertFalse(manifest_path.exists())
 
+    def test_mock_rejects_non_allowlisted_pragmas_and_mutations(self):
+        mock = ROOT / "mock-d1-api.mjs"
+        script = """
+const cases = [
+  "PRAGMA foreign_keys=ON",
+  "PRAGMA table_info(records)",
+  "DELETE FROM records",
+  "CREATE TABLE unsafe(id INTEGER)"
+];
+for (const sql of cases) {
+  const r = await fetch("https://api.cloudflare.com/client/v4/accounts/b348dbb1c44604771fe12727de99b560/d1/database/6463c2a0-62bd-4ca7-834c-e5fedd8e5d98/query", {
+    method: "POST", headers: {authorization: "Bearer fixture", "content-type": "application/json"},
+    body: JSON.stringify({sql})
+  });
+  if (r.status !== 400) throw new Error("unsafe statement was not rejected: " + sql);
+}
+const ok = await fetch("https://api.cloudflare.com/client/v4/accounts/b348dbb1c44604771fe12727de99b560/d1/database/6463c2a0-62bd-4ca7-834c-e5fedd8e5d98/query", {
+  method: "POST", headers: {authorization: "Bearer fixture", "content-type": "application/json"},
+  body: JSON.stringify({sql: 'PRAGMA table_xinfo("records")'})
+});
+if (ok.status !== 200) throw new Error("documented table_xinfo PRAGMA was rejected");
+"""
+        result = subprocess.run(
+            ["node", "--import", str(mock), "--input-type=module", "-e", script],
+            text=True, capture_output=True, check=False, timeout=30,
+        )
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
     def test_exporter_keeps_read_only_and_two_pass_guards(self):
         source = EXPORTER.read_text(encoding="utf-8")
-        self.assertIn("function selectOnly(sql)", source)
+        self.assertIn("function readOnlyStatement(sql)", source)
         self.assertIn("TWO_PASS_CONTENT_STABILITY=PASS", source)
         self.assertIn("D1 contents changed during export", source)
         self.assertIn("VIRTUAL\\s+TABLE", source)
-        self.assertIn("pragma_table_xinfo(", source)
+        self.assertIn('PRAGMA table_xinfo("' + " + qi(table.name) + " + '")', source)
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
