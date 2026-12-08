@@ -1,0 +1,53 @@
+name: Temporary Room schema artifact commit
+on:
+  push:
+    branches:
+      - feature/outbox-reconciliation-ledger
+    paths:
+      - .github/workflows/temporary-commit-room-schema.yml
+permissions:
+  actions: read
+  contents: write
+jobs:
+  commit-generated-schema:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout PR branch
+        uses: actions/checkout@v4
+        with:
+          ref: feature/outbox-reconciliation-ledger
+          fetch-depth: 0
+      - name: Download exact schema artifact from validated CI run
+        uses: actions/download-artifact@v4
+        with:
+          name: faneva-room-schema-v2
+          run-id: 48097643288
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          repository: ${{ github.repository }}
+          path: /tmp/room-schema
+      - name: Install and verify generated v9 schema
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p app/schemas/com.example.data.local.FanevaDatabase
+          unzip -p /tmp/room-schema/faneva-room-schema-v2.zip com.example.data.local.FanevaDatabase/9.json > app/schemas/com.example.data.local.FanevaDatabase/9.json
+          python - <<'PY'
+          import json, hashlib
+          p = "app/schemas/com.example.data.local.FanevaDatabase/9.json"
+          with open(p, "rb") as f:
+              raw = f.read()
+          data = json.loads(raw)
+          assert data["database"]["version"] == 9
+          assert data["database"]["identityHash"] == "4a76fe78f3ea186adc957c054c9db577"
+          assert len(data["database"]["entities"]) == 16
+          print("verified_bytes", len(raw), "sha256", hashlib.sha256(raw).hexdigest())
+          PY
+      - name: Commit generated schema
+        shell: bash
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add app/schemas/com.example.data.local.FanevaDatabase/9.json
+          git commit -m "chore(room): commit generated v9 schema"
+          git push origin HEAD:feature/outbox-reconciliation-ledger
