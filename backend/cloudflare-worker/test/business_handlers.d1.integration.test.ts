@@ -1211,17 +1211,27 @@ describe("signed mutation readback authorization and disclosure", () => {
     );
     const spki = new Uint8Array(await crypto.subtle.exportKey("spki", pair.publicKey));
     const deviceId = "dev_" + await sha256Hex(spki);
-    const principalId = "usr_" + uuid();
+    const existing = await db.prepare("SELECT principal_id FROM auth_principals WHERE role=?1 AND status='ACTIVE' LIMIT 1")
+      .bind(role).first<{ principal_id: string }>();
+    const principalId = existing?.principal_id ?? ("usr_" + uuid());
     await db.prepare("INSERT INTO device_registry (device_id,public_key_spki_b64url,key_algorithm,status,key_version,created_at) VALUES(?1,?2,'ECDSA_P256_SHA256','ACTIVE',1,?3)")
       .bind(deviceId, base64Url(spki), now).run();
-    await db.prepare("INSERT INTO auth_principals (principal_id,username_normalized,password_hash,status,created_at,role,display_name) VALUES(?1,?2,'test-hash','ACTIVE',?3,?4,'Readback integration test')")
-      .bind(principalId, principalId, now, role).run();
-    const token = await registerSession(principalId, deviceId, stores);
+    if (!existing) {
+      await db.prepare("INSERT INTO auth_principals (principal_id,username_normalized,password_hash,status,created_at,role,display_name) VALUES(?1,?2,'test-hash','ACTIVE',?3,?4,'Readback integration test')")
+        .bind(principalId, principalId, now, role).run();
+    }
+    for (const store of stores) {
+      await db.prepare("INSERT OR IGNORE INTO auth_store_grants (principal_id,store_id,granted_at,granted_by_principal_id) VALUES(?1,?2,?3,?1)")
+        .bind(principalId, store, now).run();
+    }
+    const token = await registerSession(principalId, deviceId, []);
     return { pair, deviceId, token, principalId };
   }
 
   async function seedMutation(principalId: string, scope: string | null, idempotencyKey = uuid()) {
     const originalDeviceId = "dev_" + "b".repeat(64);
+    await db.prepare("INSERT OR IGNORE INTO device_registry (device_id,public_key_spki_b64url,key_algorithm,status,key_version,created_at) VALUES(?1,'original-device-test-key','ECDSA_P256_SHA256','ACTIVE',1,?2)")
+      .bind(originalDeviceId, now).run();
     await db.prepare("INSERT INTO sync_mutations (mutation_id,idempotency_key,principal_id,device_id,request_sha256_hex,entity_type,action,status,response_json,store_scope_json,created_at) VALUES(?1,?2,?3,?4,?5,'TRANSFER','CREATE','APPLIED',?6,?7,?8)")
       .bind("mut_" + uuid().replace(/-/g, ""), idempotencyKey, principalId, originalDeviceId,
         "a".repeat(64),
