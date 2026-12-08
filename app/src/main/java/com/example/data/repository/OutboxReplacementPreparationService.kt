@@ -22,6 +22,7 @@ internal class OutboxReplacementPreparationService(
     private val database: FanevaDatabase,
     private val now: () -> Long = System::currentTimeMillis,
     private val newUuid: () -> String = { UUID.randomUUID().toString() },
+    private val workerSyncEnabled: Boolean = com.example.BuildConfig.WORKER_SYNC_ENABLED,
 ) {
     sealed interface Input {
         data class Sale(
@@ -74,6 +75,7 @@ internal class OutboxReplacementPreparationService(
         session: UserSession,
         input: Input,
     ): Prepared {
+        require(workerSyncEnabled) { "WORKER_SYNC_DISABLED" }
         require(session.role == UserRole.ADMIN) { "RECONCILIATION_ADMIN_REQUIRED" }
         require(session.id.isNotBlank()) { "RECONCILIATION_ACTOR_REQUIRED" }
         require(session.allowedStoreIds.isNotEmpty() &&
@@ -89,6 +91,9 @@ internal class OutboxReplacementPreparationService(
         WorkerV1BusinessMutationAdapter.toMutation(draft)
 
         return database.withTransaction {
+            val cursor = database.syncCursorDao().getCursor()
+                ?: error("WORKER_SYNC_CURSOR_REQUIRED")
+            require(cursor.isSimulatedOnline) { "WORKER_READBACK_BLOCKED_OFFLINE" }
             val dao = database.outboxReconciliationDao()
             val record: OutboxReconciliationEntity =
                 dao.getOpenRecords().firstOrNull { it.reconciliationId == reconciliationId }
