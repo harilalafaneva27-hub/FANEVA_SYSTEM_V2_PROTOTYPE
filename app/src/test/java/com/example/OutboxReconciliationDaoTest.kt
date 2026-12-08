@@ -56,6 +56,7 @@ class OutboxReconciliationDaoTest {
         dao.insert(record("rec-1", "mutation-1", "idem-1"))
 
         assertEquals(1, dao.attachReplacement("rec-1", "mutation-2", "idem-2"))
+        assertEquals(0, dao.attachReplacement("rec-1", "mutation-3", "idem-3"))
         val first = dao.markReplacementAcknowledged(
             reconciliationId = "rec-1",
             replacementMutationId = "mutation-2",
@@ -129,31 +130,23 @@ class OutboxReconciliationDaoTest {
     }
 
     @Test
+    @Test
     fun replacementMustUseNewMutationAndIdempotencyIdentifiers() = runBlocking {
         val dao = database.outboxReconciliationDao()
         dao.insert(record("rec-3", "mutation-5", "idem-5"))
+        assertEquals(1, dao.attachReplacement("rec-3", "mutation-6", "idem-6"))
 
         val sameMutation = dao.markReplacementAcknowledged(
-            reconciliationId = "rec-3",
-            replacementMutationId = "mutation-5",
-            replacementIdempotencyKey = "idem-new",
-            actorUserId = "admin-1",
-            actorRole = "ADMIN",
-            reason = "Invalid same mutation",
-            ackEvidenceJson = """{"status":"APPLIED"}""",
-            evidenceCursor = 1L,
-            resolvedAt = 500L
+            reconciliationId = "rec-3", replacementMutationId = "mutation-5",
+            replacementIdempotencyKey = "idem-6", actorUserId = "admin-1", actorRole = "ADMIN",
+            reason = "Invalid original mutation identifier", ackEvidenceJson = """{"status":"APPLIED"}""",
+            evidenceCursor = 1L, resolvedAt = 500L
         )
         val sameKey = dao.markReplacementAcknowledged(
-            reconciliationId = "rec-3",
-            replacementMutationId = "mutation-new",
-            replacementIdempotencyKey = "idem-5",
-            actorUserId = "admin-1",
-            actorRole = "ADMIN",
-            reason = "Invalid same idempotency key",
-            ackEvidenceJson = """{"status":"APPLIED"}""",
-            evidenceCursor = 1L,
-            resolvedAt = 501L
+            reconciliationId = "rec-3", replacementMutationId = "mutation-6",
+            replacementIdempotencyKey = "idem-5", actorUserId = "admin-1", actorRole = "ADMIN",
+            reason = "Invalid original idempotency key", ackEvidenceJson = """{"status":"APPLIED"}""",
+            evidenceCursor = 1L, resolvedAt = 501L
         )
 
         assertEquals(0, sameMutation)
