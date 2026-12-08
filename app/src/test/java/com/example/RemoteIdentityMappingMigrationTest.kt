@@ -13,7 +13,6 @@ import com.example.data.local.MIGRATION_5_6
 import com.example.data.local.MIGRATION_6_7
 import com.example.data.local.MIGRATION_7_8
 import com.example.data.local.MIGRATION_8_9
-import com.example.data.local.MIGRATION_8_9
 import com.example.data.repository.RemoteIdentityMappingStore
 import com.example.data.local.entity.RemoteEntityIdentityEntity
 import org.json.JSONArray
@@ -129,7 +128,7 @@ class RemoteIdentityMappingMigrationTest {
     @Test
     fun `migration 4 to 9 preserves local data and does not invent legacy UUIDs`() {
         val context = ApplicationProvider.getApplicationContext<Context>()
-        val dbName = "remote_identity_migration_4_5_test.db"
+        val dbName = "remote_identity_migration_4_9_test.db"
         context.deleteDatabase(dbName)
         createVersion4Database(context, dbName)
 
