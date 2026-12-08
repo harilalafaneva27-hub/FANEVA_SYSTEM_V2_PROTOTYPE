@@ -213,6 +213,57 @@ class OutboxReplacementPreparationServiceTest {
     }
 
     @Test
+    fun resolvesLocalProductAndCustomerIdsToServerUuidsBeforePreparingSale() = runBlocking {
+        seed(record())
+        database.remoteEntityIdentityDao().insertIfAbsent(
+            com.example.data.local.entity.RemoteEntityIdentityEntity(
+                entityType = com.example.data.local.entity.RemoteEntityIdentityEntity.PRODUCT,
+                localId = 77L, serverId = uuid(77), origin = "SERVER_IMPORTED"
+            )
+        )
+        database.remoteEntityIdentityDao().insertIfAbsent(
+            com.example.data.local.entity.RemoteEntityIdentityEntity(
+                entityType = com.example.data.local.entity.RemoteEntityIdentityEntity.CUSTOMER,
+                localId = 88L, serverId = uuid(88), origin = "SERVER_IMPORTED"
+            )
+        )
+        val localDraft = OutboxReplacementPreparationService.LocalInput.Sale(
+            saleId = uuid(50), saleNumber = "LOCAL-ID-MAPPED-001", storeId = "A1",
+            saleType = "CREDIT", customerLocalId = 88L, paidAmountMga = 0L,
+            paymentMethod = "ESPECES",
+            items = listOf(OutboxReplacementPreparationService.LocalInput.LocalSaleItem(77L, 2))
+        )
+
+        val prepared = service().prepareFromLocalIds("rec-1", readback(), session(), localDraft)
+        val row = database.pendingSyncDao().getByIdempotencyKey(prepared.idempotencyKey)!!
+        val payload = org.json.JSONObject(row.payloadJson)
+        assertEquals(uuid(88), payload.getString("customerId"))
+        assertEquals(uuid(77), payload.getJSONArray("items").getJSONObject(0).getString("productId"))
+        assertTrue(!row.payloadJson.contains("\"77\""))
+        assertTrue(!row.payloadJson.contains("\"88\""))
+        assertEquals(0, database.saleDao().countAll())
+    }
+
+    @Test
+    fun missingLocalServerIdentityFailsClosedWithoutCreatingReplacement() = runBlocking {
+        seed(record(entityType = "STOCK", action = "SET"))
+        val localDraft = OutboxReplacementPreparationService.LocalInput.StockSet(
+            productLocalId = 999L, storeId = "A1", absoluteQuantity = 4
+        )
+
+        val result = runCatching {
+            service().prepareFromLocalIds(
+                "rec-1", readback("STOCK", "SET"), session(), localDraft
+            )
+        }
+
+        assertTrue(result.isFailure)
+        assertTrue(result.exceptionOrNull()?.message?.contains("REPLACEMENT_PRODUCT_SERVER_ID_MISSING") == true)
+        assertTrue(database.pendingSyncDao().getPendingOperationsSnapshot().isEmpty())
+        assertNull(database.outboxReconciliationDao().getByOriginalMutationId(uuid(1))?.replacementMutationId)
+    }
+
+    @Test
     fun rejectsSecondReplacementAttemptAndInvalidAbsoluteStockQuantity() = runBlocking {
         seed(record(entityType = "STOCK", action = "SET"))
         val stock = OutboxReplacementPreparationService.Input.StockSet(
