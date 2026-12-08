@@ -43,6 +43,10 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
           node-version: "22.21.1"
+      - name: Run offline backup and restore fixture tests
+        run: |
+          set -euo pipefail
+          python3 scripts/test-d1-select-only-backup.py
       - name: Validate exact safety target
         env:
           CLOUDFLARE_ACCOUNT_ID: ${{ vars.FANEVA_V2_STAGING_ACCOUNT_ID }}
