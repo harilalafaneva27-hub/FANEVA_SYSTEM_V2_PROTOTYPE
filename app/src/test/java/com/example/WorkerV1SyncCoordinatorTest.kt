@@ -664,16 +664,20 @@ class WorkerV1SyncCoordinatorTest {
                 idempotencyKey = idempotencyKey
             )
         )
+        var pushCalls = 0
         val push = object : WorkerV1PushGateway {
             override suspend fun pushWithVersions(
                 url: String,
                 operations: List<PendingSyncOperationEntity>,
                 expectedVersions: Map<String, Long>
-            ) = WorkerV1PushGateway.Outcome(
-                appliedKeys = emptySet(),
-                rejected = mapOf(idempotencyKey to "VERSION_CONFLICT"),
-                nextCursor = 0L
-            )
+            ): WorkerV1PushGateway.Outcome {
+                pushCalls++
+                return WorkerV1PushGateway.Outcome(
+                    appliedKeys = emptySet(),
+                    rejected = mapOf(idempotencyKey to "VERSION_CONFLICT"),
+                    nextCursor = 0L
+                )
+            }
             override suspend fun push(
                 url: String,
                 operations: List<PendingSyncOperationEntity>
@@ -708,10 +712,16 @@ class WorkerV1SyncCoordinatorTest {
 
         assertTrue("A server rejection must produce a partial sync result", result is SyncPushResult.PartialError)
         val operation = db.pendingSyncDao().getPendingOperationsSnapshot().single()
-        assertEquals("FAILED", operation.status)
+        assertEquals("CONFLICT", operation.status)
         assertEquals(1, operation.retryCount)
         assertEquals("VERSION_CONFLICT", operation.lastError)
         assertEquals(0L, db.syncCursorDao().getCursor()!!.lastCursor)
+
+        // A later manual sync must not replay a deterministic conflict with the same key.
+        val secondResult = coordinator.sync("https://worker.example.test", session())
+        assertTrue(secondResult is SyncPushResult.PartialError)
+        assertEquals(1, pushCalls)
+        assertEquals("CONFLICT", db.pendingSyncDao().getPendingOperationsSnapshot().single().status)
     }
 
 }

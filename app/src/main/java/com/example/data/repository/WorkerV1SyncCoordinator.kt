@@ -38,14 +38,14 @@ internal class WorkerV1SyncCoordinator(
         }
         if (!initialCursor.isSimulatedOnline) {
             val count = pendingDao.getPendingOperationsSnapshot().count {
-                it.status == "PENDING" || it.status == "FAILED"
+                it.status in setOf("PENDING", "FAILED", "CONFLICT", "REJECTED")
             }
             return SyncPushResult.Offline(count, "Mode hors-ligne actif. Aucune requête Worker n'a été envoyée.")
         }
         val origin = baseUrl.trim().ifBlank { configuredBaseUrl.trim() }
         if (origin.isBlank()) {
             return SyncPushResult.ServerNotConfigured(
-                pendingDao.getPendingOperationsSnapshot().count { it.status == "PENDING" || it.status == "FAILED" },
+                pendingDao.getPendingOperationsSnapshot().count { it.status in setOf("PENDING", "FAILED", "CONFLICT", "REJECTED") },
                 "Origine HTTPS Worker non configurée."
             )
         }
@@ -57,6 +57,7 @@ internal class WorkerV1SyncCoordinator(
             val cursor = cursorDao.getCursor() ?: SyncCursorEntity()
             val outboxSnapshot = pendingDao.getPendingOperationsSnapshot()
             val legacyBlockedCount = outboxSnapshot.count { it.status == "BLOCKED_LEGACY_V2" }
+            val quarantinedCount = outboxSnapshot.count { it.status == "CONFLICT" || it.status == "REJECTED" }
             var pending = outboxSnapshot
                 .filter { it.status == "PENDING" || it.status == "FAILED" }
             val identityCount = database.remoteEntityIdentityDao().countAll()
@@ -64,7 +65,9 @@ internal class WorkerV1SyncCoordinator(
             // First contact: bootstrap is the only safe way to establish server UUID mappings.
             if (identityCount == 0) {
                 require(cursor.lastCursor == 0L) { "BOOTSTRAP_REQUIRED_CURSOR_NOT_ZERO" }
-                require(pending.isEmpty()) { "BOOTSTRAP_BLOCKED_PENDING_OUTBOX" }
+                require(outboxSnapshot.none { it.status in setOf("PENDING", "SYNCING", "FAILED", "CONFLICT", "REJECTED") }) {
+                    "BOOTSTRAP_BLOCKED_PENDING_OUTBOX"
+                }
                 val snapshot = readTransport.bootstrap(origin)
                 require(snapshot.storeIds.toSet() == session.allowedStoreIds) {
                     "BOOTSTRAP_STORE_GRANTS_MISMATCH"
@@ -127,10 +130,14 @@ internal class WorkerV1SyncCoordinator(
                                     batchAcknowledged++
                                 }
                                 in outcome.rejected.keys -> {
+                                    val rejection = outcome.rejected[operation.idempotencyKey].orEmpty()
+                                    // A deterministic server result is not a transport retry.
+                                    // Replaying the same idempotency key would return the cached rejection forever.
+                                    val quarantinedStatus = if (rejection == "VERSION_CONFLICT") "CONFLICT" else "REJECTED"
                                     pendingDao.updateOperation(operation.copy(
-                                        status = "FAILED",
+                                        status = quarantinedStatus,
                                         retryCount = operation.retryCount + 1,
-                                        lastError = outcome.rejected[operation.idempotencyKey]
+                                        lastError = rejection
                                     ))
                                     batchFailed++
                                 }
@@ -205,11 +212,11 @@ internal class WorkerV1SyncCoordinator(
                     acknowledgedCount, legacyBlockedCount,
                     "LEGACY_PROTOCOL_V2_OUTBOX_BLOCKED: old pending records are preserved; reconcile before manual resubmission."
                 )
-            } else if (failedCount == 0) {
+            } else if (failedCount + quarantinedCount == 0) {
                 SyncPushResult.Success(acknowledgedCount, pullCursor)
             } else {
                 SyncPushResult.PartialError(
-                    acknowledgedCount, failedCount,
+                    acknowledgedCount, failedCount + quarantinedCount,
                     "Nisy mutation nolavin'ny Worker; jereo ny antony ao amin'ny outbox."
                 )
             }

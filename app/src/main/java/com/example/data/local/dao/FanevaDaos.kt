@@ -220,7 +220,7 @@ interface PendingSyncDao {
     @Query("SELECT * FROM pending_sync_operations ORDER BY createdAt ASC, rowid ASC")
     suspend fun getPendingOperationsSnapshot(): List<PendingSyncOperationEntity>
 
-    @Query("SELECT COUNT(*) FROM pending_sync_operations WHERE status IN ('PENDING', 'SYNCING', 'FAILED')")
+    @Query("SELECT COUNT(*) FROM pending_sync_operations WHERE status IN ('PENDING', 'SYNCING', 'FAILED', 'CONFLICT', 'REJECTED')")
     fun getPendingCount(): Flow<Int>
 
     @Query("SELECT * FROM pending_sync_operations WHERE idempotencyKey = :idempotencyKey LIMIT 1")

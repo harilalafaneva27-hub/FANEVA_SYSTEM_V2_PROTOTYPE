@@ -126,7 +126,7 @@ class SyncRepositoryImpl(
         if (!workerSyncEnabled) {
             return SyncPushResult.ServerNotConfigured(
                 pendingSyncDao.getPendingOperationsSnapshot().count {
-                    it.status == "PENDING" || it.status == "FAILED"
+                    it.status in setOf("PENDING", "FAILED", "CONFLICT", "REJECTED")
                 },
                 "Worker sync disabled by build configuration; no remote request is permitted."
             )
@@ -137,14 +137,14 @@ class SyncRepositoryImpl(
             val session = workerSession ?: return SyncPushResult.PartialError(
                 0,
                 pendingSyncDao.getPendingOperationsSnapshot().count {
-                    it.status == "PENDING" || it.status == "FAILED"
+                    it.status in setOf("PENDING", "FAILED", "CONFLICT", "REJECTED")
                 },
                 "WORKER_SESSION_REQUIRED"
             )
             val origin = cursor.stagingApiUrl.trim().ifBlank { workerBaseUrl.trim() }
             if (origin.isBlank()) return SyncPushResult.ServerNotConfigured(
                 pendingSyncDao.getPendingOperationsSnapshot().count {
-                    it.status == "PENDING" || it.status == "FAILED"
+                    it.status in setOf("PENDING", "FAILED", "CONFLICT", "REJECTED")
                 },
                 "Origine HTTPS Worker non configurée."
             )

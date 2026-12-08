@@ -33,7 +33,7 @@ internal class WorkerV1RoomApplier(private val database: FanevaDatabase) {
     ): ApplyResult = database.withTransaction {
         require(cursor >= 0L) { "BOOTSTRAP_CURSOR_INVALID" }
         require(database.pendingSyncDao().getPendingOperationsSnapshot().none {
-            it.status == "PENDING" || it.status == "SYNCING" || it.status == "FAILED"
+            it.status in setOf("PENDING", "SYNCING", "FAILED", "CONFLICT", "REJECTED")
         }) {
             "BOOTSTRAP_BLOCKED_PENDING_OUTBOX"
         }
