@@ -1203,3 +1203,77 @@ describe("D1-backed authoritative business handlers", () => {
   });
 
 });
+
+describe("signed mutation readback authorization and disclosure", () => {
+  async function signedPrincipal(role: "ADMIN" | "GERANT" | "VENDEUR", stores: string[]) {
+    const pair = await crypto.subtle.generateKey(
+      { name: "ECDSA", namedCurve: "P-256" }, true, ["sign", "verify"]
+    );
+    const spki = new Uint8Array(await crypto.subtle.exportKey("spki", pair.publicKey));
+    const deviceId = "dev_" + await sha256Hex(spki);
+    const principalId = "usr_" + uuid();
+    await db.prepare("INSERT INTO device_registry (device_id,public_key_spki_b64url,key_algorithm,status,key_version,created_at) VALUES(?1,?2,'ECDSA_P256_SHA256','ACTIVE',1,?3)")
+      .bind(deviceId, base64Url(spki), now).run();
+    await db.prepare("INSERT INTO auth_principals (principal_id,username_normalized,password_hash,status,created_at,role,display_name) VALUES(?1,?2,'test-hash','ACTIVE',?3,?4,'Readback integration test')")
+      .bind(principalId, principalId, now, role).run();
+    const token = await registerSession(principalId, deviceId, stores);
+    return { pair, deviceId, token, principalId };
+  }
+
+  async function seedMutation(principalId: string, scope: string | null, idempotencyKey = uuid()) {
+    const originalDeviceId = "dev_" + "b".repeat(64);
+    await db.prepare("INSERT INTO sync_mutations (mutation_id,idempotency_key,principal_id,device_id,request_sha256_hex,entity_type,action,status,response_json,store_scope_json,created_at) VALUES(?1,?2,?3,?4,?5,'TRANSFER','CREATE','APPLIED',?6,?7,?8)")
+      .bind("mut_" + uuid().replace(/-/g, ""), idempotencyKey, principalId, originalDeviceId,
+        "a".repeat(64),
+        JSON.stringify({ idempotencyKey, status: "APPLIED", entityId: uuid(), version: 1,
+          payload: { privateOriginalMutation: "must-not-be-returned" } }),
+        scope, now).run();
+    return { originalDeviceId, idempotencyKey };
+  }
+
+  it("allows an ADMIN on both stores to read a prior-device outcome without disclosing stored payload", async () => {
+    const auth = await signedPrincipal("ADMIN", ["A1", "A2"]);
+    const original = await seedMutation(auth.principalId, '["A1","A2"]');
+    const request = await signedWorkerRequest(auth.pair, auth.deviceId, auth.token,
+      "/v1/sync/mutations/readback", original);
+    const response = await worker.fetch(request, { DB: db, FANEVA_ENVIRONMENT: "staging" });
+    expect(response.status).toBe(200);
+    const body = await response.json() as Record<string, any>;
+    expect(body).toMatchObject({
+      idempotencyKey: original.idempotencyKey, entityType: "TRANSFER", action: "CREATE",
+      status: "APPLIED", result: { idempotencyKey: original.idempotencyKey, status: "APPLIED", version: 1 }
+    });
+    expect(body.result).not.toHaveProperty("payload");
+    expect(JSON.stringify(body)).not.toContain("privateOriginalMutation");
+  });
+
+  it("denies transfer readback when the ADMIN lacks either endpoint store grant", async () => {
+    const auth = await signedPrincipal("ADMIN", ["A1"]);
+    const original = await seedMutation(auth.principalId, '["A1","A2"]');
+    const request = await signedWorkerRequest(auth.pair, auth.deviceId, auth.token,
+      "/v1/sync/mutations/readback", original);
+    const response = await worker.fetch(request, { DB: db, FANEVA_ENVIRONMENT: "staging" });
+    expect(response.status).toBe(404);
+    expect(await response.json()).toEqual({ error: "MUTATION_READBACK_UNAVAILABLE" });
+  });
+
+  it("denies readback to non-ADMIN roles even when all scoped grants are present", async () => {
+    const auth = await signedPrincipal("VENDEUR", ["A1", "A2"]);
+    const original = await seedMutation(auth.principalId, '["A1","A2"]');
+    const request = await signedWorkerRequest(auth.pair, auth.deviceId, auth.token,
+      "/v1/sync/mutations/readback", original);
+    const response = await worker.fetch(request, { DB: db, FANEVA_ENVIRONMENT: "staging" });
+    expect(response.status).toBe(403);
+    expect(await response.json()).toEqual({ error: "ADMIN_REQUIRED" });
+  });
+
+  it("fails closed for historical mutation rows without a trusted store scope", async () => {
+    const auth = await signedPrincipal("ADMIN", ["A1", "A2"]);
+    const original = await seedMutation(auth.principalId, null);
+    const request = await signedWorkerRequest(auth.pair, auth.deviceId, auth.token,
+      "/v1/sync/mutations/readback", original);
+    const response = await worker.fetch(request, { DB: db, FANEVA_ENVIRONMENT: "staging" });
+    expect(response.status).toBe(404);
+    expect(await response.json()).toEqual({ error: "MUTATION_READBACK_UNAVAILABLE" });
+  });
+});
