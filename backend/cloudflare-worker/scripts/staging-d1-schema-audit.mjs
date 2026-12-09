@@ -82,8 +82,7 @@ export function assertReadOnlyStatement(sql) {
     assert.doesNotMatch(normalized, /\b(INSERT|UPDATE|DELETE|REPLACE|DROP|ALTER|CREATE|TRUNCATE|VACUUM|ATTACH|DETACH|REINDEX)\b/i);
     return;
   }
-  assert.ok(/^PRAGMA\s+(integrity_check|foreign_key_check)\s*$/i.test(normalized),
-    "Only SELECT or the two approved read-only PRAGMAs are permitted");
+  assert.fail("Only SELECT statements are permitted by the protected D1 audit");
 }
 
 export function migrationDiff(actual) {
@@ -150,8 +149,13 @@ async function main() {
   const [database, workerBinding] = await Promise.all([verifyTargetDatabase(), verifyWorkerBinding()]);
   const migrations = (await query("SELECT name FROM d1_migrations ORDER BY name")).map(row => String(row.name));
   const schema = await query("SELECT type,name,sql FROM sqlite_master WHERE name NOT LIKE 'sqlite_%' AND name NOT LIKE '_cf_%' ORDER BY type,name");
-  const integrity = await query("PRAGMA integrity_check");
-  const foreignKeyViolations = await query("PRAGMA foreign_key_check");
+  // D1's REST query authorizer rejects direct PRAGMA statements. SQLite exposes
+  // read-only PRAGMAs as table-valued functions, which remain ordinary SELECTs.
+  const integrity = await query("SELECT * FROM pragma_integrity_check()");
+  const foreignKeyViolations = await query("SELECT * FROM pragma_foreign_key_check()");
+  const customerAccountForeignKeys = await query(
+    "SELECT \"table\" AS parent_table, \"from\" AS child_column, \"to\" AS parent_column FROM pragma_foreign_key_list('business_customer_store_accounts')"
+  );
   const diff = migrationDiff(migrations);
   const tables = schema.filter(row => row.type === "table").map(row => String(row.name));
   const missingTables = EXPECTED_TABLES.filter(name => !tables.includes(name));
@@ -176,6 +180,10 @@ async function main() {
     (SELECT COUNT(*) FROM sync_mutations WHERE store_scope_json IS NULL) AS null_historical_scopes,
     (SELECT COUNT(*) FROM auth_principals WHERE role = 'ADMIN' AND status = 'ACTIVE') AS active_admins`);
   const integrityOk = integrity.length === 1 && integrity[0].integrity_check === "ok";
+  const customerAccountForeignKeyOk = customerAccountForeignKeys.some(row =>
+    row.parent_table === "business_customers" &&
+    row.child_column === "customer_id" &&
+    row.parent_column === "customer_id");
   const scopeTriggerOk = Boolean(trigger?.sql &&
     /BEFORE UPDATE OF store_scope_json/i.test(trigger.sql) &&
     /SYNC_MUTATION_SCOPE_IMMUTABLE/.test(trigger.sql) &&
@@ -185,6 +193,7 @@ async function main() {
   const checks = {
     integrityCheck: integrityOk,
     foreignKeyCheck: foreignKeyViolations.length === 0,
+    customerStoreAccountForeignKey: customerAccountForeignKeyOk,
     migrationHistory: diff.orderedExactMatch,
     expectedTables: missingTables.length === 0 && extraTables.length === 0,
     immutableScopeTrigger: scopeTriggerOk,
@@ -195,13 +204,15 @@ async function main() {
     audit: "COMPLETE", target: database, workerBinding, migrations, migrationDiff: diff,
     tableCount: tables.length, missingExpectedTables: missingTables, extraTables,
     schemaFingerprintSha256: schemaFingerprint(schema), integrity,
-    foreignKeyViolationCount: foreignKeyViolations.length, triggerPresent: Boolean(trigger),
+    foreignKeyViolationCount: foreignKeyViolations.length,
+    customerStoreAccountForeignKeys: customerAccountForeignKeys,
+    triggerPresent: Boolean(trigger),
     immutableScopeTriggerVerified: scopeTriggerOk, storeScopeColumnPresent: scopeColumnOk,
     invalidStoredMutationScopeCount: invalidScopeCount, dataCounts: dataCounts[0] ?? {},
     checks,
     classification: Object.values(checks).every(Boolean)
       ? "STAGING_POST_MIGRATION_AUDIT_PASS" : "STAGING_POST_MIGRATION_AUDIT_REVIEW_REQUIRED",
-    safety: { mode: "READ_ONLY_SELECT_AND_PRAGMA", businessRowContentsRead: false,
+    safety: { mode: "READ_ONLY_SELECT_ONLY", businessRowContentsRead: false,
       rowsWritten: 0, migrationsApplied: false, workerDeployments: false,
       databasesCreatedOrDeleted: false },
   };
