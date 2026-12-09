@@ -190,7 +190,7 @@ describe("Worker read-only staging readiness", () => {
 
   it("fails closed when any required migration is missing and performs no writes", async () => {
     const db = new FakeD1();
-    db.appliedMigrations = db.appliedMigrations.filter(name => name !== "0009_sync_mutation_store_scope.sql");
+    db.appliedMigrations = db.appliedMigrations.filter(name => name !== "0009_sync_mutation_store_scope");
     const env = { DB: db, FANEVA_ENVIRONMENT: "staging" } as unknown as Parameters<typeof worker.fetch>[1];
     const response = await worker.fetch(new Request("https://staging.example.test/ready"), env);
     expect(response.status).toBe(503);
