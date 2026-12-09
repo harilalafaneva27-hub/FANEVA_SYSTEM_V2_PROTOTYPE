@@ -172,7 +172,7 @@ jobs:
           set -euo pipefail
           api="https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID"
           subdomain_file="$RUNNER_TEMP/workers-subdomain.json"
-          subdomain_status="$(curl --silent --show-error -o "$subdomain_file" -w '%{http_code}' \\
+          subdomain_status="$(curl --silent --show-error -o "$subdomain_file" -w '%{http_code}' \
             -H "Authorization: Bearer $CLOUDFLARE_WORKER_READ_TOKEN" "$api/workers/subdomain")"
           echo "WORKERS_SUBDOMAIN_HTTP_STATUS=$subdomain_status"
           cat "$subdomain_file"
