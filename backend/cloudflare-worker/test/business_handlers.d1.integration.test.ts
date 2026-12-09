@@ -1245,7 +1245,7 @@ describe("signed mutation readback authorization and disclosure", () => {
   }
 
   it("persists a signed generic Push scope and reads it back from a second device", async () => {
-    const originalAuth = await signedPrincipal("ADMIN", ["A1", "A2", "A3", "A4", "A5"]);
+    const originalAuth = await signedPrincipal("ADMIN", ["A1", "A2"]);
     const productId = uuid();
     const mutation = {
       mutationId: uuid(), idempotencyKey: uuid(), entityType: "PRODUCT", action: "UPSERT",
@@ -1262,7 +1262,7 @@ describe("signed mutation readback authorization and disclosure", () => {
     const stored = await db.prepare("SELECT store_scope_json FROM sync_mutations WHERE principal_id=?1 AND device_id=?2 AND idempotency_key=?3")
       .bind(originalAuth.principalId, originalAuth.deviceId, mutation.idempotencyKey)
       .first<{ store_scope_json: string }>();
-    expect(stored?.store_scope_json).toBe('["A1","A2","A3","A4","A5"]');
+    expect(stored?.store_scope_json).toBe('["A1","A2"]');
 
     const nextPair = await crypto.subtle.generateKey(
       { name: "ECDSA", namedCurve: "P-256" }, true, ["sign", "verify"]
@@ -1281,6 +1281,45 @@ describe("signed mutation readback authorization and disclosure", () => {
     expect(await response.json()).toMatchObject({
       idempotencyKey: mutation.idempotencyKey, entityType: "PRODUCT", action: "UPSERT",
       status: "APPLIED", result: { idempotencyKey: mutation.idempotencyKey, status: "APPLIED", entityId: productId, version: 1 }
+    });
+  });
+
+  it("persists the granted-store readback scope for a global CUSTOMER Push", async () => {
+    const originalAuth = await signedPrincipal("ADMIN", ["A2"]);
+    const customerId = uuid();
+    const mutation = {
+      mutationId: uuid(), idempotencyKey: uuid(), entityType: "CUSTOMER", action: "UPSERT",
+      entityId: customerId, expectedVersion: 0,
+      payload: { displayName: "Readback Global Customer", phone: "0340000098", address: "A2" }
+    };
+    const push = await signedWorkerRequest(originalAuth.pair, originalAuth.deviceId, originalAuth.token,
+      "/v1/sync/push", { protocolVersion: 1, mutations: [mutation] });
+    const pushed = await worker.fetch(push, { DB: db, FANEVA_ENVIRONMENT: "staging" });
+    expect(pushed.status).toBe(200);
+    expect(await pushed.json()).toMatchObject({ results: [{ status: "APPLIED", entityId: customerId }] });
+
+    const stored = await db.prepare("SELECT store_scope_json FROM sync_mutations WHERE principal_id=?1 AND device_id=?2 AND idempotency_key=?3")
+      .bind(originalAuth.principalId, originalAuth.deviceId, mutation.idempotencyKey)
+      .first<{ store_scope_json: string }>();
+    expect(stored?.store_scope_json).toBe('["A2"]');
+
+    const nextPair = await crypto.subtle.generateKey(
+      { name: "ECDSA", namedCurve: "P-256" }, true, ["sign", "verify"]
+    );
+    const nextSpki = new Uint8Array(await crypto.subtle.exportKey("spki", nextPair.publicKey));
+    const nextDeviceId = "dev_" + await sha256Hex(nextSpki);
+    await db.prepare("INSERT INTO device_registry (device_id,public_key_spki_b64url,key_algorithm,status,key_version,created_at) VALUES(?1,?2,'ECDSA_P256_SHA256','ACTIVE',1,?3)")
+      .bind(nextDeviceId, base64Url(nextSpki), now).run();
+    const nextToken = await registerSession(originalAuth.principalId, nextDeviceId, []);
+    const readback = await signedWorkerRequest(nextPair, nextDeviceId, nextToken,
+      "/v1/sync/mutations/readback", {
+        originalDeviceId: originalAuth.deviceId, idempotencyKey: mutation.idempotencyKey
+      });
+    const response = await worker.fetch(readback, { DB: db, FANEVA_ENVIRONMENT: "staging" });
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({
+      idempotencyKey: mutation.idempotencyKey, entityType: "CUSTOMER", action: "UPSERT",
+      status: "APPLIED", result: { idempotencyKey: mutation.idempotencyKey, status: "APPLIED", entityId: customerId, version: 1 }
     });
   });
 

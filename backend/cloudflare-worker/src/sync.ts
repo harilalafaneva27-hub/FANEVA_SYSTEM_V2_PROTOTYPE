@@ -23,7 +23,10 @@ export function isMGA(value: unknown, allowZero = true): value is number {
 function text(value: unknown, max: number): value is string { return typeof value === "string" && value.trim().length > 0 && value.length <= max; }
 function id(prefix: string): string { return prefix + crypto.randomUUID().replace(/-/g, ""); }
 export function trustedMutationScopeJson(m: Mutation, s: SessionContext): string | null {
-  if (m.entityType === "PRODUCT" || m.entityType === "CUSTOMER") return JSON.stringify([...STORE_IDS].sort());
+  // Readback scope is the writer's authorization snapshot, not the global
+  // event fan-out scope. PRODUCT/CUSTOMER events still fan out to A1-A5.
+  if (m.entityType === "PRODUCT" || m.entityType === "CUSTOMER")
+    return JSON.stringify([...s.storeIds].filter(store => STORE_IDS.has(store)).sort());
   if ((m.entityType === "STOCK" || m.entityType === "CUSTOMER_ACCOUNT") &&
       typeof m.storeId === "string" && STORE_IDS.has(m.storeId) && s.storeIds.includes(m.storeId))
     return JSON.stringify([m.storeId]);

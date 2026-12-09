@@ -72,14 +72,14 @@ describe("immutable mutation readback scope derivation", () => {
     expect(isReadbackScopeAuthorized('["A1","A2"]', ["A1", "A2"])).toBe(true);
   });
 
-  it("uses the complete global store set for PRODUCT and CUSTOMER mutations", () => {
+  it("uses the writer granted-store snapshot for global PRODUCT and CUSTOMER readback", () => {
     const product = parseMutation({ idempotencyKey: key, entityType: "PRODUCT", action: "UPSERT",
       entityId: uuid, expectedVersion: 0, payload: { productCode: "P-1", name: "P",
         purchasePriceMga: 10, sellingPriceMga: 20 } });
     const customer = parseMutation({ idempotencyKey: key, entityType: "CUSTOMER", action: "UPSERT",
       entityId: uuid, expectedVersion: 0, payload: { displayName: "Client" } });
-    expect(product && trustedMutationScopeJson(product, session)).toBe('["A1","A2","A3","A4","A5"]');
-    expect(customer && trustedMutationScopeJson(customer, session)).toBe('["A1","A2","A3","A4","A5"]');
+    expect(product && trustedMutationScopeJson(product, session)).toBe('["A1","A2"]');
+    expect(customer && trustedMutationScopeJson(customer, session)).toBe('["A1","A2"]');
   });
 
   it("limits STOCK and CUSTOMER_ACCOUNT to a server-granted store", () => {
