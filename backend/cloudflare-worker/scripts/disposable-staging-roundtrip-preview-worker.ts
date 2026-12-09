@@ -7,8 +7,8 @@ interface Env {
   FANEVA_DISPOSABLE_ADMIN_QUARANTINE_TOKEN?: string;
 }
 
-const DATABASE_NAME = "faneva-v2-disposable-46154399479-1";
-const DATABASE_ID = "6ea4e62c-d611-4217-a198-bb88d276b1e9";
+const DATABASE_NAME = "faneva-v2-disposable-47779880941-1";
+const DATABASE_ID = "60017657-0fd2-43c7-89d4-cad3be6ebaec";
 const ROUTE = "/__internal/disposable/admin-quarantine";
 
 function json(body: unknown, status = 200): Response {
