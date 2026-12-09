@@ -189,8 +189,8 @@ test("temporary Wrangler config pins the disposable DB and isolated preview entr
 
 test("ADMIN quarantine exists only in the isolated preview wrapper and is append-only", async () => {
   const wrapper = await readFile(new URL("./disposable-staging-roundtrip-preview-worker.ts", import.meta.url), "utf8");
-  assert.match(wrapper, /faneva-v2-disposable-46154399479-1/);
-  assert.match(wrapper, /6ea4e62c-d611-4217-a198-bb88d276b1e9/);
+  assert.match(wrapper, /faneva-v2-disposable-47779880941-1/);
+  assert.match(wrapper, /60017657-0fd2-43c7-89d4-cad3be6ebaec/);
   assert.match(wrapper, /FANEVA_DISPOSABLE_ADMIN_QUARANTINE_TOKEN/);
   assert.match(wrapper, /env\.DB\.batch\(/);
   assert.match(wrapper, /UPDATE auth_principals SET status='DISABLED'/);
@@ -346,4 +346,19 @@ test("multiple disabled ADMIN principals are refused if any session remains unre
         metadata_json: JSON.stringify({ principalId: "usr_abcdef0123456789abcdef0123456789" }) },
     ],
   }), /unrevoked sessions/);
+});
+
+test("active ADMIN with zero unrevoked sessions remains eligible for guarded quarantine", async () => {
+  const decision = decideAdminQuarantine({
+    principals: [{ principal_id: "usr_0123456789abcdef0123456789abcdef", role: "ADMIN", status: "ACTIVE" }],
+    unrevokedSessionCount: 0,
+    auditEvents: [],
+  });
+  assert.deepEqual(decision, {
+    action: "QUARANTINE",
+    principalId: "usr_0123456789abcdef0123456789abcdef",
+  });
+  const runner = await readFile(new URL("./disposable-staging-d1-append-only-roundtrip.mjs", import.meta.url), "utf8");
+  assert.match(runner, /LEFT JOIN device_registry d ON d\\.device_id=s\\.device_id/);
+  assert.doesNotMatch(runner, /activeSessions\\.results\\.length >= 1/);
 });
