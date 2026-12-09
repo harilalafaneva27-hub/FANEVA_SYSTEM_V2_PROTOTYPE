@@ -62,8 +62,9 @@ test("fixture manifest uses unique run-scoped IDs and cleanup is child-first and
   assert.ok(plan.every(step => !step.values.includes("*")));
   assert.ok(plan.every(step => !step.values.includes("%")));
   assert.equal(plan.some(step => step.table === "device_registry" && step.column === "device_id"), true);
-  assert.equal(plan.at(-1).table, "device_registry");
-  assert.equal(plan.at(-2).table, "owner_bootstrap");
+  assert.equal(plan.some(step => ["auth_principals", "owner_bootstrap", "device_registry"].includes(step.table)), false,
+    "Immutable security-audit anchor rows must be retained");
+  assert.equal(plan.some(step => step.table === "business_customer_store_accounts" && step.column === "customer_id"), true);
   assert.match(f.deviceId, /^dev_[a-f0-9]{64}$/);
   assert.equal(plan.some(step => step.table === "business_products" && step.column === "product_id"), true);
   assert.equal(plan.some(step => step.table === "auth_login_throttles" && step.column === "throttle_key_sha256" && step.values.length === 2), true);
