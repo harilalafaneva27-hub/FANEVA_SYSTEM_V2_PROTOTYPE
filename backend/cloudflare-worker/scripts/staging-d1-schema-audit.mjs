@@ -27,7 +27,7 @@ export const EXPECTED_TABLES = [
   "business_sale_lines", "business_customer_ledger", "business_debt_payments",
   "business_transfers", "business_stock_movements", "sync_events",
   "sync_mutations", "sync_entity_versions", "security_audit_events",
-  "business_customer_store_accounts",
+  "business_customer_store_accounts", "security_audit_head",
 ];
 
 async function api(path, token) {
@@ -44,14 +44,14 @@ async function api(path, token) {
 }
 
 export function assertReadOnlyStatement(sql) {
-  const normalized = sql.trim().replace(/;\\s*$/, "");
+  const normalized = sql.trim().replace(/;\s*$/, "");
   assert.ok(!normalized.includes(";"), "Multiple SQL statements are forbidden");
-  assert.doesNotMatch(normalized, /--|\\*/);
-  if (/^SELECT\\b/i.test(normalized)) {
-    assert.doesNotMatch(normalized, /\\b(INSERT|UPDATE|DELETE|REPLACE|DROP|ALTER|CREATE|TRUNCATE|VACUUM|ATTACH|DETACH|REINDEX)\\b/i);
+  assert.doesNotMatch(normalized, /--|\*/);
+  if (/^SELECT\b/i.test(normalized)) {
+    assert.doesNotMatch(normalized, /\b(INSERT|UPDATE|DELETE|REPLACE|DROP|ALTER|CREATE|TRUNCATE|VACUUM|ATTACH|DETACH|REINDEX)\b/i);
     return;
   }
-  assert.ok(/^PRAGMA\\s+(integrity_check|foreign_key_check)\\s*$/i.test(normalized),
+  assert.ok(/^PRAGMA\s+(integrity_check|foreign_key_check)\s*$/i.test(normalized),
     "Only SELECT or the two approved read-only PRAGMAs are permitted");
 }
 
@@ -128,14 +128,15 @@ async function main() {
   const trigger = schema.find(row => row.type === "trigger" && row.name === "trg_sync_mutations_store_scope_immutable");
   const mutationScopeColumn = await query("SELECT name FROM pragma_table_info('sync_mutations') WHERE name = 'store_scope_json'");
   const invalidMutationScopes = await query(`SELECT COUNT(*) AS count FROM sync_mutations m
-    WHERE m.store_scope_json IS NOT NULL AND (
-      json_valid(m.store_scope_json) = 0 OR json_type(m.store_scope_json) <> 'array'
-      OR json_array_length(m.store_scope_json) NOT BETWEEN 1 AND 5
-      OR EXISTS (SELECT 1 FROM json_each(m.store_scope_json) j
-        WHERE j.type <> 'text' OR j.value NOT IN ('A1','A2','A3','A4','A5'))
-      OR (SELECT COUNT(*) FROM json_each(m.store_scope_json)) <>
-         (SELECT COUNT(DISTINCT value) FROM json_each(m.store_scope_json))
-    )`);
+    WHERE m.store_scope_json IS NOT NULL AND CASE
+      WHEN json_valid(m.store_scope_json) = 0 THEN 1
+      WHEN json_type(m.store_scope_json) <> 'array' THEN 1
+      WHEN json_array_length(m.store_scope_json) NOT BETWEEN 1 AND 5 THEN 1
+      WHEN EXISTS (SELECT 1 FROM json_each(m.store_scope_json) j
+        WHERE j.type <> 'text' OR j.value NOT IN ('A1','A2','A3','A4','A5')) THEN 1
+      WHEN (SELECT COUNT(*) FROM json_each(m.store_scope_json)) <>
+           (SELECT COUNT(DISTINCT value) FROM json_each(m.store_scope_json)) THEN 1
+      ELSE 0 END = 1`);
   const dataCounts = await query(`SELECT
     (SELECT COUNT(*) FROM business_customers) AS customers,
     (SELECT COUNT(*) FROM business_customer_ledger) AS customer_ledger_rows,
@@ -147,7 +148,7 @@ async function main() {
   const scopeTriggerOk = Boolean(trigger?.sql &&
     /BEFORE UPDATE OF store_scope_json/i.test(trigger.sql) &&
     /SYNC_MUTATION_SCOPE_IMMUTABLE/.test(trigger.sql) &&
-    /OLD\\.store_scope_json IS NOT NEW\\.store_scope_json/i.test(trigger.sql));
+    /OLD\.store_scope_json IS NOT NEW\.store_scope_json/i.test(trigger.sql));
   const scopeColumnOk = mutationScopeColumn.length === 1;
   const invalidScopeCount = Number(invalidMutationScopes[0]?.count ?? -1);
   const checks = {
