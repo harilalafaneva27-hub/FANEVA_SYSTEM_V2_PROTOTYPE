@@ -47,6 +47,7 @@ async function perform(db) {
   const head=await db.prepare("SELECT last_event_hash,last_sequence FROM security_audit_head WHERE singleton_id=1").first();
   if(!head || !/^[a-f0-9]{64}$/.test(head.last_event_hash)) throw new Error("AUDIT_HEAD_INVALID");
 
+  const now = Math.floor(Date.now() / 1000);
   const occurredAt=now, eventId="evt_"+crypto.randomUUID(), eventType="ADMIN_TEST_PRINCIPAL_DISABLED", outcome="SUCCESS";
   const metadataJson=canonicalMetadata({principalId,reason:"DISPOSABLE_AUTHENTICATED_ROUNDTRIP_PREPARATION",scope:DATABASE_NAME,sessionsRevoked:sessionCount});
   const canonical=JSON.stringify(["FANEVA-SECURITY-AUDIT",1,eventId,eventType,occurredAt,null,null,null,null,outcome,metadataJson,head.last_event_hash]);
@@ -99,7 +100,7 @@ export default {
     try { return json({ok:true,targetDatabase:DATABASE_NAME,...await perform(env.DB)}); }
     catch(error) {
       const code=error instanceof Error?error.message:"UNKNOWN";
-      const safe=new Set(["ADMIN_CARDINALITY_INVALID","ADMIN_TARGET_NOT_DISPOSABLE","ADMIN_SESSION_BASELINE_CHANGED","AUDIT_HEAD_INVALID","AUDIT_CHAIN_INVALID","ATOMIC_RESULT_INVALID","READBACK_FAILED","FOREIGN_KEY_CHECK_FAILED"]);
+      const safe=new Set(["ADMIN_CARDINALITY_INVALID","ADMIN_TARGET_NOT_DISPOSABLE","ADMIN_SESSION_BASELINE_CHANGED","AUDIT_HEAD_INVALID","AUDIT_CHAIN_INVALID","ATOMIC_BATCH_RESULT_INVALID","AUDIT_CHAIN_READBACK_FAILED","READBACK_FAILED","FOREIGN_KEY_CHECK_FAILED"]);
       return json({error:safe.has(code)?code:"ATOMIC_ADMIN_DISABLE_FAILED"},409);
     }
   }
