@@ -39,7 +39,7 @@ on:
         required: true
         type: string
       allow_live_writes:
-        description: "Explicitly authorize append-only fixture writes to the approved disposable D1"
+        description: "Explicitly authorize fixture writes and scoped cleanup in the approved disposable D1"
         required: true
         type: choice
         default: "NO"
@@ -78,11 +78,13 @@ jobs:
       - name: Syntax check
         run: |
           node --check scripts/disposable-staging-d1-append-only-roundtrip.mjs
+          node --check scripts/disposable-staging-roundtrip-harness.mjs
           node --check scripts/disposable-admin-disable-preview.mjs
           node --check scripts/disposable-admin-disable-preview-worker.mjs
       - name: Scoped fixture-cleanup and ADMIN quarantine safety regression tests
         run: |
           node --test scripts/disposable-staging-d1-append-only-roundtrip.test.mjs
+          node --test scripts/disposable-staging-roundtrip-harness.test.mjs
           node --test scripts/disposable-admin-disable-preview.test.mjs
 
   authenticated-roundtrip:
