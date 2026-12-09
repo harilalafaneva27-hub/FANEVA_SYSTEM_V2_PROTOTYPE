@@ -27,7 +27,7 @@ export const EXPECTED_TABLES = [
   "business_sale_lines", "business_customer_ledger", "business_debt_payments",
   "business_transfers", "business_stock_movements", "sync_events",
   "sync_mutations", "sync_entity_versions", "security_audit_events",
-  "business_customer_store_accounts", "security_audit_head",
+  "business_customer_store_accounts", "security_audit_head", "d1_migrations",
 ];
 
 function safeDiagnosticText(value) {

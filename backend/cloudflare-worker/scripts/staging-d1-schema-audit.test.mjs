@@ -1,9 +1,10 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { assertReadOnlyStatement, EXPECTED_MIGRATIONS, migrationDiff, schemaFingerprint, formatCloudflareErrors, TARGET_DB_ID, TARGET_DB_NAME } from "./staging-d1-schema-audit.mjs";
+import { assertReadOnlyStatement, EXPECTED_MIGRATIONS, EXPECTED_TABLES, migrationDiff, schemaFingerprint, formatCloudflareErrors, TARGET_DB_ID, TARGET_DB_NAME } from "./staging-d1-schema-audit.mjs";
 test("targets only the known protected staging database", () => {
  assert.equal(TARGET_DB_ID,"db0a27e3-898c-4116-8730-7bd1da0a1a10"); assert.equal(TARGET_DB_NAME,"faneva-v2-staging-db");
 });
+test("D1 system migration metadata table is part of expected schema", () => { assert.ok(EXPECTED_TABLES.includes("d1_migrations")); });
 test("migration contract contains 0001 through 0009", () => { assert.equal(EXPECTED_MIGRATIONS.length,9); assert.match(EXPECTED_MIGRATIONS[8],/^0009_/); });
 test("exact migration history is accepted", () => { assert.equal(migrationDiff([...EXPECTED_MIGRATIONS]).orderedExactMatch,true); });
 test("missing and unexpected migrations are reported", () => {
