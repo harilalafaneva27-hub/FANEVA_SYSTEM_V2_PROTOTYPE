@@ -1,0 +1,117 @@
+name: FANEVA V2 Staging Worker Runtime Audit (Read Only)
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: faneva-v2-staging-worker-runtime-readonly-audit
+  cancel-in-progress: false
+
+jobs:
+  runtime-audit:
+    name: Inspect active Worker version, D1 binding, and public runtime
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: faneva-v2-staging
+    env:
+      CLOUDFLARE_ACCOUNT_ID: ${{ vars.FANEVA_V2_STAGING_ACCOUNT_ID }}
+      STAGING_D1_ID: ${{ vars.FANEVA_V2_STAGING_D1_ID }}
+      CLOUDFLARE_WORKER_READ_TOKEN: ${{ secrets.CLOUDFLARE_WORKER_READ_TOKEN }}
+      WORKER_NAME: faneva-v2-staging-api
+      WORKER_BASE_URL: https://faneva-v2-staging-api.fanyaina29.workers.dev
+    steps:
+      - name: Validate protected audit inputs without displaying secrets
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ -n "$CLOUDFLARE_ACCOUNT_ID" ]] || { echo "::error::Missing staging account ID."; exit 2; }
+          [[ "$STAGING_D1_ID" == "db0a27e3-898c-4116-8730-7bd1da0a1a10" ]] || { echo "::error::Staging D1 UUID mismatch."; exit 3; }
+          [[ -n "$CLOUDFLARE_WORKER_READ_TOKEN" ]] || { echo "::error::Missing Worker read-only token."; exit 4; }
+          echo "AUDIT_INPUTS=VERIFIED"
+
+      - name: Read latest active deployment metadata
+        shell: bash
+        run: |
+          set -euo pipefail
+          api="https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID"
+          code="$(curl --silent --show-error --output "$RUNNER_TEMP/deployments.json" --write-out "%{http_code}" \
+            --header "Authorization: Bearer $CLOUDFLARE_WORKER_READ_TOKEN" \
+            "$api/workers/scripts/$WORKER_NAME/deployments?per_page=1")"
+          [[ "$code" == "200" ]] || { echo "::error::Could not read Worker deployments (HTTP $code)."; exit 10; }
+          jq -e '.success == true and (.result.deployments | type == "array" and length > 0)' "$RUNNER_TEMP/deployments.json" >/dev/null || {
+            echo "::error::No active Worker deployment metadata was returned."; exit 11;
+          }
+          jq -e '
+            (.result.deployments[0].versions | type == "array" and length == 1) and
+            (.result.deployments[0].versions[0].percentage == 100) and
+            (.result.deployments[0].versions[0].version_id | type == "string" and length > 0)
+          ' "$RUNNER_TEMP/deployments.json" >/dev/null || {
+            echo "::error::Latest deployment is not a single-version 100% deployment; runtime audit is blocked."; exit 12;
+          }
+          deployment_id="$(jq -r '.result.deployments[0].id' "$RUNNER_TEMP/deployments.json")"
+          version_id="$(jq -r '.result.deployments[0].versions[0].version_id' "$RUNNER_TEMP/deployments.json")"
+          created_on="$(jq -r '.result.deployments[0].created_on' "$RUNNER_TEMP/deployments.json")"
+          echo "ACTIVE_DEPLOYMENT_ID=$deployment_id" >> "$GITHUB_ENV"
+          echo "ACTIVE_VERSION_ID=$version_id" >> "$GITHUB_ENV"
+          echo "ACTIVE_DEPLOYMENT_CREATED_ON=$created_on" >> "$GITHUB_ENV"
+          echo "ACTIVE_DEPLOYMENT=$deployment_id"
+          echo "ACTIVE_VERSION=$version_id"
+          echo "ACTIVE_DEPLOYMENT_CREATED_ON=$created_on"
+          echo "ACTIVE_TRAFFIC_PERCENTAGE=100"
+
+      - name: Read bindings from the exact active Worker version
+        shell: bash
+        run: |
+          set -euo pipefail
+          api="https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID"
+          code="$(curl --silent --show-error --output "$RUNNER_TEMP/active-version.json" --write-out "%{http_code}" \
+            --header "Authorization: Bearer $CLOUDFLARE_WORKER_READ_TOKEN" \
+            "$api/workers/scripts/$WORKER_NAME/versions/$ACTIVE_VERSION_ID")"
+          [[ "$code" == "200" ]] || { echo "::error::Could not inspect active Worker version (HTTP $code). Check Workers Content Read permission."; exit 20; }
+          jq -e --arg db "$STAGING_D1_ID" '
+            .success == true and
+            .result.id != null and
+            ([.result.resources.bindings[]? | select(.type == "d1" and .name == "DB" and .id == $db)] | length == 1)
+          ' "$RUNNER_TEMP/active-version.json" >/dev/null || {
+            echo "::error::The active Worker version does not expose exactly one D1 binding named DB to the verified staging D1 UUID."; exit 21;
+          }
+          echo "ACTIVE_VERSION_D1_BINDING=PASS"
+          jq -r '"ACTIVE_VERSION_COMPATIBILITY_DATE=" + (.result.resources.script_runtime.compatibility_date // "not-reported")' "$RUNNER_TEMP/active-version.json"
+
+      - name: Probe public health and readiness endpoints (GET only)
+        shell: bash
+        run: |
+          set -euo pipefail
+          health_code="$(curl --silent --show-error --max-time 20 --output "$RUNNER_TEMP/health.json" --write-out "%{http_code}" "$WORKER_BASE_URL/health")"
+          echo "HEALTH_HTTP_STATUS=$health_code"
+          if [[ "$health_code" != "200" ]] || ! jq -e '.ok == true and .service == "faneva-v2-staging" and .environment == "staging"' "$RUNNER_TEMP/health.json" >/dev/null 2>&1; then
+            echo "::error::/health did not return the expected V2 staging JSON contract. Response body (bounded):"
+            head -c 500 "$RUNNER_TEMP/health.json" || true
+            echo
+            exit 30
+          fi
+          echo "HEALTH_ENDPOINT=PASS"
+
+          ready_code="$(curl --silent --show-error --max-time 30 --output "$RUNNER_TEMP/ready.json" --write-out "%{http_code}" "$WORKER_BASE_URL/ready")"
+          echo "READY_HTTP_STATUS=$ready_code"
+          if [[ "$ready_code" != "200" ]] || ! jq -e '.ok == true and .service == "faneva-v2-staging" and .environment == "staging" and .database == "ready" and .migrations == "verified"' "$RUNNER_TEMP/ready.json" >/dev/null 2>&1; then
+            echo "::error::/ready did not return the expected V2 staging readiness JSON contract. Response body (bounded):"
+            head -c 500 "$RUNNER_TEMP/ready.json" || true
+            echo
+            exit 31
+          fi
+          echo "READY_ENDPOINT=PASS"
+
+      - name: Publish read-only audit boundary
+        if: always()
+        shell: bash
+        run: |
+          echo "AUDIT_MODE=READ_ONLY"
+          echo "HTTP_METHODS_USED=GET"
+          echo "D1_WRITES=0"
+          echo "WORKER_DEPLOYMENTS=0"
+          echo "MIGRATIONS_APPLIED=0"
+          echo "DATABASES_CREATED_OR_DELETED=0"
