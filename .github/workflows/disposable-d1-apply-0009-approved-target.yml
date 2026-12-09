@@ -1,0 +1,257 @@
+name: FANEVA V2 Apply Migration 0009 to One Approved Disposable D1
+
+on:
+  pull_request:
+    paths:
+      - ".github/workflows/disposable-d1-apply-0009-approved-target.yml"
+      - "backend/cloudflare-worker/migrations/**"
+  workflow_dispatch:
+    inputs:
+      confirm_exact_target:
+        description: "Confirm ONLY faneva-v2-disposable-47779880941-1 (UUID 60017657-0fd2-43c7-89d4-cad3be6ebaec)"
+        required: true
+        type: choice
+        options: ["NO", "YES"]
+      confirm_backup_then_migration_0009:
+        description: "Confirm encrypted backup verification followed by migration 0009 only"
+        required: true
+        type: choice
+        options: ["NO", "YES"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: faneva-v2-disposable-0009-approved-target
+  cancel-in-progress: false
+
+jobs:
+  static-validation:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: backend/cloudflare-worker
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: "22"
+      - name: Validate exact migration manifest and SQL guards
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -s migrations/0009_sync_mutation_store_scope.sql
+          test "$(find migrations -maxdepth 1 -type f -name '*.sql' | wc -l)" -eq 9
+          grep -Fq 'ADD COLUMN store_scope_json TEXT' migrations/0009_sync_mutation_store_scope.sql
+          grep -Fq 'trg_sync_mutations_store_scope_immutable' migrations/0009_sync_mutation_store_scope.sql
+          grep -Fq "RAISE(ABORT, 'SYNC_MUTATION_SCOPE_IMMUTABLE')" migrations/0009_sync_mutation_store_scope.sql
+          echo "STATIC_MIGRATION_0009_GUARDS=PASS"
+
+  backup-and-apply:
+    if: github.event_name == 'workflow_dispatch' && inputs.confirm_exact_target == 'YES' && inputs.confirm_backup_then_migration_0009 == 'YES' && github.ref_name == 'feature/product-edit-delete'
+    needs: []
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    environment: faneva-v2-staging
+    defaults:
+      run:
+        working-directory: backend/cloudflare-worker
+    env:
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_D1_BACKUP_TOKEN }}
+      CLOUDFLARE_ACCOUNT_ID: ${{ vars.FANEVA_V2_STAGING_ACCOUNT_ID }}
+      FANEVA_V2_BACKUP_PASSPHRASE: ${{ secrets.FANEVA_V2_BACKUP_PASSPHRASE }}
+      TARGET_D1_NAME: "faneva-v2-disposable-47779880941-1"
+      TARGET_D1_ID: "60017657-0fd2-43c7-89d4-cad3be6ebaec"
+      EXPECTED_ACCOUNT_ID: "b348dbb1c44604771fe12727de99b560"
+    steps:
+      - name: Checkout exact approved branch commit
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: "22"
+      - name: Install pinned backup and migration tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes gnupg
+          npm install --global wrangler@4.168.0
+      - name: Verify branch, account, exact target identity, and protected secrets
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REF_NAME" = "feature/product-edit-delete"
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$CLOUDFLARE_ACCOUNT_ID" = "$EXPECTED_ACCOUNT_ID"
+          test -n "$CLOUDFLARE_API_TOKEN"
+          test -n "$FANEVA_V2_BACKUP_PASSPHRASE"
+          test "${#FANEVA_V2_BACKUP_PASSPHRASE}" -ge 32
+          echo "Pinned branch/account and protected credentials verified; values hidden."
+      - name: Create isolated Wrangler config pinned to the approved disposable D1
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import pathlib
+          p = pathlib.Path(".wrangler-approved-disposable-0009.toml")
+          p.write_text('''name = "faneva-v2-disposable-0009-migration-runner"
+          compatibility_date = "2026-11-18"
+
+          [[d1_databases]]
+          binding = "DB"
+          database_name = "faneva-v2-disposable-47779880941-1"
+          database_id = "60017657-0fd2-43c7-89d4-cad3be6ebaec"
+          migrations_dir = "migrations"
+          ''', encoding="utf-8")
+          PY
+          test -s .wrangler-approved-disposable-0009.toml
+      - name: Read-only preflight exact D1 identity and migrations 0001-0008
+        shell: bash
+        run: |
+          set -euo pipefail
+          node --input-type=module <<'NODE'
+          import assert from "node:assert/strict";
+          const account = process.env.CLOUDFLARE_ACCOUNT_ID;
+          const token = process.env.CLOUDFLARE_API_TOKEN;
+          const db = process.env.TARGET_D1_ID;
+          const name = process.env.TARGET_D1_NAME;
+          assert.equal(account, process.env.EXPECTED_ACCOUNT_ID);
+          assert.equal(db, "60017657-0fd2-43c7-89d4-cad3be6ebaec");
+          assert.equal(name, "faneva-v2-disposable-47779880941-1");
+          async function api(path, init = {}) {
+            const r = await fetch("https://api.cloudflare.com/client/v4" + path, {
+              ...init,
+              headers: { authorization: "Bearer " + token, "content-type": "application/json", ...(init.headers ?? {}) }
+            });
+            const b = await r.json();
+            assert.equal(r.ok && b.success === true, true, "Cloudflare API request failed: " + r.status);
+            return b.result;
+          }
+          const identity = await api(`/accounts/${account}/d1/database/${db}`);
+          assert.equal(identity.uuid, db);
+          assert.equal(identity.name, name);
+          const result = await api(`/accounts/${account}/d1/database/${db}/query`, {
+            method: "POST",
+            body: JSON.stringify({ sql: "SELECT name FROM d1_migrations ORDER BY id" })
+          });
+          assert.equal(Array.isArray(result) && result.length === 1 && result[0].success === true, true);
+          const actual = result[0].results.map(x => x.name);
+          const expected = [
+            "0001_device_registry.sql",
+            "0002_owner_bootstrap_sessions.sql",
+            "0003_authoritative_business_ledger.sql",
+            "0004_auth_credential_hardening.sql",
+            "0005_store_attributed_customer_ledger.sql",
+            "0006_security_audit_chain.sql",
+            "0007_auth_password_hash_iterations.sql",
+            "0008_customer_store_accounts.sql"
+          ];
+          assert.deepEqual(actual, expected, "Refusing: target must have exactly migrations 0001-0008, in order");
+          console.log("APPROVED_D1_IDENTITY=PASS");
+          console.log("MIGRATIONS_0001_0008_PREFLIGHT=PASS");
+          NODE
+      - name: Export encrypted backup and verify decryption plus SHA-256
+        shell: bash
+        run: |
+          set -euo pipefail
+          backup_dir="$RUNNER_TEMP/faneva-disposable-0009-backup"
+          mkdir -m 700 -p "$backup_dir"
+          umask 077
+          printf '%s' "$FANEVA_V2_BACKUP_PASSPHRASE" > "$RUNNER_TEMP/faneva-disposable-backup-passphrase"
+          trap 'rm -f "$RUNNER_TEMP/faneva-disposable-backup-passphrase" "$RUNNER_TEMP/faneva-disposable-backup-verify.sql"' EXIT
+          wrangler d1 export "$TARGET_D1_NAME" --remote --output "$backup_dir/disposable-d1.sql" --config .wrangler-approved-disposable-0009.toml
+          test -s "$backup_dir/disposable-d1.sql"
+          gpg --batch --yes --no-tty --pinentry-mode loopback --passphrase-file "$RUNNER_TEMP/faneva-disposable-backup-passphrase" --symmetric --cipher-algo AES256 --output "$backup_dir/disposable-d1.sql.gpg" "$backup_dir/disposable-d1.sql"
+          gpg --batch --yes --no-tty --pinentry-mode loopback --passphrase-file "$RUNNER_TEMP/faneva-disposable-backup-passphrase" --decrypt --output "$RUNNER_TEMP/faneva-disposable-backup-verify.sql" "$backup_dir/disposable-d1.sql.gpg"
+          cmp --silent "$backup_dir/disposable-d1.sql" "$RUNNER_TEMP/faneva-disposable-backup-verify.sql"
+          (cd "$backup_dir" && sha256sum disposable-d1.sql.gpg > SHA256SUMS && sha256sum --check SHA256SUMS)
+          printf 'D1_NAME=%s\nD1_UUID=%s\nENCRYPTION=GPG_AES256\n' "$TARGET_D1_NAME" "$TARGET_D1_ID" > "$backup_dir/IDENTITY.txt"
+          echo "APPROVED_DISPOSABLE_D1_BACKUP_AES256_AND_CHECKSUM=PASS"
+      - name: Upload encrypted backup artifact only
+        uses: actions/upload-artifact@v4
+        with:
+          name: faneva-disposable-d1-0009-backup-${{ github.run_id }}
+          path: |
+            ${{ runner.temp }}/faneva-disposable-0009-backup/disposable-d1.sql.gpg
+            ${{ runner.temp }}/faneva-disposable-0009-backup/SHA256SUMS
+            ${{ runner.temp }}/faneva-disposable-0009-backup/IDENTITY.txt
+          if-no-files-found: error
+          retention-days: 7
+      - name: Confirm encrypted backup artifact exists before migration
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -s "$RUNNER_TEMP/faneva-disposable-0009-backup/disposable-d1.sql.gpg"
+          test -s "$RUNNER_TEMP/faneva-disposable-0009-backup/SHA256SUMS"
+          (cd "$RUNNER_TEMP/faneva-disposable-0009-backup" && sha256sum --check SHA256SUMS)
+          echo "Encrypted backup checksum re-verified after upload; migration is gated on this step."
+      - name: Apply pending migration (preflight guarantees 0009 is the only pending file)
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -s .wrangler-approved-disposable-0009.toml
+          wrangler d1 migrations apply "$TARGET_D1_NAME" --remote --config .wrangler-approved-disposable-0009.toml
+          echo "ONLY_PENDING_MIGRATION_0009_APPLY_COMMAND_COMPLETED=PASS"
+      - name: Verify migration history and schema change with read-only queries
+        shell: bash
+        run: |
+          set -euo pipefail
+          node --input-type=module <<'NODE'
+          import assert from "node:assert/strict";
+          const a = process.env.CLOUDFLARE_ACCOUNT_ID, t = process.env.CLOUDFLARE_API_TOKEN, d = process.env.TARGET_D1_ID;
+          async function q(sql) {
+            assert.match(sql, /^SELECT\b/i);
+            const r = await fetch(`https://api.cloudflare.com/client/v4/accounts/${a}/d1/database/${d}/query`, {
+              method: "POST",
+              headers: { authorization: "Bearer " + t, "content-type": "application/json" },
+              body: JSON.stringify({ sql })
+            });
+            const b = await r.json();
+            assert.equal(r.ok && b.success === true && b.result?.[0]?.success === true, true, "Read-back query failed");
+            return b.result[0].results;
+          }
+          const history = (await q("SELECT name FROM d1_migrations ORDER BY id")).map(x => x.name);
+          assert.deepEqual(history, [
+            "0001_device_registry.sql","0002_owner_bootstrap_sessions.sql",
+            "0003_authoritative_business_ledger.sql","0004_auth_credential_hardening.sql",
+            "0005_store_attributed_customer_ledger.sql","0006_security_audit_chain.sql",
+            "0007_auth_password_hash_iterations.sql","0008_customer_store_accounts.sql",
+            "0009_sync_mutation_store_scope.sql"
+          ]);
+          const columns = await q("SELECT name FROM pragma_table_info('sync_mutations') WHERE name='store_scope_json'");
+          assert.deepEqual(columns.map(x => x.name), ["store_scope_json"]);
+          const triggers = await q("SELECT name FROM sqlite_master WHERE type='trigger' AND name='trg_sync_mutations_store_scope_immutable'");
+          assert.deepEqual(triggers.map(x => x.name), ["trg_sync_mutations_store_scope_immutable"]);
+          const identity = await fetch(`https://api.cloudflare.com/client/v4/accounts/${a}/d1/database/${d}`, {
+            headers: { authorization: "Bearer " + t }
+          }).then(r => r.json());
+          assert.equal(identity.success, true);
+          assert.equal(identity.result.uuid, d);
+          assert.equal(identity.result.name, process.env.TARGET_D1_NAME);
+          console.log("POST_MIGRATION_EXACT_D1_IDENTITY=PASS");
+          console.log("MIGRATION_HISTORY_0001_0009=PASS");
+          console.log("STORE_SCOPE_COLUMN_AND_IMMUTABLE_TRIGGER=PASS");
+          console.log("DISPOSABLE_D1_MIGRATION_0009=SUCCESS");
+          NODE
+      - name: Record strict non-deployment boundary
+        if: always()
+        shell: bash
+        run: |
+          {
+            echo "## Migration 0009 scope"
+            echo "- Only the hard-pinned disposable D1 name and UUID are in scope."
+            echo "- Main staging D1, all other D1 databases, Workers, and V1 are out of scope."
+            echo "- No Worker deployment, bootstrap, ADMIN quarantine, or business/sync fixture writes are performed."
+            echo "- Authenticated roundtrip must be a separate explicitly dispatched workflow."
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: Cleanup temporary files
+        if: always()
+        shell: bash
+        run: |
+          rm -f "$RUNNER_TEMP/faneva-disposable-backup-passphrase" "$RUNNER_TEMP/faneva-disposable-backup-verify.sql" .wrangler-approved-disposable-0009.toml
+          rm -rf "$RUNNER_TEMP/faneva-disposable-0009-backup"
