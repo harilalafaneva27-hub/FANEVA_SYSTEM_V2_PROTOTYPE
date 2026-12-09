@@ -55,7 +55,7 @@ export default {
         const migrations = await env.DB.prepare(
           "SELECT name FROM d1_migrations",
         ).all<{ name: string }>();
-        const applied = new Set((migrations.results ?? []).map((row) => row.name.replace(/\\.sql$/i, "")));
+        const applied = new Set((migrations.results ?? []).map((row) => row.name.replace(/\.sql$/i, "")));
         if (requiredMigrations.some((name) => !applied.has(name))) {
           return json({ error: "STAGING_MIGRATIONS_NOT_READY" }, 503);
         }
