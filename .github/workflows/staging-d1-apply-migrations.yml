@@ -86,7 +86,7 @@ jobs:
           : "${CLOUDFLARE_API_TOKEN:?Missing Cloudflare API token}"
           : "${FANEVA_V2_BACKUP_PASSPHRASE:?Missing protected backup passphrase}"
 
-      - name: Verify backup artifact and disposable roundtrip belong to this exact commit
+      - name: Verify exact-commit encrypted backup and Worker D1 integration suite
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
@@ -105,19 +105,20 @@ jobs:
             echo "Selected encrypted backup must be a successful staging backup for this exact source SHA." >&2
             exit 27
           }
-          url="$api/actions/workflows/disposable-staging-d1-live.yml/runs?branch=$GITHUB_REF_NAME&status=success&per_page=100"
+          url="$api/actions/workflows/cloudflare-worker-security-tests.yml/runs?branch=$GITHUB_REF_NAME&status=success&per_page=100"
           curl --fail --silent --show-error \
             -H "Authorization: Bearer $GH_TOKEN" \
             -H "Accept: application/vnd.github+json" \
-            "$url" -o "$RUNNER_TEMP/disposable-roundtrip-runs.json"
+            "$url" -o "$RUNNER_TEMP/worker-integration-runs.json"
           jq -e --arg sha "$GITHUB_SHA" --arg branch "$GITHUB_REF_NAME" '
             .workflow_runs | any(.[]; .head_sha == $sha and .head_branch == $branch and
-              .event == "workflow_dispatch" and .conclusion == "success")
-          ' "$RUNNER_TEMP/disposable-roundtrip-runs.json" >/dev/null || {
-            echo "A successful disposable authenticated roundtrip for this exact source SHA is required before staging D1 writes." >&2
+              .conclusion == "success" and
+              .path == ".github/workflows/cloudflare-worker-security-tests.yml")
+          ' "$RUNNER_TEMP/worker-integration-runs.json" >/dev/null || {
+            echo "Successful exact-commit Worker security, Miniflare D1 integration, and migration tests are required before staging D1 writes." >&2
             exit 28
           }
-          echo "EXACT_SHA_BACKUP_AND_DISPOSABLE_ROUNDTRIP=VERIFIED"
+          echo "EXACT_SHA_BACKUP_AND_WORKER_D1_INTEGRATION_SUITE=VERIFIED"
 
       - name: Download the selected encrypted backup artifact
         uses: actions/download-artifact@v4
@@ -154,6 +155,63 @@ jobs:
             --decrypt --output "$decrypted_file" "$backup_dir/faneva-v2-staging-db.sql.gpg"
           test -s "$decrypted_file"
           echo "ENCRYPTED_BACKUP_IDENTITY_CHECKSUM_AND_DECRYPTION=PASS"
+
+      - name: Restore backup into isolated in-memory SQLite and verify integrity
+        shell: bash
+        run: |
+          set -euo pipefail
+          python - "$RUNNER_TEMP/faneva-v2-backup-verify.sql" <<'PY'
+          import sqlite3, sys
+          sql_path = sys.argv[1]
+          db = sqlite3.connect(":memory:")
+          db.execute("PRAGMA foreign_keys=ON")
+          with open(sql_path, "r", encoding="utf-8") as source:
+              db.executescript(source.read())
+          integrity = db.execute("PRAGMA integrity_check").fetchone()[0]
+          if integrity != "ok":
+              raise SystemExit("Backup restore integrity_check failed: " + str(integrity))
+          violations = db.execute("PRAGMA foreign_key_check").fetchall()
+          if violations:
+              raise SystemExit("Backup restore foreign_key_check failed: " + repr(violations[:10]))
+          expected = [
+              "0001_device_registry.sql",
+              "0002_owner_bootstrap_sessions.sql",
+              "0003_authoritative_business_ledger.sql",
+              "0004_auth_credential_hardening.sql",
+              "0005_store_attributed_customer_ledger.sql",
+              "0006_security_audit_chain.sql",
+              "0007_auth_password_hash_iterations.sql",
+          ]
+          actual = [row[0] for row in db.execute("SELECT name FROM d1_migrations ORDER BY name")]
+          if actual != expected:
+              raise SystemExit("Backup migration history is not exactly the audited 0001-0007 baseline: " + repr(actual))
+          for table in ("business_customers", "business_customer_ledger", "sync_mutations"):
+              count = db.execute('SELECT COUNT(1) FROM "' + table + '"').fetchone()[0]
+              if count != 0:
+                  raise SystemExit(f"Backup is not empty for {table}: {count}; stop and re-audit before migration.")
+          active_admins = db.execute(
+              "SELECT COUNT(1) FROM auth_principals WHERE role='ADMIN' AND status='ACTIVE'"
+          ).fetchone()[0]
+          if active_admins != 0:
+              raise SystemExit(f"Backup has {active_admins} active ADMIN rows; stop and re-audit.")
+          objects = {row[0] for row in db.execute(
+              "SELECT name FROM sqlite_master WHERE type IN ('table','view','trigger')"
+          )}
+          forbidden = {"business_customer_store_accounts", "business_customer_store_balances",
+                       "trg_sync_mutations_store_scope_immutable"}
+          if objects & forbidden:
+              raise SystemExit("Backup already contains migration 0008/0009 objects: " + repr(sorted(objects & forbidden)))
+          mutation_columns = {row[1] for row in db.execute("PRAGMA table_info(sync_mutations)")}
+          if "store_scope_json" in mutation_columns:
+              raise SystemExit("Backup already contains store_scope_json; refusing a non-baseline backup.")
+          print("BACKUP_SQLITE_RESTORE=PASS")
+          print("BACKUP_INTEGRITY_CHECK=PASS")
+          print("BACKUP_FOREIGN_KEY_CHECK=PASS")
+          print("BACKUP_MIGRATION_BASELINE_0001_TO_0007=PASS")
+          print("BACKUP_CUSTOMER_LEDGER_MUTATION_EMPTY=PASS")
+          print("BACKUP_NO_ACTIVE_ADMIN=PASS")
+          print("BACKUP_0008_0009_NOT_APPLIED=PASS")
+          PY
 
       - name: Re-verify exact staging D1 identity and live Worker DB binding
         run: |
