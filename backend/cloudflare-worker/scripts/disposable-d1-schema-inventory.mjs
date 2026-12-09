@@ -31,10 +31,6 @@ export const EXPECTED_TABLES = [
   "business_customer_store_accounts",
 ];
 
-assert.equal(ACCOUNT_ID, EXPECTED_ACCOUNT_ID, "Unexpected Cloudflare account");
-assert.ok(D1_TOKEN, "D1 read-only token is required");
-assert.ok(WORKER_TOKEN, "Workers read-only token is required");
-
 async function api(path, token, init = {}) {
   const response = await fetch(API + path, {
     ...init,
@@ -172,6 +168,9 @@ async function inspectDatabase(db, workerBindings) {
 }
 
 async function main() {
+  assert.equal(ACCOUNT_ID, EXPECTED_ACCOUNT_ID, "Unexpected Cloudflare account");
+  assert.ok(D1_TOKEN, "D1 read-only token is required");
+  assert.ok(WORKER_TOKEN, "Workers read-only token is required");
   const [databases, workerBindings] = await Promise.all([listDatabases(), listWorkerBindings()]);
   const candidates = databases.filter(db =>
     db.name?.startsWith("faneva-v2-disposable-") || PROTECTED_IDS.has(db.uuid));
