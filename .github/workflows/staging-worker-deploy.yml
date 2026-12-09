@@ -63,7 +63,7 @@ jobs:
             echo "Explicit staging deployment confirmation did not match; stopping." >&2
             exit 30
           }
-          [[ "$FANEVA_V2_STAGING_D1_ID" == "db0a27e3-898c-4116-8730-7bd1da1a1a10" ]] || {
+          [[ "$FANEVA_V2_STAGING_D1_ID" == "db0a27e3-898c-4116-8730-7bd1da0a1a10" ]] || {
             echo "Staging D1 UUID mismatch; stopping." >&2
             exit 31
           }
