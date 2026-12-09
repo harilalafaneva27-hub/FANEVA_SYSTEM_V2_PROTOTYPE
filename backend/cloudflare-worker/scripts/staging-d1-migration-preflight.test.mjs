@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { assertSelectOnly } from "./staging-d1-migration-preflight.mjs";
 
 test("accepts SELECT-only audit statements", () => {
-  assert.doesNotThrow(() => assertSelectOnly("SELECT COUNT(*) AS n FROM business_customers"));
+  assert.doesNotThrow(() => assertSelectOnly("SELECT COUNT(1) AS n FROM business_customers"));
 });
 
 test("rejects writes, schema changes, pragmas, comments and multi-statements", () => {
