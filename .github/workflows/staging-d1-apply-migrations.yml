@@ -86,7 +86,7 @@ jobs:
           : "${CLOUDFLARE_API_TOKEN:?Missing Cloudflare API token}"
           : "${FANEVA_V2_BACKUP_PASSPHRASE:?Missing protected backup passphrase}"
 
-      - name: Verify backup artifact and disposable roundtrip belong to this exact commit
+      - name: Verify exact-commit encrypted backup and Worker D1 integration suite
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
@@ -105,19 +105,20 @@ jobs:
             echo "Selected encrypted backup must be a successful staging backup for this exact source SHA." >&2
             exit 27
           }
-          url="$api/actions/workflows/disposable-staging-d1-live.yml/runs?branch=$GITHUB_REF_NAME&status=success&per_page=100"
+          url="$api/actions/workflows/cloudflare-worker-security-tests.yml/runs?branch=$GITHUB_REF_NAME&status=success&per_page=100"
           curl --fail --silent --show-error \
             -H "Authorization: Bearer $GH_TOKEN" \
             -H "Accept: application/vnd.github+json" \
-            "$url" -o "$RUNNER_TEMP/disposable-roundtrip-runs.json"
+            "$url" -o "$RUNNER_TEMP/worker-integration-runs.json"
           jq -e --arg sha "$GITHUB_SHA" --arg branch "$GITHUB_REF_NAME" '
             .workflow_runs | any(.[]; .head_sha == $sha and .head_branch == $branch and
-              .event == "workflow_dispatch" and .conclusion == "success")
-          ' "$RUNNER_TEMP/disposable-roundtrip-runs.json" >/dev/null || {
-            echo "A successful disposable authenticated roundtrip for this exact source SHA is required before staging D1 writes." >&2
+              .conclusion == "success" and
+              .path == ".github/workflows/cloudflare-worker-security-tests.yml")
+          ' "$RUNNER_TEMP/worker-integration-runs.json" >/dev/null || {
+            echo "Successful exact-commit Worker security, Miniflare D1 integration, and migration tests are required before staging D1 writes." >&2
             exit 28
           }
-          echo "EXACT_SHA_BACKUP_AND_DISPOSABLE_ROUNDTRIP=VERIFIED"
+          echo "EXACT_SHA_BACKUP_AND_WORKER_D1_INTEGRATION_SUITE=VERIFIED"
 
       - name: Download the selected encrypted backup artifact
         uses: actions/download-artifact@v4
