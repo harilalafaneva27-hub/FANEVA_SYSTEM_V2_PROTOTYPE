@@ -50,7 +50,7 @@ if jq -e '.result[0].results | length == 1' "$tmp/migration-table.json" >/dev/nu
     ([.result[0].results[].name | sub("\\.sql$"; "")] as $actual |
       $actual == $expected)
   ' "$tmp/migrations.json" >/dev/null || {
-    echo "Staging D1 migration history is does not exactly match reviewed migrations 0001-0009." >&2
+    echo "Staging D1 migration history does not exactly match reviewed migrations 0001-0009." >&2
     exit 17
   }
   migration_count="$(jq -r '.result[0].results | length' "$tmp/migrations.json")"
