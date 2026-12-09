@@ -149,19 +149,27 @@ async function main() {
   const [database, workerBinding] = await Promise.all([verifyTargetDatabase(), verifyWorkerBinding()]);
   const migrations = (await query("SELECT name FROM d1_migrations ORDER BY name")).map(row => String(row.name));
   const schema = await query("SELECT type,name,sql FROM sqlite_master WHERE name NOT LIKE 'sqlite_%' AND name NOT LIKE '_cf_%' ORDER BY type,name");
-  // D1's REST query authorizer rejects direct PRAGMA statements. SQLite exposes
-  // read-only PRAGMAs as table-valued functions, which remain ordinary SELECTs.
-  const integrity = await query("SELECT * FROM pragma_integrity_check()");
-  const foreignKeyViolations = await query("SELECT * FROM pragma_foreign_key_check()");
-  const customerAccountForeignKeys = await query(
-    "SELECT \"table\" AS parent_table, \"from\" AS child_column, \"to\" AS parent_column FROM pragma_foreign_key_list('business_customer_store_accounts')"
-  );
+  // Cloudflare D1's REST query authorizer rejects integrity_check and
+  // foreign_key_check, including their table-valued PRAGMA forms. Do not call
+  // either function: report full-database checks as unavailable instead.
+  // Verify the migration-0008 FK contract from sqlite_master and test for
+  // orphaned customer references with a plain, read-only SELECT.
+  const customerAccountsTable = schema.find(row =>
+    row.type === "table" && row.name === "business_customer_store_accounts");
+  const customerAccountForeignKeyDeclared = Boolean(customerAccountsTable?.sql &&
+    /FOREIGN KEY\\s*\\(\\s*customer_id\\s*\\)\\s*REFERENCES\\s+business_customers\\s*\\(\\s*customer_id\\s*\\)/i
+      .test(customerAccountsTable.sql));
+  const customerAccountOrphans = await query(`SELECT COUNT(*) AS count
+    FROM business_customer_store_accounts a
+    LEFT JOIN business_customers c ON c.customer_id = a.customer_id
+    WHERE c.customer_id IS NULL`);
   const diff = migrationDiff(migrations);
   const tables = schema.filter(row => row.type === "table").map(row => String(row.name));
   const missingTables = EXPECTED_TABLES.filter(name => !tables.includes(name));
   const extraTables = tables.filter(name => !EXPECTED_TABLES.includes(name));
   const trigger = schema.find(row => row.type === "trigger" && row.name === "trg_sync_mutations_store_scope_immutable");
-  const mutationScopeColumn = await query("SELECT name FROM pragma_table_info('sync_mutations') WHERE name = 'store_scope_json'");
+  const syncMutationsTable = schema.find(row => row.type === "table" && row.name === "sync_mutations");
+  const scopeColumnOk = Boolean(syncMutationsTable?.sql && /\\bstore_scope_json\\b/i.test(syncMutationsTable.sql));
   const invalidMutationScopes = await query(`SELECT COUNT(*) AS count FROM sync_mutations m
     WHERE m.store_scope_json IS NOT NULL AND CASE
       WHEN json_valid(m.store_scope_json) = 0 THEN 1
@@ -179,11 +187,8 @@ async function main() {
     (SELECT COUNT(*) FROM sync_mutations) AS mutation_rows,
     (SELECT COUNT(*) FROM sync_mutations WHERE store_scope_json IS NULL) AS null_historical_scopes,
     (SELECT COUNT(*) FROM auth_principals WHERE role = 'ADMIN' AND status = 'ACTIVE') AS active_admins`);
-  const integrityOk = integrity.length === 1 && integrity[0].integrity_check === "ok";
-  const customerAccountForeignKeyOk = customerAccountForeignKeys.some(row =>
-    row.parent_table === "business_customers" &&
-    row.child_column === "customer_id" &&
-    row.parent_column === "customer_id");
+  const customerAccountOrphanCount = Number(customerAccountOrphans[0]?.count ?? -1);
+  const customerAccountForeignKeyOk = customerAccountForeignKeyDeclared && customerAccountOrphanCount === 0;
   const scopeTriggerOk = Boolean(trigger?.sql &&
     /BEFORE UPDATE OF store_scope_json/i.test(trigger.sql) &&
     /SYNC_MUTATION_SCOPE_IMMUTABLE/.test(trigger.sql) &&
@@ -191,8 +196,6 @@ async function main() {
   const scopeColumnOk = mutationScopeColumn.length === 1;
   const invalidScopeCount = Number(invalidMutationScopes[0]?.count ?? -1);
   const checks = {
-    integrityCheck: integrityOk,
-    foreignKeyCheck: foreignKeyViolations.length === 0,
     customerStoreAccountForeignKey: customerAccountForeignKeyOk,
     migrationHistory: diff.orderedExactMatch,
     expectedTables: missingTables.length === 0 && extraTables.length === 0,
@@ -203,22 +206,25 @@ async function main() {
   const summary = {
     audit: "COMPLETE", target: database, workerBinding, migrations, migrationDiff: diff,
     tableCount: tables.length, missingExpectedTables: missingTables, extraTables,
-    schemaFingerprintSha256: schemaFingerprint(schema), integrity,
-    foreignKeyViolationCount: foreignKeyViolations.length,
-    customerStoreAccountForeignKeys: customerAccountForeignKeys,
+    schemaFingerprintSha256: schemaFingerprint(schema),
+    customerAccountForeignKeyDeclared, customerAccountOrphanCount,
+    verificationLimitations: [
+      "Full SQLite integrity_check is unavailable: Cloudflare D1 REST query authorizer rejects it (SQLITE_AUTH).",
+      "Full-database foreign_key_check is not run; only the migration-0008 customer-account FK is checked directly."
+    ],
     triggerPresent: Boolean(trigger),
     immutableScopeTriggerVerified: scopeTriggerOk, storeScopeColumnPresent: scopeColumnOk,
     invalidStoredMutationScopeCount: invalidScopeCount, dataCounts: dataCounts[0] ?? {},
     checks,
     classification: Object.values(checks).every(Boolean)
-      ? "STAGING_POST_MIGRATION_AUDIT_PASS" : "STAGING_POST_MIGRATION_AUDIT_REVIEW_REQUIRED",
+      ? "STAGING_POST_MIGRATION_AUDIT_PASS_WITH_LIMITATIONS" : "STAGING_POST_MIGRATION_AUDIT_REVIEW_REQUIRED",
     safety: { mode: "READ_ONLY_SELECT_ONLY", businessRowContentsRead: false,
       rowsWritten: 0, migrationsApplied: false, workerDeployments: false,
       databasesCreatedOrDeleted: false },
   };
   console.log("STAGING_D1_SCHEMA_AUDIT_JSON=" + JSON.stringify(summary));
   if (!Object.values(checks).every(Boolean)) throw new Error("Post-migration audit checks require review");
-  console.log("STAGING_D1_SCHEMA_AUDIT=PASS");
+  console.log("STAGING_D1_SCHEMA_AUDIT=PASS_WITH_LIMITATIONS");
 }
 
 if (import.meta.url === `file://${process.argv[1]}`) {
