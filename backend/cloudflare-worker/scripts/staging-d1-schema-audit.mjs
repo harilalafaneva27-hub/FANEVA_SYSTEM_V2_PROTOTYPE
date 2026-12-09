@@ -46,15 +46,15 @@ export function formatCloudflareErrors(body) {
   }
   for (const [index, result] of (Array.isArray(body?.result) ? body.result : []).entries()) {
     for (const error of Array.isArray(result?.errors) ? result.errors : []) {
-      entries.push({ source: \`result[\${index}]\`, code: error?.code ?? null,
+      entries.push({ source: `result[${index}]`, code: error?.code ?? null,
         message: safeDiagnosticText(error?.message ?? error?.error ?? "") });
     }
     if (result?.error) {
-      entries.push({ source: \`result[\${index}]\`, code: result.error?.code ?? null,
+      entries.push({ source: `result[${index}]`, code: result.error?.code ?? null,
         message: safeDiagnosticText(result.error?.message ?? result.error) });
     }
     if (result?.success === false && !result?.error && !(result?.errors?.length)) {
-      entries.push({ source: \`result[\${index}]\`, code: null,
+      entries.push({ source: `result[${index}]`, code: null,
         message: "Cloudflare returned success=false without an error message" });
     }
   }
