@@ -157,7 +157,7 @@ async function inspectDatabase(db, workerBindings) {
   let classification = "SCHEMA_REVIEW";
   if (workerRefs.length > 0) classification = "KEEP_WORKER_BOUND";
   else if (diff.orderedExactMatch && missingTables.length === 0) classification = "MIGRATIONS_AND_TABLES_MATCH";
-  else if (diff.missing.length > 0 || missingTables.length > 0 || diff.unexpected.length > 0) classification = "MIGRATION_OR_SCHEMA_MISMATCH";
+  else if (diff.missing.length > 0 || missingTables.length > 0 || extraTables.length > 0 || diff.unexpected.length > 0) classification = "MIGRATION_OR_SCHEMA_MISMATCH";
 
   return {
     name: db.name, id: db.uuid, createdAt: db.created_at ?? null,
