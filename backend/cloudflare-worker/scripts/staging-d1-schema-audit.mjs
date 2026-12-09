@@ -157,7 +157,7 @@ async function main() {
   const customerAccountsTable = schema.find(row =>
     row.type === "table" && row.name === "business_customer_store_accounts");
   const customerAccountForeignKeyDeclared = Boolean(customerAccountsTable?.sql &&
-    /FOREIGN KEY\\s*\\(\\s*customer_id\\s*\\)\\s*REFERENCES\\s+business_customers\\s*\\(\\s*customer_id\\s*\\)/i
+    /FOREIGN KEY\s*\\(\s*customer_id\s*\\)\s*REFERENCES\s+business_customers\s*\\(\s*customer_id\s*\\)/i
       .test(customerAccountsTable.sql));
   const customerAccountOrphans = await query(`SELECT COUNT(*) AS count
     FROM business_customer_store_accounts a
@@ -169,7 +169,7 @@ async function main() {
   const extraTables = tables.filter(name => !EXPECTED_TABLES.includes(name));
   const trigger = schema.find(row => row.type === "trigger" && row.name === "trg_sync_mutations_store_scope_immutable");
   const syncMutationsTable = schema.find(row => row.type === "table" && row.name === "sync_mutations");
-  const scopeColumnOk = Boolean(syncMutationsTable?.sql && /\\bstore_scope_json\\b/i.test(syncMutationsTable.sql));
+  const scopeColumnOk = Boolean(syncMutationsTable?.sql && /\bstore_scope_json\b/i.test(syncMutationsTable.sql));
   const invalidMutationScopes = await query(`SELECT COUNT(*) AS count FROM sync_mutations m
     WHERE m.store_scope_json IS NOT NULL AND CASE
       WHEN json_valid(m.store_scope_json) = 0 THEN 1
