@@ -157,7 +157,7 @@ async function main() {
   const customerAccountsTable = schema.find(row =>
     row.type === "table" && row.name === "business_customer_store_accounts");
   const customerAccountForeignKeyDeclared = Boolean(customerAccountsTable?.sql &&
-    /FOREIGN KEY\s*\\(\s*customer_id\s*\\)\s*REFERENCES\s+business_customers\s*\\(\s*customer_id\s*\\)/i
+    /FOREIGN KEY\s*\(\s*customer_id\s*\)\s*REFERENCES\s+business_customers\s*\(\s*customer_id\s*\)/i
       .test(customerAccountsTable.sql));
   const customerAccountOrphans = await query(`SELECT COUNT(*) AS count
     FROM business_customer_store_accounts a
