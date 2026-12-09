@@ -88,17 +88,16 @@ class FakeD1 {
   nonces = new Map<string, number>();
   writeCalls = 0;
   appliedMigrations = [
-    "0001_device_registry.sql",
-    "0002_owner_bootstrap_sessions.sql",
-    "0003_authoritative_business_ledger.sql",
-    "0004_auth_credential_hardening.sql",
-    "0005_store_attributed_customer_ledger.sql",
-    "0006_security_audit_chain.sql",
-    "0007_auth_password_hash_iterations.sql",
-    "0008_customer_store_accounts.sql",
-    "0009_sync_mutation_store_scope.sql",
-  ];
-  syncSession?: {
+    "0001_device_registry",
+    "0002_owner_bootstrap_sessions",
+    "0003_authoritative_business_ledger",
+    "0004_auth_credential_hardening",
+    "0005_store_attributed_customer_ledger",
+    "0006_security_audit_chain",
+    "0007_auth_password_hash_iterations",
+    "0008_customer_store_accounts",
+    "0009_sync_mutation_store_scope",
+  ];  syncSession?: {
     principal_id: string; device_id: string; role: "ADMIN" | "GERANT" | "VENDEUR";
     principal_status: "ACTIVE" | "DISABLED";
     storeIds: string[]; token_sha256_hex: string; expires_at: number; revoked_at: number | null; device_key_version: number;
@@ -179,9 +178,19 @@ describe("Worker read-only staging readiness", () => {
     expect(db.writeCalls).toBe(0);
   });
 
+  it("accepts D1 migration rows that retain the .sql filename suffix", async () => {
+    const db = new FakeD1();
+    db.appliedMigrations = db.appliedMigrations.map(name => name + ".sql");
+    const env = { DB: db, FANEVA_ENVIRONMENT: "staging" } as unknown as Parameters<typeof worker.fetch>[1];
+    const response = await worker.fetch(new Request("https://staging.example.test/ready"), env);
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({ ok: true, database: "ready", migrations: "verified" });
+    expect(db.writeCalls).toBe(0);
+  });
+
   it("fails closed when any required migration is missing and performs no writes", async () => {
     const db = new FakeD1();
-    db.appliedMigrations = db.appliedMigrations.filter(name => name !== "0009_sync_mutation_store_scope.sql");
+    db.appliedMigrations = db.appliedMigrations.filter(name => name !== "0009_sync_mutation_store_scope");
     const env = { DB: db, FANEVA_ENVIRONMENT: "staging" } as unknown as Parameters<typeof worker.fetch>[1];
     const response = await worker.fetch(new Request("https://staging.example.test/ready"), env);
     expect(response.status).toBe(503);

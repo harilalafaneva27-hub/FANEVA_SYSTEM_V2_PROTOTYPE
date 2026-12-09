@@ -39,12 +39,23 @@ export default {
         if (!env.DB) return json({ error: "STAGING_DATABASE_NOT_READY" }, 503);
         const probe = await env.DB.prepare("SELECT 1 AS ok").first<{ ok: number }>();
         if (probe?.ok !== 1) return json({ error: "STAGING_DATABASE_NOT_READY" }, 503);
-        const requiredMigrations = ["0001_device_registry.sql", "0002_owner_bootstrap_sessions.sql", "0003_authoritative_business_ledger.sql", "0004_auth_credential_hardening.sql", "0005_store_attributed_customer_ledger.sql", "0006_security_audit_chain.sql", "0007_auth_password_hash_iterations.sql", "0008_customer_store_accounts.sql", "0009_sync_mutation_store_scope.sql"] as const;
-        const placeholders = requiredMigrations.map((_, index) => `?${index + 1}`).join(", ");
+        const requiredMigrations = [
+          "0001_device_registry",
+          "0002_owner_bootstrap_sessions",
+          "0003_authoritative_business_ledger",
+          "0004_auth_credential_hardening",
+          "0005_store_attributed_customer_ledger",
+          "0006_security_audit_chain",
+          "0007_auth_password_hash_iterations",
+          "0008_customer_store_accounts",
+          "0009_sync_mutation_store_scope",
+        ] as const;
+        // Wrangler/D1 versions may persist migration names with or without ".sql".
+        // Normalize the suffix so readiness matches the read-only deployment preflight.
         const migrations = await env.DB.prepare(
-          `SELECT name FROM d1_migrations WHERE name IN (${placeholders})`,
-        ).bind(...requiredMigrations).all<{ name: string }>();
-        const applied = new Set((migrations.results ?? []).map((row) => row.name));
+          "SELECT name FROM d1_migrations",
+        ).all<{ name: string }>();
+        const applied = new Set((migrations.results ?? []).map((row) => row.name.replace(/\.sql$/i, "")));
         if (requiredMigrations.some((name) => !applied.has(name))) {
           return json({ error: "STAGING_MIGRATIONS_NOT_READY" }, 503);
         }
