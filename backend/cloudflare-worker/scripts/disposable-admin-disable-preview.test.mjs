@@ -89,3 +89,14 @@ test("ADMIN quarantine defines its audit timestamp before constructing the atomi
   assert.match(worker, /ATOMIC_BATCH_RESULT_INVALID/);
   assert.match(worker, /AUDIT_CHAIN_READBACK_FAILED/);
 });
+
+test("ADMIN quarantine accepts zero unrevoked sessions but fails closed for missing or invalid device bindings", async () => {
+  const runner = await readFile(new URL("./disposable-admin-disable-preview.mjs", import.meta.url), "utf8");
+  const worker = await readFile(new URL("./disposable-admin-disable-preview-worker.mjs", import.meta.url), "utf8");
+  assert.match(runner, /LEFT JOIN device_registry d ON d\\.device_id=s\\.device_id/);
+  assert.match(runner, /sessions\\.results\\.length <= 5/);
+  assert.doesNotMatch(runner, /sessions\\.results\\.length >= 1/);
+  assert.match(worker, /LEFT JOIN device_registry d ON d\\.device_id=s\\.device_id/);
+  assert.match(worker, /sessionCount<0/);
+  assert.match(worker, /revocable\\?\\.\\?0/);
+});
