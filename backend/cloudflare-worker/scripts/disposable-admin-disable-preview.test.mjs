@@ -80,3 +80,9 @@ test("ADMIN quarantine revokes expired but still-unrevoked sessions when device 
   assert.match(runner, /result\.sessionsRevoked, expectedSessionCount/);
   assert.doesNotMatch(runner, /result\.sessionsRevoked, sessions\.results\.length/);
 });
+
+test("ADMIN quarantine defines its audit timestamp before constructing the atomic audit event", () => {
+  assert.match(worker, /async function perform\\(db\\)[\\s\\S]*?const now = Math\\.floor\\(Date\\.now\\(\\) \\/ 1000\\);[\\s\\S]*?const occurredAt=now/);
+  assert.match(worker, /ATOMIC_BATCH_RESULT_INVALID/);
+  assert.match(worker, /AUDIT_CHAIN_READBACK_FAILED/);
+});
