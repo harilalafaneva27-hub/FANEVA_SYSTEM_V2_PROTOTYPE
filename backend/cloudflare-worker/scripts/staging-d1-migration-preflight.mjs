@@ -93,19 +93,19 @@ async function main() {
   for (const name of ["mutation_id", "entity_type", "status", "created_at"]) assert.ok(mutation.has(name), `Missing sync_mutations.${name}`);
 
   const customerStats = (await query(
-    "SELECT COUNT(*) AS customer_count, SUM(CASE WHEN credit_limit_mga > 0 THEN 1 ELSE 0 END) AS customers_with_global_credit_limit, COALESCE(SUM(credit_limit_mga),0) AS global_credit_limit_total_mga FROM business_customers"
+    "SELECT COUNT(1) AS customer_count, SUM(CASE WHEN credit_limit_mga > 0 THEN 1 ELSE 0 END) AS customers_with_global_credit_limit, COALESCE(SUM(credit_limit_mga),0) AS global_credit_limit_total_mga FROM business_customers"
   ))[0];
   const ledgerStats = (await query(
-    "SELECT COUNT(*) AS ledger_rows, SUM(CASE WHEN store_id IS NULL THEN 1 ELSE 0 END) AS historical_unattributed_rows, SUM(CASE WHEN store_id IS NOT NULL THEN 1 ELSE 0 END) AS store_attributed_rows, SUM(CASE WHEN store_id IS NOT NULL AND store_id NOT IN ('A1','A2','A3','A4','A5') THEN 1 ELSE 0 END) AS invalid_store_rows FROM business_customer_ledger"
+    "SELECT COUNT(1) AS ledger_rows, SUM(CASE WHEN store_id IS NULL THEN 1 ELSE 0 END) AS historical_unattributed_rows, SUM(CASE WHEN store_id IS NOT NULL THEN 1 ELSE 0 END) AS store_attributed_rows, SUM(CASE WHEN store_id IS NOT NULL AND store_id NOT IN ('A1','A2','A3','A4','A5') THEN 1 ELSE 0 END) AS invalid_store_rows FROM business_customer_ledger"
   ))[0];
   const ledgerByStore = await query(
-    "SELECT store_id, COUNT(*) AS row_count, COUNT(DISTINCT customer_id) AS customer_count FROM business_customer_ledger WHERE store_id IS NOT NULL GROUP BY store_id ORDER BY store_id"
+    "SELECT store_id, COUNT(1) AS row_count, COUNT(DISTINCT customer_id) AS customer_count FROM business_customer_ledger WHERE store_id IS NOT NULL GROUP BY store_id ORDER BY store_id"
   );
   const mutationStats = (await query(
-    "SELECT COUNT(*) AS mutation_rows, SUM(CASE WHEN status = 'APPLIED' THEN 1 ELSE 0 END) AS applied_rows, SUM(CASE WHEN status = 'REJECTED' THEN 1 ELSE 0 END) AS rejected_rows, SUM(CASE WHEN status = 'CONFLICT' THEN 1 ELSE 0 END) AS conflict_rows FROM sync_mutations"
+    "SELECT COUNT(1) AS mutation_rows, SUM(CASE WHEN status = 'APPLIED' THEN 1 ELSE 0 END) AS applied_rows, SUM(CASE WHEN status = 'REJECTED' THEN 1 ELSE 0 END) AS rejected_rows, SUM(CASE WHEN status = 'CONFLICT' THEN 1 ELSE 0 END) AS conflict_rows FROM sync_mutations"
   ))[0];
   const mutationByEntity = await query(
-    "SELECT entity_type, status, COUNT(*) AS row_count FROM sync_mutations GROUP BY entity_type, status ORDER BY entity_type, status"
+    "SELECT entity_type, status, COUNT(1) AS row_count FROM sync_mutations GROUP BY entity_type, status ORDER BY entity_type, status"
   );
 
   const hasAccountsTable = tables.has("business_customer_store_accounts");
