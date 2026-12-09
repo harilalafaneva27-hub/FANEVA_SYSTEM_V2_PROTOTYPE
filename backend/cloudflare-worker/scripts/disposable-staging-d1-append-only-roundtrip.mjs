@@ -801,11 +801,13 @@ async function main() {
       assert.ok(username === "admin" || /^rt_admin_[a-z0-9_]{1,32}$/.test(username),
         "Active ADMIN is not the original or a known disposable roundtrip principal");
       const activeSessions = await d1Query(accountId, identity.databaseId,
-        "SELECT s.expires_at,s.revoked_at,s.device_key_version,d.status AS device_status,d.key_version AS current_key_version FROM auth_sessions s JOIN device_registry d ON d.device_id=s.device_id WHERE s.principal_id=? AND s.revoked_at IS NULL ORDER BY s.created_at",
+        "SELECT s.expires_at,s.revoked_at,s.device_key_version,d.status AS device_status,d.key_version AS current_key_version FROM auth_sessions s LEFT JOIN device_registry d ON d.device_id=s.device_id WHERE s.principal_id=? AND s.revoked_at IS NULL ORDER BY s.created_at",
         [quarantineDecision.principalId]);
       const now = Math.floor(Date.now() / 1000);
-      assert.ok(activeSessions.results.length >= 1 && activeSessions.results.length <= 5,
+      assert.ok(activeSessions.results.length <= 5,
         "Unexpected ADMIN session count; refusing mutation");
+      // Zero unrevoked sessions is valid; LEFT JOIN ensures orphaned sessions
+      // remain visible and fail the device/key checks below.
       for (const row of activeSessions.results) {
         assert.ok(Number(row.expires_at) > now);
         assert.equal(row.device_status, "ACTIVE");
