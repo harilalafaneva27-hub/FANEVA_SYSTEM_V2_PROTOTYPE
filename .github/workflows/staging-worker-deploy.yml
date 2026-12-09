@@ -179,6 +179,11 @@ jobs:
           worker_url="https://faneva-v2-staging-api.$subdomain.workers.dev/health"
           response="$(curl --fail --silent --show-error "$worker_url")"
           printf '%s' "$response" | jq -e '.ok == true and .service == "faneva-v2-staging" and .environment == "staging"' >/dev/null
+          ready_url="https://faneva-v2-staging-api.$subdomain.workers.dev/ready"
+          ready_response="$(curl --fail --silent --show-error "$ready_url")"
+          printf '%s' "$ready_response" | jq -e '.ok == true and .service == "faneva-v2-staging" and .environment == "staging" and .database == "ready" and .migrations == "verified"' >/dev/null
           bash scripts/staging-d1-readonly-preflight.sh
           echo "STAGING_WORKER_HEALTH_CHECK=PASS"
           echo "STAGING_WORKER_HEALTH_URL=$worker_url"
+          echo "STAGING_WORKER_READINESS_CHECK=PASS"
+          echo "STAGING_WORKER_READINESS_URL=$ready_url"
