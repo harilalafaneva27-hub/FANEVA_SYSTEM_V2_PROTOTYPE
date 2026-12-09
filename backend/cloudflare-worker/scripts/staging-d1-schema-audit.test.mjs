@@ -17,7 +17,7 @@ test("only SELECT statements are accepted and mutating statements are rejected",
 test("live audit avoids D1-blocked integrity and foreign-key PRAGMA functions", async () => {
  const { readFile } = await import("node:fs/promises");
  const source = await readFile(new URL("./staging-d1-schema-audit.mjs", import.meta.url), "utf8");
- assert.doesNotMatch(source, /(?:FROM|JOIN)\s+pragma_(?:integrity_check|foreign_key_check|foreign_key_list|table_info)\s*\\(/i);
+ assert.doesNotMatch(source, /(?:FROM|JOIN)\s+pragma_(?:integrity_check|foreign_key_check|foreign_key_list|table_info)\s*\(/i);
  assert.match(source, /STAGING_POST_MIGRATION_AUDIT_PASS_WITH_LIMITATIONS/);
 });
 test("schema fingerprint is order independent", () => {
