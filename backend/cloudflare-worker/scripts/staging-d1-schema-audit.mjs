@@ -30,6 +30,37 @@ export const EXPECTED_TABLES = [
   "business_customer_store_accounts", "security_audit_head",
 ];
 
+function safeDiagnosticText(value) {
+  return String(value ?? "")
+    .replace(/Bearer\s+[^\s,;]+/gi, "Bearer [REDACTED]")
+    .replace(/(authorization|token|secret|api[_-]?key)\s*[:=]\s*[^\s,;]+/gi, "$1=[REDACTED]")
+    .replace(/\s+/g, " ")
+    .slice(0, 300);
+}
+
+export function formatCloudflareErrors(body) {
+  const entries = [];
+  for (const error of Array.isArray(body?.errors) ? body.errors : []) {
+    entries.push({ source: "response", code: error?.code ?? null,
+      message: safeDiagnosticText(error?.message ?? error?.error ?? "") });
+  }
+  for (const [index, result] of (Array.isArray(body?.result) ? body.result : []).entries()) {
+    for (const error of Array.isArray(result?.errors) ? result.errors : []) {
+      entries.push({ source: \`result[\${index}]\`, code: error?.code ?? null,
+        message: safeDiagnosticText(error?.message ?? error?.error ?? "") });
+    }
+    if (result?.error) {
+      entries.push({ source: \`result[\${index}]\`, code: result.error?.code ?? null,
+        message: safeDiagnosticText(result.error?.message ?? result.error) });
+    }
+    if (result?.success === false && !result?.error && !(result?.errors?.length)) {
+      entries.push({ source: \`result[\${index}]\`, code: null,
+        message: "Cloudflare returned success=false without an error message" });
+    }
+  }
+  return entries.length ? JSON.stringify(entries) : "no Cloudflare error details returned";
+}
+
 async function api(path, token) {
   const response = await fetch(API + path, {
     signal: AbortSignal.timeout(20000),
@@ -37,8 +68,8 @@ async function api(path, token) {
   });
   const body = await response.json().catch(() => ({}));
   if (!response.ok || body.success !== true) {
-    const codes = (body.errors ?? []).map(e => e.code ?? "unknown").join(",");
-    throw new Error(`Cloudflare API error HTTP ${response.status} path=${path} codes=${codes || "unknown"}`);
+    const details = formatCloudflareErrors(body);
+    throw new Error(`Cloudflare API error HTTP ${response.status} path=${path} details=${details}`);
   }
   return body;
 }
@@ -83,8 +114,8 @@ async function query(sql) {
   const body = await response.json().catch(() => ({}));
   if (!response.ok || body.success !== true || !Array.isArray(body.result) ||
       body.result.length !== 1 || body.result[0].success !== true) {
-    const codes = (body.errors ?? []).map(e => e.code ?? "unknown").join(",");
-    throw new Error(`D1 query failed HTTP ${response.status} codes=${codes || "unknown"}`);
+    const details = formatCloudflareErrors(body);
+    throw new Error(`D1 query failed HTTP ${response.status} statement=${safeDiagnosticText(sql)} details=${details}`);
   }
   const result = body.result[0];
   assert.equal(Number(result.meta?.rows_written ?? 0), 0, "SELECT reported rows_written");
