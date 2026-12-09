@@ -1,6 +1,6 @@
 # FANEVA SYSTEM V2 — Cloudflare Worker backend
 
-This directory contains the V2 staging Worker, its eight reviewed D1 migrations, and offline verification suites. It is not the legacy V1 application.
+This directory contains the V2 staging Worker, its nine reviewed D1 migrations, and offline verification suites. It is not the legacy V1 application.
 
 ## Runtime contract
 
@@ -23,7 +23,7 @@ The `security_audit_events` table is an append-only SHA-256 chain separate from 
 
 The `SYNC_HANDLER_NOT_READY_FOR_STAGING` marker is intentionally retained. Passing offline tests does not constitute live readiness. Do not remove that marker or treat the service as ready for production until the separately authorized Disposable D1 authenticated round-trip, read-back checks, and fixture cleanup all pass.
 
-The disposable round-trip runner must use the exact eight migrations (0001–0008) and the same immutable commit as the Worker source. It verifies the security audit SHA-256 chain and foreign-key integrity after the fixture run. The current runner preserves the specifically confirmed `faneva-v2-disposable-*` D1 as evidence; it does not delete the database. It never targets the main `faneva-v2-staging-db`.
+The staging database schema is defined by the nine reviewed migrations (0001–0009). The disposable round-trip workflow is a separate test surface; it must use the migration set explicitly pinned by its own workflow and must not be treated as evidence that the main staging D1 has been modified. It verifies the security audit SHA-256 chain and foreign-key integrity after the fixture run. The current runner preserves the specifically confirmed `faneva-v2-disposable-*` D1 as evidence; it does not delete the database. It never targets the main `faneva-v2-staging-db`.
 
 The live workflow requires exact disposable database name/UUID confirmations, `allow_live_writes=YES`, and the separate `allow_disposable_admin_bootstrap=YES` approval. That temporary ADMIN exists only in the disposable D1 and is not authorization to bootstrap an ADMIN in the main staging D1.
 
@@ -33,7 +33,7 @@ The live workflow requires exact disposable database name/UUID confirmations, `a
 
 ## Staging migration and first ADMIN bootstrap
 
-The protected manual workflow `staging-d1-apply-migrations.yml` requires the encrypted backup artifact run ID and the exact confirmation phrase before applying pending migrations. It rechecks the D1 UUID and live Worker `DB` binding, verifies the encrypted backup, applies the reviewed 0001–0008 migration set, and verifies the resulting schema. It does not create an ADMIN principal. The separate manual workflow `staging-worker-deploy.yml` requires its own confirmation, verifies all eight applied migrations, deploys only the pinned staging Worker, and checks the staging health endpoint. The deployment token also needs Workers Scripts Write permission.
+The protected manual workflow `staging-d1-apply-migrations.yml` requires the encrypted backup artifact run ID and the exact confirmation phrase before applying pending migrations. It rechecks the D1 UUID and live Worker `DB` binding, verifies the encrypted backup, applies the reviewed 0001–0008 migration set, and verifies the resulting schema. It does not create an ADMIN principal. The separate manual workflow `staging-worker-deploy.yml` requires its own confirmation, verifies all nine applied migrations, deploys only the pinned staging Worker, and checks the staging health endpoint. The deployment token also needs Workers Scripts Write permission.
 
 The encrypted D1 backup export uses `CLOUDFLARE_API_TOKEN` with D1 Write permission only: Cloudflare's D1 export endpoint requires D1 Write even though the workflow does not change application rows. Read-only metadata and SQL checks use `CLOUDFLARE_D1_READ_TOKEN`; Worker binding inspection uses `CLOUDFLARE_WORKER_READ_TOKEN`. After migrations and Worker deployment, issue the one-time owner code from a trusted interactive terminal with Node.js 22. Use `CLOUDFLARE_API_TOKEN` with D1 Write permission only, and `CLOUDFLARE_WORKER_READ_TOKEN` with Workers Scripts Read permission only. Set both tokens plus `CLOUDFLARE_ACCOUNT_ID` and `FANEVA_V2_STAGING_D1_ID`, then run `node scripts/issue-owner-bootstrap.mjs`. The script requires an interactive confirmation, verifies the exact staging D1 and Worker binding, stores only the SHA-256 digest, and prints the raw 256-bit code once. Use it immediately in the Android 1 owner-bootstrap flow; never put it in GitHub, chat, logs, or source files.
 
