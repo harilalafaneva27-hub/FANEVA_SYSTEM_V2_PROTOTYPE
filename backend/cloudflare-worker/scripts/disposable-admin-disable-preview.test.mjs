@@ -73,7 +73,7 @@ test("ADMIN quarantine revokes expired but still-unrevoked sessions when device 
   assert.match(runner, /Expired sessions are still unrevoked credentials and must be quarantined/);
   assert.match(runner, /Number\.isSafeInteger\(Number\(row\.expires_at\)\) && Number\(row\.expires_at\) > 0/);
   assert.doesNotMatch(runner, /assert\.ok\(Number\(row\.expires_at\) > now\)/);
-  assert.match(worker, /AS revocable FROM auth_sessions s JOIN device_registry d/);
+  assert.match(worker, /AS revocable FROM auth_sessions s LEFT JOIN device_registry d/);
   assert.match(worker, /d\.status='ACTIVE' AND s\.device_key_version=d\.key_version/);
   assert.doesNotMatch(worker, /s\.expires_at>\?/);
   assert.match(runner, /expectedSessionCount = sessions\.results\.length/);
@@ -88,4 +88,16 @@ test("ADMIN quarantine defines its audit timestamp before constructing the atomi
   assert.ok(performStart >= 0 && timestamp > performStart && auditEvent > timestamp);
   assert.match(worker, /ATOMIC_BATCH_RESULT_INVALID/);
   assert.match(worker, /AUDIT_CHAIN_READBACK_FAILED/);
+});
+
+test("ADMIN quarantine accepts zero unrevoked sessions but fails closed for missing or invalid device bindings", async () => {
+  const runner = await readFile(new URL("./disposable-admin-disable-preview.mjs", import.meta.url), "utf8");
+  const worker = await readFile(new URL("./disposable-admin-disable-preview-worker.mjs", import.meta.url), "utf8");
+  assert.match(runner, /LEFT JOIN device_registry d ON d\.device_id=s\.device_id/);
+  assert.match(runner, /sessions\.results\.length <= 5/);
+  assert.doesNotMatch(runner, /sessions\.results\.length >= 1/);
+  assert.match(worker, /LEFT JOIN device_registry d ON d\.device_id=s\.device_id/);
+  assert.match(worker, /sessionCount<0/);
+  assert.match(worker, /sessionState/);
+  assert.match(worker, /revocable/);
 });
