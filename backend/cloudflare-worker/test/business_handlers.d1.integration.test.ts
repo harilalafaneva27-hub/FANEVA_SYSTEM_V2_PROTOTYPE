@@ -1244,6 +1244,70 @@ describe("signed mutation readback authorization and disclosure", () => {
     return { originalDeviceId, idempotencyKey };
   }
 
+  it("persists a signed generic Push scope and reads it back from a second device", async () => {
+    const originalAuth = await signedPrincipal("ADMIN", ["A1", "A2", "A3", "A4", "A5"]);
+    const productId = uuid();
+    const mutation = {
+      mutationId: uuid(), idempotencyKey: uuid(), entityType: "PRODUCT", action: "UPSERT",
+      entityId: productId, expectedVersion: 0,
+      payload: { productCode: "READBACK-" + uuid().slice(0, 8), name: "Readback Product",
+        category: "Readback", purchasePriceMga: 100, sellingPriceMga: 150, isActive: true }
+    };
+    const push = await signedWorkerRequest(originalAuth.pair, originalAuth.deviceId, originalAuth.token,
+      "/v1/sync/push", { protocolVersion: 1, mutations: [mutation] });
+    const pushed = await worker.fetch(push, { DB: db, FANEVA_ENVIRONMENT: "staging" });
+    expect(pushed.status).toBe(200);
+    expect(await pushed.json()).toMatchObject({ results: [{ status: "APPLIED", entityId: productId }] });
+
+    const stored = await db.prepare("SELECT store_scope_json FROM sync_mutations WHERE principal_id=?1 AND device_id=?2 AND idempotency_key=?3")
+      .bind(originalAuth.principalId, originalAuth.deviceId, mutation.idempotencyKey)
+      .first<{ store_scope_json: string }>();
+    expect(stored?.store_scope_json).toBe('["A1","A2","A3","A4","A5"]');
+
+    const nextPair = await crypto.subtle.generateKey(
+      { name: "ECDSA", namedCurve: "P-256" }, true, ["sign", "verify"]
+    );
+    const nextSpki = new Uint8Array(await crypto.subtle.exportKey("spki", nextPair.publicKey));
+    const nextDeviceId = "dev_" + await sha256Hex(nextSpki);
+    await db.prepare("INSERT INTO device_registry (device_id,public_key_spki_b64url,key_algorithm,status,key_version,created_at) VALUES(?1,?2,'ECDSA_P256_SHA256','ACTIVE',1,?3)")
+      .bind(nextDeviceId, base64Url(nextSpki), now).run();
+    const nextToken = await registerSession(originalAuth.principalId, nextDeviceId, []);
+    const readback = await signedWorkerRequest(nextPair, nextDeviceId, nextToken,
+      "/v1/sync/mutations/readback", {
+        originalDeviceId: originalAuth.deviceId, idempotencyKey: mutation.idempotencyKey
+      });
+    const response = await worker.fetch(readback, { DB: db, FANEVA_ENVIRONMENT: "staging" });
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({
+      idempotencyKey: mutation.idempotencyKey, entityType: "PRODUCT", action: "UPSERT",
+      status: "APPLIED", result: { idempotencyKey: mutation.idempotencyKey, status: "APPLIED", entityId: productId, version: 1 }
+    });
+  });
+
+  it("rejects attempts to change a persisted mutation store scope", async () => {
+    const auth = await signedPrincipal("ADMIN", ["A1", "A2"]);
+    const original = await seedMutation(auth.principalId, '["A1","A2"]');
+    await expect(db.prepare("UPDATE sync_mutations SET store_scope_json='[\\"A1\\"]' WHERE principal_id=?1 AND device_id=?2 AND idempotency_key=?3")
+      .bind(auth.principalId, original.originalDeviceId, original.idempotencyKey).run())
+      .rejects.toThrow(/SYNC_MUTATION_SCOPE_IMMUTABLE/);
+    const unchanged = await db.prepare("SELECT store_scope_json FROM sync_mutations WHERE principal_id=?1 AND device_id=?2 AND idempotency_key=?3")
+      .bind(auth.principalId, original.originalDeviceId, original.idempotencyKey)
+      .first<{ store_scope_json: string }>();
+    expect(unchanged?.store_scope_json).toBe('["A1","A2"]');
+  });
+
+  it("fails closed for malformed or non-canonical stored scopes", async () => {
+    const auth = await signedPrincipal("ADMIN", ["A1", "A2", "A3", "A4", "A5"]);
+    for (const scope of ['["A6"]', '["A1","A1"]', '["A2","A1"]']) {
+      const original = await seedMutation(auth.principalId, scope);
+      const request = await signedWorkerRequest(auth.pair, auth.deviceId, auth.token,
+        "/v1/sync/mutations/readback", original);
+      const response = await worker.fetch(request, { DB: db, FANEVA_ENVIRONMENT: "staging" });
+      expect(response.status).toBe(404);
+      expect(await response.json()).toEqual({ error: "MUTATION_READBACK_UNAVAILABLE" });
+    }
+  });
+
   it("allows an ADMIN on both stores to read a prior-device outcome without disclosing stored payload", async () => {
     const auth = await signedPrincipal("ADMIN", ["A1", "A2"]);
     const original = await seedMutation(auth.principalId, '["A1","A2"]');
