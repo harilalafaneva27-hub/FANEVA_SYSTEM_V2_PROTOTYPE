@@ -108,6 +108,7 @@ export function buildCleanupPlan(f) {
     { table: "business_customer_ledger", column: "payment_id", values: [f.paymentId] },
     { table: "business_customer_ledger", column: "customer_id", values: [f.customerId] },
     { table: "business_customer_ledger", column: "actor_principal_id", values: [f.principalId] },
+    { table: "business_customer_store_accounts", column: "customer_id", values: [f.customerId] },
     { table: "business_debt_payments", column: "payment_id", values: [f.paymentId] },
     { table: "business_debt_payments", column: "customer_id", values: [f.customerId] },
     { table: "business_debt_payments", column: "actor_principal_id", values: [f.principalId] },
@@ -131,9 +132,7 @@ export function buildCleanupPlan(f) {
     { table: "request_nonces", column: "nonce", values: f.requestNonces },
     { table: "request_nonces", column: "device_id", values: [f.deviceId] },
     { table: "auth_login_throttles", column: "throttle_key_sha256", values: f.authThrottleKeys },
-    { table: "auth_principals", column: "principal_id", values: [f.principalId] },
-    { table: "owner_bootstrap", column: "bootstrap_id", values: [f.bootstrapId] },
-    { table: "device_registry", column: "device_id", values: [f.deviceId] },
+    // Immutable security_audit_events rows reference these anchors; retain them.
   ].map(step => Object.freeze({ ...step, values: Object.freeze([...step.values]) })));
 }
 

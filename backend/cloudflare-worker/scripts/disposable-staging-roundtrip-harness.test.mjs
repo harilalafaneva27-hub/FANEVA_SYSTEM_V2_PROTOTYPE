@@ -61,9 +61,11 @@ test("fixture manifest uses unique run-scoped IDs and cleanup is child-first and
   assert.ok(plan.every(step => step.values.length > 0));
   assert.ok(plan.every(step => !step.values.includes("*")));
   assert.ok(plan.every(step => !step.values.includes("%")));
-  assert.equal(plan.some(step => step.table === "device_registry" && step.column === "device_id"), true);
-  assert.equal(plan.at(-1).table, "device_registry");
-  assert.equal(plan.at(-2).table, "owner_bootstrap");
+  assert.equal(plan.some(step => step.table === "device_registry" && step.column === "device_id"), false,
+    "Device registry is retained as an immutable audit anchor");
+  assert.equal(plan.some(step => ["auth_principals", "owner_bootstrap", "device_registry"].includes(step.table)), false,
+    "Immutable security-audit anchor rows must be retained");
+  assert.equal(plan.some(step => step.table === "business_customer_store_accounts" && step.column === "customer_id"), true);
   assert.match(f.deviceId, /^dev_[a-f0-9]{64}$/);
   assert.equal(plan.some(step => step.table === "business_products" && step.column === "product_id"), true);
   assert.equal(plan.some(step => step.table === "auth_login_throttles" && step.column === "throttle_key_sha256" && step.values.length === 2), true);
@@ -77,8 +79,7 @@ test("fixture manifest uses unique run-scoped IDs and cleanup is child-first and
     await expectedThrottle(`login:${f.username}:${f.deviceId}`),
   ]);
   assert.equal(plan.some(step => step.table === "sync_mutations" && step.column === "idempotency_key" && step.values.length === 3), true);
-  assert.equal(plan.some(step => step.table === "auth_principals" && step.column === "principal_id"), true);
-  assert.equal(plan.some(step => step.table === "owner_bootstrap" && step.column === "bootstrap_id"), true);
+  assert.equal(plan.some(step => step.table === "auth_principals" || step.table === "owner_bootstrap"), false);
   assert.equal(plan.some(step => step.table === "business_customer_ledger" && step.column === "actor_principal_id"), true);
   assert.equal(plan.some(step => step.table === "business_debt_payments" && step.column === "actor_principal_id"), true);
   assert.equal(plan.some(step => step.table === "business_stock_movements" && step.column === "actor_principal_id"), true);
@@ -131,12 +132,12 @@ test("cleanup succeeds only after every delete and read-back check succeeds", as
 test("cleanup fails closed when a fixture row remains after deletion", async () => {
   const f = await createFixtureManifest("123e4567-e89b-42d3-a456-426614174000", { deviceId: "dev_" + "a".repeat(64) });
   const adapter = emptyAdapter({
-    countRows: step => step.table === "device_registry" ? 1 : 0,
+    countRows: step => step.table === "business_products" ? 1 : 0,
   });
   await assert.rejects(
     cleanupAndVerify(adapter, f),
     error => error.code === "FIXTURE_CLEANUP_UNVERIFIED"
-      && error.residuals.some(item => item.step.table === "device_registry" && item.count === 1),
+      && error.residuals.some(item => item.step.table === "business_products" && item.count === 1),
   );
 });
 
@@ -170,7 +171,7 @@ test("round-trip failure is preserved and cleanup is always run", async () => {
 test("round-trip and cleanup failures are both surfaced", async () => {
   const f = await createFixtureManifest("123e4567-e89b-42d3-a456-426614174000", { deviceId: "dev_" + "a".repeat(64) });
   const adapter = emptyAdapter({
-    countRows: step => step.table === "auth_principals" ? 1 : 0,
+    countRows: step => step.table === "business_products" ? 1 : 0,
   });
   await assert.rejects(
     runWithVerifiedCleanup(adapter, f, async () => { throw new Error("round-trip failed"); }),

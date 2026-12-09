@@ -124,9 +124,17 @@ test("expired bootstrap quarantine is narrowly scoped and timestamp-bound", () =
   assert.throws(() => buildExpiredBootstrapLockQuery(0), /timestamp is invalid/);
 });
 
-test("runner has no D1 delete or migration execution path and only one guarded bootstrap update", async () => {
+test("runner cleanup is fixture-scoped, allowlisted, parameterized, and retains immutable audit anchors", async () => {
   const source = await readFile(new URL("./disposable-staging-d1-append-only-roundtrip.mjs", import.meta.url), "utf8");
-  assert.doesNotMatch(source, /DELETE\s+FROM/i);
+  assert.match(source, /DELETE FROM \${step\.table} WHERE \${step\.column} IN/);
+  assert.match(source, /CLEANUP_COLUMNS/);
+  assert.match(source, /assertCleanupStep\(step\)/);
+  assert.match(source, /verifyCleanupAnchorsAndIntegrity/);
+  assert.match(source, /security_audit_events ORDER BY sequence/);
+  assert.doesNotMatch(source, /DELETE FROM security_audit_events/i);
+  assert.doesNotMatch(source, /DELETE FROM auth_principals/i);
+  assert.doesNotMatch(source, /DELETE FROM owner_bootstrap/i);
+  assert.doesNotMatch(source, /DELETE FROM device_registry/i);
   const updates = source.match(/UPDATE\s+owner_bootstrap/gi) ?? [];
   assert.equal(updates.length, 1);
   assert.match(source, /expires_at<=\?/);
