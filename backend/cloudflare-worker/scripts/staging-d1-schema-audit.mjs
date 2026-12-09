@@ -46,7 +46,7 @@ async function api(path, token) {
 export function assertReadOnlyStatement(sql) {
   const normalized = sql.trim().replace(/;\s*$/, "");
   assert.ok(!normalized.includes(";"), "Multiple SQL statements are forbidden");
-  assert.doesNotMatch(normalized, /--|\*/);
+  assert.doesNotMatch(normalized, /--|\/\*|\*\//);
   if (/^SELECT\b/i.test(normalized)) {
     assert.doesNotMatch(normalized, /\b(INSERT|UPDATE|DELETE|REPLACE|DROP|ALTER|CREATE|TRUNCATE|VACUUM|ATTACH|DETACH|REINDEX)\b/i);
     return;
