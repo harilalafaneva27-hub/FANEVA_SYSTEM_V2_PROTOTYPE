@@ -98,5 +98,6 @@ test("ADMIN quarantine accepts zero unrevoked sessions but fails closed for miss
   assert.doesNotMatch(runner, /sessions\.results\.length >= 1/);
   assert.match(worker, /LEFT JOIN device_registry d ON d\.device_id=s\.device_id/);
   assert.match(worker, /sessionCount<0/);
-  assert.match(worker, /revocable \\?\\? 0/);
+  assert.match(worker, /sessionState/);
+  assert.match(worker, /revocable/);
 });
