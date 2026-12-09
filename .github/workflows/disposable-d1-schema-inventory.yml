@@ -15,7 +15,7 @@ jobs:
     name: Read-only migration history and schema fingerprints
     runs-on: ubuntu-latest
     timeout-minutes: 25
-    environment: faneva-v2-staging
+    environment: diagnostic-readonly
     defaults:
       run:
         working-directory: backend/cloudflare-worker
