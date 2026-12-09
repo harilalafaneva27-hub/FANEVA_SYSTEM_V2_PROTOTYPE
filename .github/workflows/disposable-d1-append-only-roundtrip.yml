@@ -1,4 +1,4 @@
-name: FANEVA V2 Disposable D1 Append-Only Authenticated Roundtrip
+name: FANEVA V2 Disposable D1 Authenticated Roundtrip with Scoped Fixture Cleanup
 
 on:
   pull_request:
@@ -10,6 +10,7 @@ on:
       - "backend/cloudflare-worker/src/audit.ts"
       - "backend/cloudflare-worker/test/audit.test.ts"
       - "backend/cloudflare-worker/scripts/disposable-staging-roundtrip-harness.mjs"
+      - "backend/cloudflare-worker/scripts/disposable-staging-roundtrip-harness.test.mjs"
       - "backend/cloudflare-worker/scripts/disposable-admin-disable-preview.mjs"
       - "backend/cloudflare-worker/scripts/disposable-admin-disable-preview-worker.mjs"
       - "backend/cloudflare-worker/scripts/disposable-admin-disable-preview.test.mjs"
@@ -59,7 +60,7 @@ concurrency:
 
 jobs:
   validate:
-    name: Validate append-only runner and safety tests
+    name: Validate scoped-cleanup runner and safety tests
     runs-on: ubuntu-latest
     timeout-minutes: 10
     defaults:
@@ -79,7 +80,7 @@ jobs:
           node --check scripts/disposable-staging-d1-append-only-roundtrip.mjs
           node --check scripts/disposable-admin-disable-preview.mjs
           node --check scripts/disposable-admin-disable-preview-worker.mjs
-      - name: Append-only and ADMIN quarantine safety regression tests
+      - name: Scoped fixture-cleanup and ADMIN quarantine safety regression tests
         run: |
           node --test scripts/disposable-staging-d1-append-only-roundtrip.test.mjs
           node --test scripts/disposable-admin-disable-preview.test.mjs
@@ -87,7 +88,7 @@ jobs:
   authenticated-roundtrip:
     if: github.event_name == 'workflow_dispatch' && inputs.environment == 'staging' && inputs.allow_live_writes == 'YES' && inputs.allow_disposable_admin_bootstrap == 'YES' && github.ref_name == 'feature/product-edit-delete'
     needs: validate
-    name: Verify isolated disposable D1 end-to-end (append-only)
+    name: Verify isolated disposable D1 end-to-end and clean run fixtures
     runs-on: ubuntu-latest
     timeout-minutes: 45
     environment: faneva-v2-staging
@@ -129,5 +130,5 @@ jobs:
           echo "Pinned append-only runner and protected credentials verified; secrets are not displayed."
       - name: Run guarded ADMIN quarantine
         run: node scripts/disposable-admin-disable-preview.mjs
-      - name: Run append-only authenticated business and sync roundtrip
+      - name: Run authenticated business and sync roundtrip with fixture cleanup
         run: node scripts/disposable-staging-d1-append-only-roundtrip.mjs
