@@ -87,7 +87,17 @@ class FakeD1 {
   devices = new Map<string, Device>();
   nonces = new Map<string, number>();
   writeCalls = 0;
-  appliedMigrations = Array.from({ length: 9 }, (_, index) => String(index + 1).padStart(4, "0"));
+  appliedMigrations = [
+    "0001_device_registry.sql",
+    "0002_owner_bootstrap_sessions.sql",
+    "0003_authoritative_business_ledger.sql",
+    "0004_auth_credential_hardening.sql",
+    "0005_store_attributed_customer_ledger.sql",
+    "0006_security_audit_chain.sql",
+    "0007_auth_password_hash_iterations.sql",
+    "0008_customer_store_accounts.sql",
+    "0009_sync_mutation_store_scope.sql",
+  ];
   syncSession?: {
     principal_id: string; device_id: string; role: "ADMIN" | "GERANT" | "VENDEUR";
     principal_status: "ACTIVE" | "DISABLED";
@@ -171,7 +181,7 @@ describe("Worker read-only staging readiness", () => {
 
   it("fails closed when any required migration is missing and performs no writes", async () => {
     const db = new FakeD1();
-    db.appliedMigrations = db.appliedMigrations.filter(name => name !== "0009");
+    db.appliedMigrations = db.appliedMigrations.filter(name => name !== "0009_sync_mutation_store_scope.sql");
     const env = { DB: db, FANEVA_ENVIRONMENT: "staging" } as unknown as Parameters<typeof worker.fetch>[1];
     const response = await worker.fetch(new Request("https://staging.example.test/ready"), env);
     expect(response.status).toBe(503);
