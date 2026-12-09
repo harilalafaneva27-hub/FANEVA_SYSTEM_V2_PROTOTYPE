@@ -126,7 +126,7 @@ test("expired bootstrap quarantine is narrowly scoped and timestamp-bound", () =
 
 test("runner cleanup is fixture-scoped, allowlisted, parameterized, and retains immutable audit anchors", async () => {
   const source = await readFile(new URL("./disposable-staging-d1-append-only-roundtrip.mjs", import.meta.url), "utf8");
-  assert.match(source, /DELETE FROM \\${step\\.table\\} WHERE \\${step\\.column\\} IN/);
+  assert.match(source, /DELETE FROM \\${step\\.table} WHERE \\${step\\.column} IN/);
   assert.match(source, /CLEANUP_COLUMNS/);
   assert.match(source, /assertCleanupStep\\(step\\)/);
   assert.match(source, /verifyCleanupAnchorsAndIntegrity/);
