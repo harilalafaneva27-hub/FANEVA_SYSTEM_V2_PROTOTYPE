@@ -68,13 +68,6 @@ export function schemaFingerprint(objects) {
   return createHash("sha256").update(JSON.stringify(canonical)).digest("hex");
 }
 
-async function select(sql) {
-  assertSelectOnly(sql);
-  const body = await api(`/accounts/${ACCOUNT_ID}/d1/database/${TARGET_DB_ID}/query`, D1_TOKEN);
-  // The query is sent separately below; this first response is intentionally unused.
-  return body;
-}
-
 async function query(sql) {
   assertSelectOnly(sql);
   const response = await fetch(`${API}/accounts/${ACCOUNT_ID}/d1/database/${TARGET_DB_ID}/query`, {
