@@ -360,5 +360,5 @@ test("active ADMIN with zero unrevoked sessions remains eligible for guarded qua
   });
   const runner = await readFile(new URL("./disposable-staging-d1-append-only-roundtrip.mjs", import.meta.url), "utf8");
   assert.match(runner, /LEFT JOIN device_registry d ON d\.device_id=s\.device_id/);
-  assert.doesNotMatch(runner, /activeSessions\.results\\.length >= 1/);
+  assert.doesNotMatch(runner, /activeSessions\.results\.length >= 1/);
 });
