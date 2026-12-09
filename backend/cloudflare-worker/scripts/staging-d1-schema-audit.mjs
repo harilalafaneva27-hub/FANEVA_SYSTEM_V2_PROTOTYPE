@@ -193,7 +193,6 @@ async function main() {
     /BEFORE UPDATE OF store_scope_json/i.test(trigger.sql) &&
     /SYNC_MUTATION_SCOPE_IMMUTABLE/.test(trigger.sql) &&
     /OLD\.store_scope_json IS NOT NEW\.store_scope_json/i.test(trigger.sql));
-  const scopeColumnOk = mutationScopeColumn.length === 1;
   const invalidScopeCount = Number(invalidMutationScopes[0]?.count ?? -1);
   const checks = {
     customerStoreAccountForeignKey: customerAccountForeignKeyOk,
