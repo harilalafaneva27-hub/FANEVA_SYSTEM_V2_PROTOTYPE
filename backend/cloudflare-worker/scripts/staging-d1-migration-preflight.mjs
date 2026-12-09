@@ -10,11 +10,11 @@ const DB_NAME = "faneva-v2-staging-db";
 const WORKER = "faneva-v2-staging-api";
 
 export function assertSelectOnly(sql) {
-  const normalized = sql.trim().replace(/;\\s*$/, "");
-  assert.match(normalized, /^SELECT\\b/i);
+  const normalized = sql.trim().replace(/;\s*$/, "");
+  assert.match(normalized, /^SELECT\b/i);
   assert.ok(!normalized.includes(";"));
-  assert.ok(!/--|\\*/.test(normalized));
-  assert.doesNotMatch(normalized, /\\b(INSERT|UPDATE|DELETE|REPLACE|DROP|ALTER|CREATE|TRUNCATE|VACUUM|ATTACH|DETACH|REINDEX|PRAGMA)\\b/i);
+  assert.ok(!/--|\*/.test(normalized));
+  assert.doesNotMatch(normalized, /\b(INSERT|UPDATE|DELETE|REPLACE|DROP|ALTER|CREATE|TRUNCATE|VACUUM|ATTACH|DETACH|REINDEX|PRAGMA)\b/i);
 }
 
 async function api(path, token) {
