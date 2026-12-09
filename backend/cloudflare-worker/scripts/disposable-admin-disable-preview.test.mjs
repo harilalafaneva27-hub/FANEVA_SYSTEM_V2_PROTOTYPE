@@ -69,8 +69,13 @@ test("temporary Wrangler vars use a real newline for the quarantine token", () =
     /must not already exist/);
 });
 
-test("ADMIN quarantine readback compares the session count captured during preflight", () => {
-  assert.match(runner, /let expectedSessionCount = 0/);
+test("ADMIN quarantine revokes expired but still-unrevoked sessions when device keys remain valid", () => {
+  assert.match(runner, /Expired sessions are still unrevoked credentials and must be quarantined/);
+  assert.match(runner, /Number\.isSafeInteger\(Number\(row\.expires_at\)\) && Number\(row\.expires_at\) > 0/);
+  assert.doesNotMatch(runner, /assert\.ok\(Number\(row\.expires_at\) > now\)/);
+  assert.match(worker, /AS revocable FROM auth_sessions s JOIN device_registry d/);
+  assert.match(worker, /d\.status='ACTIVE' AND s\.device_key_version=d\.key_version/);
+  assert.doesNotMatch(worker, /s\.expires_at>\?/);
   assert.match(runner, /expectedSessionCount = sessions\.results\.length/);
   assert.match(runner, /result\.sessionsRevoked, expectedSessionCount/);
   assert.doesNotMatch(runner, /result\.sessionsRevoked, sessions\.results\.length/);

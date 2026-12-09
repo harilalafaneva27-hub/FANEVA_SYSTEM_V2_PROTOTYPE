@@ -163,7 +163,9 @@ async function main() {
     assert.ok(sessions.results.length >= 1 && sessions.results.length <= 5,
       "Unexpected ADMIN session count; refusing mutation");
     for (const row of sessions.results) {
-      assert.ok(Number(row.expires_at) > now);
+      // Expired sessions are still unrevoked credentials and must be quarantined.
+      // Expiry does not make them safe to leave active; device/key integrity does.
+      assert.ok(Number.isSafeInteger(Number(row.expires_at)) && Number(row.expires_at) > 0);
       assert.equal(row.device_status, "ACTIVE");
       assert.equal(Number(row.device_key_version), Number(row.current_key_version));
     }

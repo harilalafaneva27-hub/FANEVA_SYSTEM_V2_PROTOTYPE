@@ -36,13 +36,14 @@ async function perform(db) {
   const principalId=active.results[0].principal_id;
   const username=String(active.results[0].username_normalized??"");
   if(username!=="admin" && !/^rt_admin_[a-z0-9_]{1,32}$/.test(username)) throw new Error("ADMIN_TARGET_NOT_DISPOSABLE");
-  const now=Math.floor(Date.now()/1000);
   const sessionState=await db.prepare(
-    "SELECT COUNT(*) AS total,SUM(CASE WHEN s.expires_at>? AND d.status='ACTIVE' AND s.device_key_version=d.key_version THEN 1 ELSE 0 END) AS valid_active FROM auth_sessions s JOIN device_registry d ON d.device_id=s.device_id WHERE s.principal_id=? AND s.revoked_at IS NULL"
-  ).bind(now,principalId).first();
+    "SELECT COUNT(*) AS total,SUM(CASE WHEN d.status='ACTIVE' AND s.device_key_version=d.key_version THEN 1 ELSE 0 END) AS revocable FROM auth_sessions s JOIN device_registry d ON d.device_id=s.device_id WHERE s.principal_id=? AND s.revoked_at IS NULL"
+  ).bind(principalId).first();
   const sessionCount=Number(sessionState?.total);
+  // Expired sessions remain unrevoked credentials. Revoke them too; only
+  // device/key mismatches or missing device records block quarantine.
   if(!Number.isSafeInteger(sessionCount) || sessionCount<1 || sessionCount>5 ||
-     Number(sessionState?.valid_active)!==sessionCount) throw new Error("ADMIN_SESSION_BASELINE_CHANGED");
+     Number(sessionState?.revocable)!==sessionCount) throw new Error("ADMIN_SESSION_BASELINE_CHANGED");
   const head=await db.prepare("SELECT last_event_hash,last_sequence FROM security_audit_head WHERE singleton_id=1").first();
   if(!head || !/^[a-f0-9]{64}$/.test(head.last_event_hash)) throw new Error("AUDIT_HEAD_INVALID");
 
