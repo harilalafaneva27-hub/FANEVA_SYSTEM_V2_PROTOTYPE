@@ -7,6 +7,7 @@ import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import {
   assertDisposableStagingTarget,
+  cleanupAndVerify,
   createFixtureManifest,
 } from "./disposable-staging-roundtrip-harness.mjs";
 
@@ -309,6 +310,93 @@ async function d1Query(accountId, databaseId, sql, params = []) {
     throw new Error("Cloudflare D1 query did not return one successful result");
   }
   return result[0];
+}
+
+const CLEANUP_COLUMNS = Object.freeze({
+  sync_events: ["entity_id", "event_id"],
+  sync_entity_versions: ["entity_id"],
+  sync_mutations: ["mutation_id", "idempotency_key", "principal_id", "device_id"],
+  business_stock_movements: ["movement_id", "reference_id", "product_id", "actor_principal_id"],
+  business_customer_ledger: ["ledger_entry_id", "sale_id", "payment_id", "customer_id", "actor_principal_id"],
+  business_customer_store_accounts: ["customer_id"],
+  business_debt_payments: ["payment_id", "customer_id", "actor_principal_id"],
+  business_sale_lines: ["sale_line_id", "sale_id", "product_id"],
+  business_sales: ["sale_id", "customer_id", "actor_principal_id"],
+  business_transfers: ["transfer_id", "product_id", "actor_principal_id"],
+  business_stock: ["product_id"],
+  business_customers: ["customer_id"],
+  business_products: ["product_id"],
+  auth_store_grants: ["principal_id", "granted_by_principal_id"],
+  auth_sessions: ["session_id", "principal_id", "device_id"],
+  request_nonces: ["nonce", "device_id"],
+  auth_login_throttles: ["throttle_key_sha256"],
+});
+
+function assertCleanupStep(step) {
+  assert.ok(step && Object.hasOwn(CLEANUP_COLUMNS, step.table),
+    "Fixture cleanup table is not on the explicit allowlist");
+  assert.ok(CLEANUP_COLUMNS[step.table].includes(step.column),
+    "Fixture cleanup column is not on the explicit allowlist");
+  assert.ok(Array.isArray(step.values) && step.values.length > 0 &&
+    step.values.every(value => typeof value === "string" && value.length > 0),
+    "Fixture cleanup requires non-empty bound string identifiers");
+}
+
+async function cleanupDisposableFixtures(accountId, databaseId, manifest) {
+  const adapter = {
+    async deleteRows(step) {
+      assertCleanupStep(step);
+      const placeholders = step.values.map(() => "?").join(",");
+      const result = await d1Query(accountId, databaseId,
+        `DELETE FROM ${step.table} WHERE ${step.column} IN (${placeholders})`, step.values);
+      const changes = Number(result.meta?.changes ?? 0);
+      assert.ok(Number.isSafeInteger(changes) && changes >= 0, "D1 fixture delete count is invalid");
+    },
+    async countRows(step) {
+      assertCleanupStep(step);
+      const placeholders = step.values.map(() => "?").join(",");
+      const result = await d1Query(accountId, databaseId,
+        `SELECT COUNT(*) AS count FROM ${step.table} WHERE ${step.column} IN (${placeholders})`, step.values);
+      const count = Number(result.results?.[0]?.count);
+      assert.ok(Number.isSafeInteger(count) && count >= 0, "D1 fixture residual count is invalid");
+      return count;
+    },
+  };
+  return cleanupAndVerify(adapter, manifest);
+}
+
+async function resolveFixturePrincipal(accountId, databaseId, manifest) {
+  const result = await d1Query(accountId, databaseId,
+    "SELECT principal_id FROM auth_principals WHERE created_by_bootstrap_id=?",
+    [manifest.bootstrapId]);
+  assert.ok(result.results.length <= 1,
+    "More than one principal references this run's bootstrap; cleanup is blocked for manual review");
+  return result.results.length === 1
+    ? { ...manifest, principalId: result.results[0].principal_id }
+    : manifest;
+}
+
+async function verifyCleanupAnchorsAndIntegrity(accountId, databaseId, manifest) {
+  const [principal, device, bootstrap, events, heads, fk] = await Promise.all([
+    d1Query(accountId, databaseId,
+      "SELECT COUNT(*) AS count FROM auth_principals WHERE principal_id=?", [manifest.principalId]),
+    d1Query(accountId, databaseId,
+      "SELECT COUNT(*) AS count FROM device_registry WHERE device_id=?", [manifest.deviceId]),
+    d1Query(accountId, databaseId,
+      "SELECT COUNT(*) AS count FROM owner_bootstrap WHERE bootstrap_id=?", [manifest.bootstrapId]),
+    d1Query(accountId, databaseId,
+      "SELECT sequence,event_id,event_type,occurred_at,actor_principal_id,actor_device_id,target_device_id,request_id,outcome,metadata_json,previous_hash,event_hash FROM security_audit_events ORDER BY sequence"),
+    d1Query(accountId, databaseId,
+      "SELECT last_event_hash,last_sequence FROM security_audit_head WHERE singleton_id=1"),
+    d1Query(accountId, databaseId, "PRAGMA foreign_key_check"),
+  ]);
+  for (const [label, response] of [["principal", principal], ["device", device], ["bootstrap", bootstrap]]) {
+    const count = Number(response.results?.[0]?.count ?? -1);
+    assert.ok(count === 0 || count === 1, `Unexpected ${label} anchor cardinality after cleanup`);
+  }
+  verifySecurityAuditChain(events.results, heads.results);
+  assert.equal(fk.results?.length ?? 0, 0, "Foreign-key violations exist after fixture cleanup");
+  return Object.freeze({ auditEvents: events.results.length, foreignKeyViolations: 0 });
 }
 
 function makeSignedRequest(method, pathname, body, deviceId, privateKey, nonce, token) {
@@ -983,11 +1071,26 @@ async function main() {
       } catch (error) {
         auditFailure = error;
       }
-      console.log("DISPOSABLE_D1_DELETE_GATE=REMOVED; DATABASE_PRESERVED");
+      console.log("DISPOSABLE_D1_FIXTURE_CLEANUP_GATE=ENABLED; DATABASE_PRESERVED");
       if (!auditVerified) {
-        cleanupFailure = new Error("Audit chain or foreign-key verification failed; disposable D1 preserved as evidence");
+        cleanupFailure = new Error("Pre-cleanup audit chain or foreign-key verification failed; fixture rows preserved for investigation");
       }
       if (auditFailure && !cleanupFailure) cleanupFailure = auditFailure;
+      if (auditVerified) {
+        try {
+          manifest = await resolveFixturePrincipal(accountId, identity.databaseId, manifest);
+          const cleanup = await cleanupDisposableFixtures(accountId, identity.databaseId, manifest);
+          assert.equal(cleanup.status, "CLEANUP_VERIFIED");
+          assert.equal(cleanup.residualRows, 0);
+          const integrity = await verifyCleanupAnchorsAndIntegrity(accountId, identity.databaseId, manifest);
+          console.log("DISPOSABLE_D1_FIXTURE_CLEANUP=VERIFIED");
+          console.log("DISPOSABLE_D1_IMMUTABLE_AUDIT_ANCHORS=PRESERVED");
+          console.log("DISPOSABLE_D1_POST_CLEANUP_AUDIT_AND_FK=PASS");
+          console.log("DISPOSABLE_D1_POST_CLEANUP_COUNTS=" + JSON.stringify(integrity));
+        } catch (error) {
+          cleanupFailure = error;
+        }
+      }
     }
     await rm(tempDir, { recursive: true, force: true });
     await rm(configPath, { force: true });
