@@ -33,6 +33,24 @@ export default {
       if (env.FANEVA_ENVIRONMENT !== "staging") return json({ error: "STAGING_ENVIRONMENT_REQUIRED" }, 503);
       return json({ ok: true, service: "faneva-v2-staging", environment: env.FANEVA_ENVIRONMENT });
     }
+    if (request.method === "GET" && url.pathname === "/ready") {
+      if (env.FANEVA_ENVIRONMENT !== "staging") return json({ error: "STAGING_ENVIRONMENT_REQUIRED" }, 503);
+      try {
+        if (!env.DB) return json({ error: "STAGING_DATABASE_NOT_READY" }, 503);
+        const probe = await env.DB.prepare("SELECT 1 AS ok").first<{ ok: number }>();
+        if (probe?.ok !== 1) return json({ error: "STAGING_DATABASE_NOT_READY" }, 503);
+        const migrations = await env.DB.prepare(
+          "SELECT name FROM d1_migrations WHERE name IN (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+        ).bind("0001", "0002", "0003", "0004", "0005", "0006", "0007", "0008", "0009").all<{ name: string }>();
+        const applied = new Set((migrations.results ?? []).map((row) => row.name));
+        if (applied.size !== 9 || Array.from({ length: 9 }, (_, index) => String(index + 1).padStart(4, "0")).some((name) => !applied.has(name))) {
+          return json({ error: "STAGING_MIGRATIONS_NOT_READY" }, 503);
+        }
+        return json({ ok: true, service: "faneva-v2-staging", environment: "staging", database: "ready", migrations: "verified" });
+      } catch {
+        return json({ error: "STAGING_DATABASE_NOT_READY" }, 503);
+      }
+    }
     if (env.FANEVA_ENVIRONMENT !== "staging") {
       return json({ error: "STAGING_ENVIRONMENT_REQUIRED" }, 503);
     }
