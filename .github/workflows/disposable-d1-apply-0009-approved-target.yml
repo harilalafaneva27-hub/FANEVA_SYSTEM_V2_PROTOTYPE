@@ -163,7 +163,7 @@ jobs:
           mkdir -m 700 -p "$backup_dir"
           umask 077
           printf '%s' "$FANEVA_V2_BACKUP_PASSPHRASE" > "$RUNNER_TEMP/faneva-disposable-backup-passphrase"
-          trap 'rm -f "$RUNNER_TEMP/faneva-disposable-backup-passphrase" "$RUNNER_TEMP/faneva-disposable-backup-verify.sql" .wrangler-approved-disposable-0009.toml' EXIT
+          trap 'rm -f "$RUNNER_TEMP/faneva-disposable-backup-passphrase" "$RUNNER_TEMP/faneva-disposable-backup-verify.sql"' EXIT
           wrangler d1 export "$TARGET_D1_NAME" --remote --output "$backup_dir/disposable-d1.sql" --config .wrangler-approved-disposable-0009.toml
           test -s "$backup_dir/disposable-d1.sql"
           gpg --batch --yes --no-tty --pinentry-mode loopback --passphrase-file "$RUNNER_TEMP/faneva-disposable-backup-passphrase" --symmetric --cipher-algo AES256 --output "$backup_dir/disposable-d1.sql.gpg" "$backup_dir/disposable-d1.sql"
