@@ -1287,7 +1287,7 @@ describe("signed mutation readback authorization and disclosure", () => {
   it("rejects attempts to change a persisted mutation store scope", async () => {
     const auth = await signedPrincipal("ADMIN", ["A1", "A2"]);
     const original = await seedMutation(auth.principalId, '["A1","A2"]');
-    await expect(db.prepare("UPDATE sync_mutations SET store_scope_json='[\\"A1\\"]' WHERE principal_id=?1 AND device_id=?2 AND idempotency_key=?3")
+    await expect(db.prepare(`UPDATE sync_mutations SET store_scope_json='["A1"]' WHERE principal_id=?1 AND device_id=?2 AND idempotency_key=?3`)
       .bind(auth.principalId, original.originalDeviceId, original.idempotencyKey).run())
       .rejects.toThrow(/SYNC_MUTATION_SCOPE_IMMUTABLE/);
     const unchanged = await db.prepare("SELECT store_scope_json FROM sync_mutations WHERE principal_id=?1 AND device_id=?2 AND idempotency_key=?3")
