@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { assertReadOnlyStatement, EXPECTED_MIGRATIONS, migrationDiff, schemaFingerprint, TARGET_DB_ID, TARGET_DB_NAME } from "./staging-d1-schema-audit.mjs";
+import { assertReadOnlyStatement, EXPECTED_MIGRATIONS, migrationDiff, schemaFingerprint, formatCloudflareErrors, TARGET_DB_ID, TARGET_DB_NAME } from "./staging-d1-schema-audit.mjs";
 test("targets only the known protected staging database", () => {
  assert.equal(TARGET_DB_ID,"db0a27e3-898c-4116-8730-7bd1da0a1a10"); assert.equal(TARGET_DB_NAME,"faneva-v2-staging-db");
 });
@@ -19,4 +19,18 @@ test("only SELECT and approved read-only PRAGMAs are accepted", () => {
 test("schema fingerprint is order independent", () => {
  const a=[{type:"table",name:"a",sql:"CREATE TABLE a(x)"},{type:"index",name:"b",sql:"CREATE INDEX b ON a(x)"}];
  assert.equal(schemaFingerprint(a),schemaFingerprint([...a].reverse()));
+});
+
+test("Cloudflare API diagnostics include nested D1 errors and redact credentials", () => {
+ const details = formatCloudflareErrors({
+  errors: [{ code: 7500, message: "outer failure" }],
+  result: [{ success: false, error: { code: 7500, message: "SQL execution failed for Bearer abc123 token=secret-value" } }]
+ });
+ assert.match(details, /outer failure/);
+ assert.match(details, /SQL execution failed/);
+ assert.match(details, /REDACTED/);
+ assert.doesNotMatch(details, /abc123|secret-value/);
+});
+test("Cloudflare API diagnostics handle an empty error payload", () => {
+ assert.equal(formatCloudflareErrors({}), "no Cloudflare error details returned");
 });
