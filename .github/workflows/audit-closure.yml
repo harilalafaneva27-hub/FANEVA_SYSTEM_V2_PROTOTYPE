@@ -14,6 +14,7 @@ on:
       - ".github/workflows/cloudflare-worker-security-tests.yml"
       - ".github/workflows/auth-migration-test.yml"
       - ".github/workflows/disposable-d1-readonly-audit-offline.yml"
+      - ".github/workflows/disposable-admin-targeted-readonly-forensics.yml"
       - ".github/workflows/audit-closure.yml"
       - "docs/audit/**"
 
