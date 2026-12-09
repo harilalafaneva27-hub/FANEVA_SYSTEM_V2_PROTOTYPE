@@ -43,12 +43,16 @@ async function api(path, token) {
   return body;
 }
 
-export function assertSelectOnly(sql) {
-  const normalized = sql.trim().replace(/;\s*$/, "");
-  assert.match(normalized, /^SELECT\b/i);
-  assert.ok(!normalized.includes(";"));
-  assert.ok(!/--|\*/.test(normalized));
-  assert.doesNotMatch(normalized, /\b(INSERT|UPDATE|DELETE|REPLACE|DROP|ALTER|CREATE|TRUNCATE|VACUUM|ATTACH|DETACH|REINDEX|PRAGMA)\b/i);
+export function assertReadOnlyStatement(sql) {
+  const normalized = sql.trim().replace(/;\\s*$/, "");
+  assert.ok(!normalized.includes(";"), "Multiple SQL statements are forbidden");
+  assert.doesNotMatch(normalized, /--|\\*/);
+  if (/^SELECT\\b/i.test(normalized)) {
+    assert.doesNotMatch(normalized, /\\b(INSERT|UPDATE|DELETE|REPLACE|DROP|ALTER|CREATE|TRUNCATE|VACUUM|ATTACH|DETACH|REINDEX)\\b/i);
+    return;
+  }
+  assert.ok(/^PRAGMA\\s+(integrity_check|foreign_key_check)\\s*$/i.test(normalized),
+    "Only SELECT or the two approved read-only PRAGMAs are permitted");
 }
 
 export function migrationDiff(actual) {
@@ -69,7 +73,7 @@ export function schemaFingerprint(objects) {
 }
 
 async function query(sql) {
-  assertSelectOnly(sql);
+  assertReadOnlyStatement(sql);
   const response = await fetch(`${API}/accounts/${ACCOUNT_ID}/d1/database/${TARGET_DB_ID}/query`, {
     method: "POST",
     signal: AbortSignal.timeout(20000),
@@ -115,32 +119,62 @@ async function main() {
   const [database, workerBinding] = await Promise.all([verifyTargetDatabase(), verifyWorkerBinding()]);
   const migrations = (await query("SELECT name FROM d1_migrations ORDER BY name")).map(row => String(row.name));
   const schema = await query("SELECT type,name,sql FROM sqlite_master WHERE name NOT LIKE 'sqlite_%' AND name NOT LIKE '_cf_%' ORDER BY type,name");
+  const integrity = await query("PRAGMA integrity_check");
+  const foreignKeyViolations = await query("PRAGMA foreign_key_check");
   const diff = migrationDiff(migrations);
   const tables = schema.filter(row => row.type === "table").map(row => String(row.name));
   const missingTables = EXPECTED_TABLES.filter(name => !tables.includes(name));
   const extraTables = tables.filter(name => !EXPECTED_TABLES.includes(name));
+  const trigger = schema.find(row => row.type === "trigger" && row.name === "trg_sync_mutations_store_scope_immutable");
+  const mutationScopeColumn = await query("SELECT name FROM pragma_table_info('sync_mutations') WHERE name = 'store_scope_json'");
+  const invalidMutationScopes = await query(`SELECT COUNT(*) AS count FROM sync_mutations m
+    WHERE m.store_scope_json IS NOT NULL AND (
+      json_valid(m.store_scope_json) = 0 OR json_type(m.store_scope_json) <> 'array'
+      OR json_array_length(m.store_scope_json) NOT BETWEEN 1 AND 5
+      OR EXISTS (SELECT 1 FROM json_each(m.store_scope_json) j
+        WHERE j.type <> 'text' OR j.value NOT IN ('A1','A2','A3','A4','A5'))
+      OR (SELECT COUNT(*) FROM json_each(m.store_scope_json)) <>
+         (SELECT COUNT(DISTINCT value) FROM json_each(m.store_scope_json))
+    )`);
+  const dataCounts = await query(`SELECT
+    (SELECT COUNT(*) FROM business_customers) AS customers,
+    (SELECT COUNT(*) FROM business_customer_ledger) AS customer_ledger_rows,
+    (SELECT COUNT(*) FROM business_customer_store_accounts) AS store_accounts,
+    (SELECT COUNT(*) FROM sync_mutations) AS mutation_rows,
+    (SELECT COUNT(*) FROM sync_mutations WHERE store_scope_json IS NULL) AS null_historical_scopes,
+    (SELECT COUNT(*) FROM auth_principals WHERE role = 'ADMIN' AND status = 'ACTIVE') AS active_admins`);
+  const integrityOk = integrity.length === 1 && integrity[0].integrity_check === "ok";
+  const scopeTriggerOk = Boolean(trigger?.sql &&
+    /BEFORE UPDATE OF store_scope_json/i.test(trigger.sql) &&
+    /SYNC_MUTATION_SCOPE_IMMUTABLE/.test(trigger.sql) &&
+    /OLD\\.store_scope_json IS NOT NEW\\.store_scope_json/i.test(trigger.sql));
+  const scopeColumnOk = mutationScopeColumn.length === 1;
+  const invalidScopeCount = Number(invalidMutationScopes[0]?.count ?? -1);
+  const checks = {
+    integrityCheck: integrityOk,
+    foreignKeyCheck: foreignKeyViolations.length === 0,
+    migrationHistory: diff.orderedExactMatch,
+    expectedTables: missingTables.length === 0 && extraTables.length === 0,
+    immutableScopeTrigger: scopeTriggerOk,
+    scopeColumn: scopeColumnOk,
+    storedMutationScopesValid: invalidScopeCount === 0,
+  };
   const summary = {
-    audit: "COMPLETE",
-    target: database,
-    workerBinding,
-    migrations,
-    migrationDiff: diff,
-    tableCount: tables.length,
-    missingExpectedTables: missingTables,
-    extraTables,
-    schemaFingerprintSha256: schemaFingerprint(schema),
-    classification: diff.orderedExactMatch && missingTables.length === 0 && extraTables.length === 0
-      ? "STAGING_SCHEMA_MATCH" : "STAGING_SCHEMA_REVIEW_REQUIRED",
-    safety: {
-      mode: "SELECT_ONLY",
-      businessRowContentsRead: false,
-      rowsWritten: 0,
-      migrationsApplied: false,
-      workerDeployments: false,
-      databasesCreatedOrDeleted: false,
-    },
+    audit: "COMPLETE", target: database, workerBinding, migrations, migrationDiff: diff,
+    tableCount: tables.length, missingExpectedTables: missingTables, extraTables,
+    schemaFingerprintSha256: schemaFingerprint(schema), integrity,
+    foreignKeyViolationCount: foreignKeyViolations.length, triggerPresent: Boolean(trigger),
+    immutableScopeTriggerVerified: scopeTriggerOk, storeScopeColumnPresent: scopeColumnOk,
+    invalidStoredMutationScopeCount: invalidScopeCount, dataCounts: dataCounts[0] ?? {},
+    checks,
+    classification: Object.values(checks).every(Boolean)
+      ? "STAGING_POST_MIGRATION_AUDIT_PASS" : "STAGING_POST_MIGRATION_AUDIT_REVIEW_REQUIRED",
+    safety: { mode: "READ_ONLY_SELECT_AND_PRAGMA", businessRowContentsRead: false,
+      rowsWritten: 0, migrationsApplied: false, workerDeployments: false,
+      databasesCreatedOrDeleted: false },
   };
   console.log("STAGING_D1_SCHEMA_AUDIT_JSON=" + JSON.stringify(summary));
+  if (!Object.values(checks).every(Boolean)) throw new Error("Post-migration audit checks require review");
   console.log("STAGING_D1_SCHEMA_AUDIT=PASS");
 }
 
