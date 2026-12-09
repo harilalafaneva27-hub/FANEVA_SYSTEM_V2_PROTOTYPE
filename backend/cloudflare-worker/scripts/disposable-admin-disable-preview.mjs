@@ -157,11 +157,13 @@ async function main() {
     assert.ok(username === "admin" || /^rt_admin_[a-z0-9_]{1,32}$/.test(username),
       "Active ADMIN is not the original or a known disposable roundtrip principal");
     const sessions = await query(
-      "SELECT s.expires_at,s.revoked_at,s.device_key_version,d.status AS device_status,d.key_version AS current_key_version FROM auth_sessions s JOIN device_registry d ON d.device_id=s.device_id WHERE s.principal_id=? AND s.revoked_at IS NULL ORDER BY s.created_at",
+      "SELECT s.expires_at,s.revoked_at,s.device_key_version,d.status AS device_status,d.key_version AS current_key_version FROM auth_sessions s LEFT JOIN device_registry d ON d.device_id=s.device_id WHERE s.principal_id=? AND s.revoked_at IS NULL ORDER BY s.created_at",
       [activeAdmins[0].principal_id],
     );
-    assert.ok(sessions.results.length >= 1 && sessions.results.length <= 5,
+    assert.ok(sessions.results.length <= 5,
       "Unexpected ADMIN session count; refusing mutation");
+    // Zero unrevoked sessions is a valid quarantine baseline. LEFT JOIN keeps
+    // orphaned session rows visible so missing device records still fail closed.
     for (const row of sessions.results) {
       // Expired sessions are still unrevoked credentials and must be quarantined.
       // Expiry does not make them safe to leave active; device/key integrity does.
