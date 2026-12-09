@@ -17,6 +17,12 @@ test("only SELECT statements are accepted, including read-only PRAGMA table func
  assert.doesNotThrow(()=>assertReadOnlyStatement("SELECT \"table\", \"from\", \"to\" FROM pragma_foreign_key_list('business_customer_store_accounts')"));
  for (const q of ["DELETE FROM auth_sessions","PRAGMA integrity_check","PRAGMA foreign_key_check","PRAGMA foreign_keys=OFF","PRAGMA writable_schema=ON","SELECT 1; DELETE FROM auth_sessions"]) assert.throws(()=>assertReadOnlyStatement(q));
 });
+test("live audit avoids D1-blocked integrity and foreign-key PRAGMA functions", async () => {
+ const { readFile } = await import("node:fs/promises");
+ const source = await readFile(new URL("./staging-d1-schema-audit.mjs", import.meta.url), "utf8");
+ assert.doesNotMatch(source, /(?:FROM|JOIN)\\s+pragma_(?:integrity_check|foreign_key_check|foreign_key_list|table_info)\\s*\\(/i);
+ assert.match(source, /STAGING_POST_MIGRATION_AUDIT_PASS_WITH_LIMITATIONS/);
+});
 test("schema fingerprint is order independent", () => {
  const a=[{type:"table",name:"a",sql:"CREATE TABLE a(x)"},{type:"index",name:"b",sql:"CREATE INDEX b ON a(x)"}];
  assert.equal(schemaFingerprint(a),schemaFingerprint([...a].reverse()));
