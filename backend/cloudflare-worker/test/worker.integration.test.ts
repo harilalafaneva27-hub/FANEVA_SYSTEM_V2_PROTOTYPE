@@ -15,6 +15,7 @@ class FakeD1Statement {
   bind(...values: unknown[]) { this.values = values; return this; }
 
   async first<T>(): Promise<T | null> {
+    if (this.sql.includes("SELECT 1 AS ok")) return { ok: 1 } as T;
     if (this.sql.includes("FROM auth_sessions")) {
       const session = this.db.syncSession;
       const device = session ? this.db.devices.get(session.device_id) : undefined;
@@ -36,6 +37,9 @@ class FakeD1Statement {
   }
 
   async all<T>(): Promise<{ results: T[] }> {
+    if (this.sql.includes("FROM d1_migrations")) {
+      return { results: this.db.appliedMigrations.map(name => ({ name } as T)) };
+    }
     if (this.sql.includes("FROM auth_store_grants")) {
       return { results: this.db.syncSession?.principal_id === String(this.values[0])
         ? this.db.syncSession.storeIds.map(store_id => ({ store_id } as T)) : [] };
@@ -44,6 +48,7 @@ class FakeD1Statement {
   }
 
   async run(): Promise<{ meta: { changes: number } }> {
+    this.db.writeCalls++;
     if (this.sql.includes("DELETE FROM request_nonces")) {
       const deviceScoped = /WHERE\s+device_id\s*=\s*\?1\s+AND\s+created_at\s*<\s*\?2/i.test(this.sql);
       const deviceId = String(this.values[0]);
@@ -81,6 +86,8 @@ class FakeD1Statement {
 class FakeD1 {
   devices = new Map<string, Device>();
   nonces = new Map<string, number>();
+  writeCalls = 0;
+  appliedMigrations = Array.from({ length: 9 }, (_, index) => String(index + 1).padStart(4, "0"));
   syncSession?: {
     principal_id: string; device_id: string; role: "ADMIN" | "GERANT" | "VENDEUR";
     principal_status: "ACTIVE" | "DISABLED";
@@ -148,6 +155,39 @@ async function signedRequest(
     body,
   });
 }
+
+describe("Worker read-only staging readiness", () => {
+  it("confirms D1 connectivity and all nine migrations without writing", async () => {
+    const db = new FakeD1();
+    const env = { DB: db, FANEVA_ENVIRONMENT: "staging" } as unknown as Parameters<typeof worker.fetch>[1];
+    const response = await worker.fetch(new Request("https://staging.example.test/ready"), env);
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({
+      ok: true, service: "faneva-v2-staging", environment: "staging",
+      database: "ready", migrations: "verified",
+    });
+    expect(db.writeCalls).toBe(0);
+  });
+
+  it("fails closed when any required migration is missing and performs no writes", async () => {
+    const db = new FakeD1();
+    db.appliedMigrations = db.appliedMigrations.filter(name => name !== "0009");
+    const env = { DB: db, FANEVA_ENVIRONMENT: "staging" } as unknown as Parameters<typeof worker.fetch>[1];
+    const response = await worker.fetch(new Request("https://staging.example.test/ready"), env);
+    expect(response.status).toBe(503);
+    expect(await response.json()).toEqual({ error: "STAGING_MIGRATIONS_NOT_READY" });
+    expect(db.writeCalls).toBe(0);
+  });
+
+  it("does not expose readiness outside staging", async () => {
+    const db = new FakeD1();
+    const env = { DB: db, FANEVA_ENVIRONMENT: "production" } as unknown as Parameters<typeof worker.fetch>[1];
+    const response = await worker.fetch(new Request("https://staging.example.test/ready"), env);
+    expect(response.status).toBe(503);
+    expect(await response.json()).toEqual({ error: "STAGING_ENVIRONMENT_REQUIRED" });
+    expect(db.writeCalls).toBe(0);
+  });
+});
 
 describe("Worker signed-request integration", () => {
   async function fixture(status: Device["status"] = "ACTIVE") {
