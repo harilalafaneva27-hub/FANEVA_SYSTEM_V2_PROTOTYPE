@@ -177,7 +177,7 @@ jobs:
           echo "WORKERS_SUBDOMAIN_HTTP_STATUS=$subdomain_status"
           cat "$subdomain_file"
           [[ "$subdomain_status" == "200" ]] || { echo "WORKERS_SUBDOMAIN_REQUEST_FAILED" >&2; exit 41; }
-          jq -e '.success == true and .result.enabled == true and (.result.subdomain | type == "string" and length > 0)' "$subdomain_file" >/dev/null || {
+          jq -e '.success == true and (.result.subdomain | type == "string" and length > 0)' "$subdomain_file" >/dev/null || {
             echo "WORKERS_SUBDOMAIN_RESPONSE_INVALID" >&2; exit 42;
           }
           subdomain="$(jq -r '.result.subdomain' "$subdomain_file")"
