@@ -22,7 +22,7 @@ export const BUSINESS_TABLES = TABLES.filter(name => name.startsWith("business_"
 export const NON_BUSINESS_TABLES = TABLES.filter(name => !name.startsWith("business_"));
 
 export function assertReadOnlyCountQuery(sql) {
-  assert.match(sql, /^SELECT COUNT\(\*\) AS count FROM [a-z_]+$/);
+  assert.match(sql, /^SELECT COUNT\(\*\) AS count FROM [a-z_][a-z0-9_]*$/);
   assert.ok(TABLES.includes(sql.split(" FROM ")[1]), "Count query must target an allowlisted table");
   assert.doesNotMatch(sql, /;|--|\/\*|\*\//);
 }
