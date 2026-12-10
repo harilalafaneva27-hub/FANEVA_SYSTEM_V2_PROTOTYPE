@@ -16,6 +16,7 @@ test("business and non-business tables partition the complete table list", () =>
 });
 test("count SQL is restricted to an allowlisted table and SELECT COUNT only", () => {
   assert.doesNotThrow(() => assertReadOnlyCountQuery("SELECT COUNT(*) AS count FROM business_products"));
+  assert.doesNotThrow(() => assertReadOnlyCountQuery("SELECT COUNT(*) AS count FROM d1_migrations"));
   for (const sql of [
     "DELETE FROM business_products",
     "SELECT * FROM business_products",
