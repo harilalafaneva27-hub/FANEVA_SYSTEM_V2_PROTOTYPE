@@ -41,7 +41,8 @@ async function select(sql, params = []) {
 export function classifySession(session, nowSeconds) {
   if (session.revoked_at != null) return "REVOKED";
   if (Number(session.expires_at) <= nowSeconds) return "EXPIRED";
-  if (session.device_status !== "ACTIVE") return "DEVICE_NOT_ACTIVE";
+  if (session.device_status !== "ACTIVE" || session.device_enrolled_at == null ||
+      session.device_revoked_at != null) return "DEVICE_NOT_ACTIVE";
   if (Number(session.device_key_version) !== Number(session.key_version)) return "KEY_VERSION_MISMATCH";
   return "ACTIVE";
 }
@@ -57,7 +58,7 @@ export function summarizeAuthState({ admins, grants, bootstrap, sessions, nowSec
     adminStatus: admin?.status ?? "NOT_UNIQUE",
     bootstrapStatus: bootstrap[0]?.status ?? "MISSING",
     bootstrapConsumed: bootstrap.length === 1 && bootstrap[0].status === "CONSUMED" &&
-      bootstrap[0].consumed_at != null,
+      bootstrap[0].consumed_at != null && bootstrap[0].consumed_by_admin === 1,
     grants: { stores: grantStores, exactA1ToA5: grantsMatch },
     sessions: {
       total: sessions.length,
@@ -99,10 +100,10 @@ async function main() {
   const grants = await select(
     "SELECT store_id FROM auth_store_grants WHERE principal_id=? ORDER BY store_id", [admin.principal_id]);
   const bootstrap = await select(
-    "SELECT status,consumed_at FROM owner_bootstrap WHERE bootstrap_id=?",
-    [admin.created_by_bootstrap_id]);
+    "SELECT status,consumed_at,CASE WHEN consumed_by_principal_id=? THEN 1 ELSE 0 END AS consumed_by_admin FROM owner_bootstrap WHERE bootstrap_id=?",
+    [admin.principal_id, admin.created_by_bootstrap_id]);
   const sessions = await select(
-    "SELECT s.expires_at,s.revoked_at,s.device_key_version,d.device_id,d.status AS device_status,d.key_version " +
+    "SELECT s.expires_at,s.revoked_at,s.device_key_version,d.device_id,d.status AS device_status,d.key_version,d.enrolled_at AS device_enrolled_at,d.revoked_at AS device_revoked_at " +
     "FROM auth_sessions s JOIN device_registry d ON d.device_id=s.device_id " +
     "WHERE s.principal_id=? ORDER BY s.created_at", [admin.principal_id]);
 
