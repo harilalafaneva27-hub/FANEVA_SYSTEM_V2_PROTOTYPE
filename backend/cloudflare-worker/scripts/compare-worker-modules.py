@@ -19,9 +19,14 @@ if not isinstance(modules, list) or not modules:
 
 local = {}
 for path in root.rglob("*"):
-    if path.is_file() and path.suffix not in {".map"}:
-        rel = path.relative_to(root).as_posix()
-        local[rel] = path.read_bytes()
+    if not path.is_file() or path.suffix == ".map":
+        continue
+    # Wrangler emits README.md as build-directory documentation, not as a
+    # Worker module. Cloudflare's version API lists executable/text modules only.
+    if path.name == "README.md":
+        continue
+    rel = path.relative_to(root).as_posix()
+    local[rel] = path.read_bytes()
 if not local:
     raise SystemExit("WRANGLER_DRY_RUN_OUTPUT_EMPTY")
 
