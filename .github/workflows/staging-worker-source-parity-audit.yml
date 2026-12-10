@@ -1,0 +1,125 @@
+name: FANEVA V2 Staging Worker Source Parity Audit (Read Only)
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: faneva-v2-staging-worker-source-parity
+  cancel-in-progress: false
+
+jobs:
+  source-parity:
+    name: Compare active Cloudflare modules with exact Git source build
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: faneva-v2-staging
+    defaults:
+      run:
+        working-directory: backend/cloudflare-worker
+    env:
+      CLOUDFLARE_ACCOUNT_ID: ${{ vars.FANEVA_V2_STAGING_ACCOUNT_ID }}
+      STAGING_D1_ID: ${{ vars.FANEVA_V2_STAGING_D1_ID }}
+      CLOUDFLARE_WORKER_READ_TOKEN: ${{ secrets.CLOUDFLARE_WORKER_READ_TOKEN }}
+      WORKER_NAME: faneva-v2-staging-api
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ github.sha }}
+      - name: Validate exact source and read-only credentials
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_REF_NAME" == "audit/worker-active-source-parity" ]] || {
+            echo "::error::Run this audit only from audit/worker-active-source-parity."; exit 2;
+          }
+          [[ "$(git -C "$GITHUB_WORKSPACE" rev-parse HEAD)" == "$GITHUB_SHA" ]]
+          [[ -n "$CLOUDFLARE_ACCOUNT_ID" ]]
+          [[ "$STAGING_D1_ID" == "db0a27e3-898c-4116-8730-7bd1da0a1a10" ]]
+          [[ -n "$CLOUDFLARE_WORKER_READ_TOKEN" ]]
+          echo "AUDIT_SOURCE_SHA=$GITHUB_SHA"
+          echo "AUDIT_MODE=READ_ONLY"
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "22.21.1"
+          cache: npm
+          cache-dependency-path: backend/cloudflare-worker/package-lock.json
+      - name: Install locked Worker build dependencies
+        run: npm ci --legacy-peer-deps --no-audit --no-fund
+
+      - name: Read the exact active 100-percent deployment
+        shell: bash
+        run: |
+          set -euo pipefail
+          api="https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID"
+          status="$(curl --silent --show-error --max-time 30 -o "$RUNNER_TEMP/deployments.json" -w '%{http_code}' \
+            -H "Authorization: Bearer $CLOUDFLARE_WORKER_READ_TOKEN" \
+            "$api/workers/scripts/$WORKER_NAME/deployments?per_page=1")"
+          [[ "$status" == "200" ]] || { echo "::error::Deployment metadata GET failed (HTTP $status)."; exit 10; }
+          jq -e '.success == true and (.result.deployments | type == "array" and length > 0) and
+            (.result.deployments[0].versions | type == "array" and length == 1) and
+            (.result.deployments[0].versions[0].percentage == 100)' "$RUNNER_TEMP/deployments.json" >/dev/null || {
+              echo "::error::No single active 100-percent version; parity cannot be asserted."; exit 11;
+            }
+          version="$(jq -r '.result.deployments[0].versions[0].version_id' "$RUNNER_TEMP/deployments.json")"
+          deployment="$(jq -r '.result.deployments[0].id' "$RUNNER_TEMP/deployments.json")"
+          created="$(jq -r '.result.deployments[0].created_on' "$RUNNER_TEMP/deployments.json")"
+          [[ -n "$version" && "$version" != "null" ]]
+          echo "ACTIVE_DEPLOYMENT_ID=$deployment"
+          echo "ACTIVE_VERSION_ID=$version"
+          echo "ACTIVE_DEPLOYMENT_CREATED_ON=$created"
+          echo "ACTIVE_TRAFFIC_PERCENTAGE=100"
+          echo "ACTIVE_VERSION_ID=$version" >> "$GITHUB_ENV"
+
+      - name: Download active version modules using Cloudflare GET only
+        shell: bash
+        run: |
+          set -euo pipefail
+          api="https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID"
+          status="$(curl --silent --show-error --max-time 60 -o "$RUNNER_TEMP/cloudflare-version.json" -w '%{http_code}' \
+            -H "Authorization: Bearer $CLOUDFLARE_WORKER_READ_TOKEN" \
+            "$api/workers/workers/$WORKER_NAME/versions/$ACTIVE_VERSION_ID?include=modules")"
+          [[ "$status" == "200" ]] || { echo "::error::Worker version/modules GET failed (HTTP $status). Verify Workers Content Read-Only permission."; exit 20; }
+          jq -e --arg db "$STAGING_D1_ID" --arg version "$ACTIVE_VERSION_ID" '
+            .success == true and .result.id == $version and
+            ([.result.bindings[]? | select(.type == "d1" and .name == "DB" and .id == $db)] | length == 1) and
+            (.result.modules | type == "array" and length > 0)
+          ' "$RUNNER_TEMP/cloudflare-version.json" >/dev/null || {
+            echo "::error::Active version identity, DB binding, or module payload validation failed."; exit 21;
+          }
+          jq -r '"CLOUDFLARE_VERSION_CREATED_ON=" + (.result.created_on // "not-reported"),
+            "CLOUDFLARE_MAIN_MODULE=" + (.result.main_module // "not-reported"),
+            "CLOUDFLARE_COMPATIBILITY_DATE=" + (.result.compatibility_date // "not-reported"),
+            "CLOUDFLARE_MODULE_COUNT=" + ((.result.modules | length) | tostring)' "$RUNNER_TEMP/cloudflare-version.json"
+          echo "ACTIVE_VERSION_DB_BINDING=PASS"
+
+      - name: Build the exact Git Worker locally without deploying
+        shell: bash
+        run: |
+          set -euo pipefail
+          grep -Fq 'database_id = "REPLACE_WITH_VERIFIED_STAGING_DATABASE_ID"' wrangler.toml
+          sed "s/REPLACE_WITH_VERIFIED_STAGING_DATABASE_ID/$STAGING_D1_ID/" wrangler.toml > "$RUNNER_TEMP/wrangler.parity.toml"
+          ./node_modules/.bin/wrangler deploy --dry-run --outdir "$RUNNER_TEMP/worker-build" --config "$RUNNER_TEMP/wrangler.parity.toml"
+          test -d "$RUNNER_TEMP/worker-build"
+          find "$RUNNER_TEMP/worker-build" -type f -maxdepth 4 -print
+
+      - name: Compare module names and SHA-256 digests
+        shell: bash
+        run: |
+          set -euo pipefail
+          python "$GITHUB_WORKSPACE/backend/cloudflare-worker/scripts/compare-worker-modules.py" \
+            "$RUNNER_TEMP/cloudflare-version.json" "$RUNNER_TEMP/worker-build"
+
+      - name: Publish read-only boundary
+        if: always()
+        shell: bash
+        run: |
+          echo "CLOUDFLARE_HTTP_METHODS=GET"
+          echo "WRANGLER_MODE=DRY_RUN_ONLY"
+          echo "D1_WRITES=0"
+          echo "D1_MIGRATIONS=0"
+          echo "WORKER_DEPLOYMENTS=0"
+          echo "SECRETS_CHANGED=0"
