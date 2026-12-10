@@ -1,0 +1,47 @@
+name: FANEVA V2 Protected Staging Auth Foundation Audit (Read Only)
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: faneva-v2-protected-staging-auth-foundation-audit
+  cancel-in-progress: false
+
+jobs:
+  auth-foundation-audit:
+    name: Verify ADMIN, bootstrap, device, session and A1-A5 grants
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: diagnostic-readonly
+    defaults:
+      run:
+        working-directory: backend/cloudflare-worker
+    env:
+      CLOUDFLARE_D1_READ_TOKEN: ${{ secrets.CLOUDFLARE_D1_READ_TOKEN }}
+      CLOUDFLARE_WORKER_READ_TOKEN: ${{ secrets.CLOUDFLARE_WORKER_READ_TOKEN }}
+      CLOUDFLARE_ACCOUNT_ID: ${{ vars.FANEVA_V2_STAGING_ACCOUNT_ID }}
+    steps:
+      - name: Checkout exact audit commit
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Set up Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: 22
+      - name: Validate read-only audit and tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -n "$CLOUDFLARE_D1_READ_TOKEN"
+          test -n "$CLOUDFLARE_WORKER_READ_TOKEN"
+          test "$CLOUDFLARE_ACCOUNT_ID" = "b348dbb1c44604771fe12727de99b560"
+          node --check scripts/staging-auth-foundation-readonly-audit.mjs
+          node --test scripts/staging-auth-foundation-readonly-audit.test.mjs
+          echo "Read-only credentials verified; values not displayed."
+      - name: Audit only the exact protected staging D1 and Worker binding
+        run: node scripts/staging-auth-foundation-readonly-audit.mjs
