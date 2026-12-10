@@ -21,7 +21,7 @@ async function api(path, token) {
 }
 
 async function select(sql, params = []) {
-  assert.match(sql, /^SELECT\\b/i, "Only SELECT statements are permitted");
+  assert.match(sql, /^SELECT\b/i, "Only SELECT statements are permitted");
   assert.ok(!sql.includes(";"), "Multiple SQL statements are forbidden");
   const response = await fetch(`${API}/accounts/${ACCOUNT_ID}/d1/database/${TARGET_DB_ID}/query`, {
     method: "POST",
@@ -69,7 +69,7 @@ export function summarizeAuthState({ admins, grants, bootstrap, sessions, nowSec
     checks: {
       exactlyOneActiveAdmin: admins.length === 1 && admin.status === "ACTIVE",
       bootstrapConsumed: bootstrap.length === 1 && bootstrap[0].status === "CONSUMED" &&
-        bootstrap[0].consumed_at != null,
+        bootstrap[0].consumed_at != null && bootstrap[0].consumed_by_admin === 1,
       grantsExactlyA1ToA5: grantsMatch,
       atLeastOneValidAdminSession: activeSessions >= 1,
     },
