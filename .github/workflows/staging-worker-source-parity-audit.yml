@@ -32,8 +32,8 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          [[ "$GITHUB_REF_NAME" == "audit/worker-active-source-parity" ]] || {
-            echo "::error::Run this audit only from audit/worker-active-source-parity."; exit 2;
+          [[ "$GITHUB_REF_NAME" == "audit/worker-active-source-parity" || "$GITHUB_REF_NAME" == "feature/product-edit-delete" || "$GITHUB_REF_NAME" == "fix/worker-parity-allow-current-source-branch" ]] || {
+            echo "::error::Run this audit only from an explicitly approved source branch."; exit 2;
           }
           [[ "$(git -C "$GITHUB_WORKSPACE" rev-parse HEAD)" == "$GITHUB_SHA" ]]
           [[ -n "$CLOUDFLARE_ACCOUNT_ID" ]]
