@@ -1,0 +1,190 @@
+name: FANEVA V2 Disposable Worker Sync Preview
+
+on:
+  workflow_dispatch:
+    inputs:
+      database_name:
+        description: "Exact disposable D1 database name"
+        required: true
+        type: string
+        default: "faneva-v2-disposable-47779880941-1"
+      database_id:
+        description: "Exact disposable D1 UUID"
+        required: true
+        type: string
+        default: "60017657-0fd2-43c7-89d4-cad3be6ebaec"
+      confirm_database_id:
+        description: "Re-enter the exact disposable D1 UUID"
+        required: true
+        type: string
+      confirmation:
+        description: "Type DEPLOY_DISPOSABLE_SYNC_WORKER exactly"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: faneva-v2-disposable-worker-sync-preview
+  cancel-in-progress: false
+
+jobs:
+  deploy-isolated-worker:
+    name: Deploy isolated Worker bound only to disposable D1
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    environment: preview-worker-deploy
+    defaults:
+      run:
+        working-directory: backend/cloudflare-worker
+    env:
+      CLOUDFLARE_ACCOUNT_ID: b348dbb1c44604771fe12727de99b560
+      DB_NAME: ${{ inputs.database_name }}
+      DB_ID: ${{ inputs.database_id }}
+      CONFIRM_DB_ID: ${{ inputs.confirm_database_id }}
+      CONFIRMATION: ${{ inputs.confirmation }}
+      CLOUDFLARE_D1_READ_TOKEN: ${{ secrets.CLOUDFLARE_D1_READ_TOKEN }}
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_DISPOSABLE_WORKER_DEPLOY_TOKEN }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: "22.21.1"
+          cache: npm
+          cache-dependency-path: backend/cloudflare-worker/package-lock.json
+      - name: Validate explicit authorization, isolated target and credentials
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_REF_NAME" == "feature/product-edit-delete" ]] || { echo "Run only from the protected integration branch."; exit 2; }
+          [[ "$CONFIRMATION" == "DEPLOY_DISPOSABLE_SYNC_WORKER" ]] || { echo "Deployment confirmation mismatch."; exit 3; }
+          [[ "$DB_NAME" == faneva-v2-disposable-* ]] || { echo "Only a faneva-v2-disposable-* database is allowed."; exit 4; }
+          [[ "$DB_ID" == "$CONFIRM_DB_ID" ]] || { echo "D1 UUID confirmation mismatch."; exit 5; }
+          [[ "$DB_ID" =~ ^[0-9a-fA-F-]{36}$ ]] || { echo "D1 UUID format invalid."; exit 6; }
+          [[ "$DB_ID" != "db0a27e3-898c-4116-8730-7bd1da0a1a10" ]] || { echo "Main staging D1 is explicitly forbidden."; exit 7; }
+          [[ -n "$CLOUDFLARE_D1_READ_TOKEN" ]] || { echo "Missing CLOUDFLARE_D1_READ_TOKEN in preview-worker-deploy environment."; exit 8; }
+          [[ -n "$CLOUDFLARE_API_TOKEN" ]] || { echo "Missing CLOUDFLARE_DISPOSABLE_WORKER_DEPLOY_TOKEN in preview-worker-deploy environment."; exit 9; }
+          echo "TARGET_CLASS=DISPOSABLE_D1"
+          echo "TARGET_DATABASE_NAME=$DB_NAME"
+          echo "TARGET_DATABASE_ID=$DB_ID"
+          echo "WORKER_NAME=faneva-v2-disposable-sync-preview"
+          echo "MAIN_STAGING_D1_ACCESS=FORBIDDEN"
+      - name: Verify D1 identity and all nine migrations using read-only token
+        shell: bash
+        run: |
+          set -euo pipefail
+          api="https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID"
+          status="$(curl --silent --show-error --max-time 30 -o "$RUNNER_TEMP/d1-identity.json" -w '%{http_code}' \
+            -H "Authorization: Bearer $CLOUDFLARE_D1_READ_TOKEN" "$api/d1/database/$DB_ID")"
+          [[ "$status" == "200" ]] || { echo "D1 identity GET failed (HTTP $status)."; exit 10; }
+          jq -e --arg name "$DB_NAME" '.success == true and .result.name == $name' "$RUNNER_TEMP/d1-identity.json" >/dev/null || {
+            echo "D1 name/UUID identity mismatch."; exit 11;
+          }
+          curl --fail --silent --show-error --max-time 30 \
+            -H "Authorization: Bearer $CLOUDFLARE_D1_READ_TOKEN" \
+            -H "Content-Type: application/json" \
+            "$api/d1/database/$DB_ID/query" \
+            --data '{"sql":"SELECT name FROM d1_migrations ORDER BY name"}' \
+            -o "$RUNNER_TEMP/d1-migrations.json"
+          jq -e '
+            .success == true and .result[0].success == true and
+            ([.result[0].results[].name | sub("\\.sql$"; "")] | sort) ==
+            ["0001_device_registry","0002_owner_bootstrap_sessions","0003_authoritative_business_ledger","0004_auth_credential_hardening","0005_store_attributed_customer_ledger","0006_security_audit_chain","0007_auth_password_hash_iterations","0008_customer_store_accounts","0009_sync_mutation_store_scope"]
+          ' "$RUNNER_TEMP/d1-migrations.json" >/dev/null || {
+            echo "Disposable D1 is not at the expected 0001-0009 schema; deployment refused."; exit 12;
+          }
+          echo "DISPOSABLE_D1_IDENTITY=PASS"
+          echo "DISPOSABLE_D1_MIGRATIONS_0001_0009=PASS"
+      - name: Install locked Worker dependencies
+        run: npm ci --legacy-peer-deps --no-audit --no-fund
+      - name: Run Worker tests and migration source checks
+        run: |
+          npm run typecheck
+          npm test
+          python scripts/test-migrations.py
+      - name: Generate isolated Wrangler config and deploy only the disposable Worker
+        shell: bash
+        run: |
+          set -euo pipefail
+          config="wrangler.disposable.generated.toml"
+          sed \
+            -e 's/name = "faneva-v2-staging-api"/name = "faneva-v2-disposable-sync-preview"/' \
+            -e 's/database_name = "faneva-v2-staging-db"/database_name = "'"$DB_NAME"'"/' \
+            -e 's/database_id = "REPLACE_WITH_VERIFIED_STAGING_DATABASE_ID"/database_id = "'"$DB_ID"'"/' \
+            wrangler.toml > "$config"
+          grep -Fq 'name = "faneva-v2-disposable-sync-preview"' "$config"
+          grep -Fq "database_name = \"$DB_NAME\"" "$config"
+          grep -Fq "database_id = \"$DB_ID\"" "$config"
+          ./node_modules/.bin/wrangler deploy --config "$config"
+          rm -f "$config"
+          echo "WORKER_DEPLOY_TARGET=faneva-v2-disposable-sync-preview"
+          echo "WORKER_D1_BINDING=DISPOSABLE_ONLY"
+      - name: Verify deployed Worker health and live D1 readiness
+        shell: bash
+        run: |
+          set -euo pipefail
+          url="https://faneva-v2-disposable-sync-preview.fanyaina29.workers.dev"
+          for path in health ready; do
+            status="$(curl --silent --show-error --max-time 20 -o "$RUNNER_TEMP/$path.json" -w '%{http_code}' "$url/$path")"
+            [[ "$status" == "200" ]] || { echo "$path endpoint failed (HTTP $status)."; cat "$RUNNER_TEMP/$path.json"; exit 20; }
+          done
+          jq -e '.ok == true and .environment == "staging"' "$RUNNER_TEMP/health.json" >/dev/null
+          jq -e '.ok == true and .database == "ready" and .migrations == "verified"' "$RUNNER_TEMP/ready.json" >/dev/null
+          echo "DISPOSABLE_WORKER_HEALTH=PASS"
+          echo "DISPOSABLE_WORKER_D1_READINESS=PASS"
+          echo "MAIN_STAGING_WORKER_DEPLOYMENTS=0"
+
+  build-sync-enabled-apk:
+    name: Build sync-enabled V2 Debug APK for disposable Worker
+    needs: deploy-isolated-worker
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-java@dded0888837ed1f317902acf8a20df0ad188d165
+        with:
+          distribution: temurin
+          java-version: "21"
+      - uses: gradle/actions/setup-gradle@v4
+      - uses: android-actions/setup-android@v3
+      - name: Install Android SDK components
+        run: |
+          sdkmanager "platform-tools" "platforms;android-36.1" "build-tools;36.0.0"
+      - name: Prepare temporary debug keystore
+        shell: bash
+        run: |
+          set -euo pipefail
+          keytool -genkeypair -v -keystore "$GITHUB_WORKSPACE/debug.keystore" \
+            -storepass android -alias androiddebugkey -keypass android \
+            -keyalg RSA -keysize 2048 -validity 10000 \
+            -dname "CN=FANEVA Disposable Sync Preview,O=FANEVA,C=MG"
+          {
+            echo "DEBUG_KEYSTORE_PATH=$GITHUB_WORKSPACE/debug.keystore"
+            echo "DEBUG_STORE_PASSWORD=android"
+            echo "DEBUG_KEY_ALIAS=androiddebugkey"
+            echo "DEBUG_KEY_PASSWORD=android"
+          } >> "$GITHUB_ENV"
+      - name: Run unit tests and build HTTPS sync-enabled APK
+        env:
+          FANEVA_WORKER_BASE_URL: "https://faneva-v2-disposable-sync-preview.fanyaina29.workers.dev"
+          FANEVA_WORKER_SYNC_ENABLED: "true"
+        run: |
+          ./gradlew --no-daemon --console=plain :app:testDebugUnitTest
+          ./gradlew --no-daemon --console=plain :app:assembleDebug
+          test -s app/build/outputs/apk/debug/app-debug.apk
+          sha256sum app/build/outputs/apk/debug/app-debug.apk
+          ls -lh app/build/outputs/apk/debug/app-debug.apk
+      - name: Upload sync-enabled disposable preview APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: faneva-v2-disposable-sync-preview-apk
+          path: app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
+          retention-days: 7
