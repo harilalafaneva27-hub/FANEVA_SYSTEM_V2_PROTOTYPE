@@ -129,11 +129,30 @@ jobs:
           set -euo pipefail
           url="https://faneva-v2-disposable-sync-preview.fanyaina29.workers.dev"
           for path in health ready; do
-            status="$(curl --silent --show-error --max-time 20 -o "$RUNNER_TEMP/$path.json" -w '%{http_code}' "$url/$path")"
+            status="$(curl --silent --show-error --max-time 20 -H 'Accept: application/json' -H 'User-Agent: FANEVA-V2-Disposable-Worker-Readiness/1.0 (+https://github.com/harilalafaneva27-hub/FANEVA_SYSTEM_V2_PROTOTYPE)' -o "$RUNNER_TEMP/$path.json" -w '%{http_code}' "$url/$path")"
             [[ "$status" == "200" ]] || { echo "$path endpoint failed (HTTP $status)."; cat "$RUNNER_TEMP/$path.json"; exit 20; }
           done
-          jq -e '.ok == true and .environment == "staging"' "$RUNNER_TEMP/health.json" >/dev/null
-          jq -e '.ok == true and .database == "ready" and .migrations == "verified"' "$RUNNER_TEMP/ready.json" >/dev/null
+          for path in health ready; do
+            if ! jq -e 'type == "object"' "$RUNNER_TEMP/$path.json" >/dev/null 2>&1; then
+              echo "$path endpoint returned non-JSON content."
+              echo "HTTP status: 200"
+              echo "Content-Type: $(file -b --mime-type "$RUNNER_TEMP/$path.json")"
+              echo "Response preview (first 400 bytes):"
+              head -c 400 "$RUNNER_TEMP/$path.json" || true
+              echo
+              exit 21
+            fi
+          done
+          jq -e '.ok == true and .environment == "staging"' "$RUNNER_TEMP/health.json" >/dev/null || {
+            echo "/health JSON did not match the expected contract:"
+            cat "$RUNNER_TEMP/health.json"
+            exit 22
+          }
+          jq -e '.ok == true and .database == "ready" and .migrations == "verified"' "$RUNNER_TEMP/ready.json" >/dev/null || {
+            echo "/ready JSON did not match the expected contract:"
+            cat "$RUNNER_TEMP/ready.json"
+            exit 23
+          }
           echo "DISPOSABLE_WORKER_HEALTH=PASS"
           echo "DISPOSABLE_WORKER_D1_READINESS=PASS"
           echo "MAIN_STAGING_WORKER_DEPLOYMENTS=0"
