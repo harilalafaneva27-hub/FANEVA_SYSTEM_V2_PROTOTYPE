@@ -1,0 +1,123 @@
+name: FANEVA V2 Android Staging Build (Protected)
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: faneva-v2-android-staging-build
+  cancel-in-progress: false
+
+jobs:
+  staging-apk:
+    name: Test and build APK with verified staging Worker origin
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      FANEVA_WORKER_BASE_URL: https://faneva-v2-staging-api.fanyaina29.workers.dev
+      FANEVA_WORKER_SYNC_ENABLED: "true"
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Java 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Set up Gradle 9.3.1
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v4
+
+      - name: Install Android SDK components
+        run: |
+          sdkmanager "platform-tools" \
+                     "platforms;android-36.1" \
+                     "build-tools;36.0.0"
+
+      - name: Verify staging-only build configuration
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$FANEVA_WORKER_BASE_URL" == "https://faneva-v2-staging-api.fanyaina29.workers.dev" ]]
+          [[ "$FANEVA_WORKER_SYNC_ENABLED" == "true" ]]
+          echo "STAGING_WORKER_ORIGIN=VERIFIED"
+          echo "WORKER_SYNC_OPT_IN=TRUE"
+
+      - name: Prepare persistent or temporary debug keystore
+        shell: bash
+        env:
+          ANDROID_DEBUG_KEYSTORE_BASE64: ${{ secrets.ANDROID_DEBUG_KEYSTORE_BASE64 }}
+          ANDROID_DEBUG_STORE_PASSWORD: ${{ secrets.ANDROID_DEBUG_STORE_PASSWORD }}
+          ANDROID_DEBUG_KEY_ALIAS: ${{ secrets.ANDROID_DEBUG_KEY_ALIAS }}
+          ANDROID_DEBUG_KEY_PASSWORD: ${{ secrets.ANDROID_DEBUG_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          KEYSTORE="$GITHUB_WORKSPACE/debug.keystore"
+          if [ -n "${ANDROID_DEBUG_KEYSTORE_BASE64:-}" ] && \
+             [ -n "${ANDROID_DEBUG_STORE_PASSWORD:-}" ] && \
+             [ -n "${ANDROID_DEBUG_KEY_ALIAS:-}" ] && \
+             [ -n "${ANDROID_DEBUG_KEY_PASSWORD:-}" ]; then
+            printf '%s' "$ANDROID_DEBUG_KEYSTORE_BASE64" | base64 --decode > "$KEYSTORE"
+            {
+              echo "DEBUG_KEYSTORE_PATH=$KEYSTORE"
+              echo "DEBUG_STORE_PASSWORD=$ANDROID_DEBUG_STORE_PASSWORD"
+              echo "DEBUG_KEY_ALIAS=$ANDROID_DEBUG_KEY_ALIAS"
+              echo "DEBUG_KEY_PASSWORD=$ANDROID_DEBUG_KEY_PASSWORD"
+            } >> "$GITHUB_ENV"
+            echo "Using persistent debug keystore from GitHub Actions Secrets."
+          else
+            keytool -genkeypair -v \
+              -keystore "$KEYSTORE" \
+              -storepass android \
+              -alias androiddebugkey \
+              -keypass android \
+              -keyalg RSA \
+              -keysize 2048 \
+              -validity 10000 \
+              -dname "CN=Android Debug,O=Android,C=US"
+            {
+              echo "DEBUG_KEYSTORE_PATH=$KEYSTORE"
+              echo "DEBUG_STORE_PASSWORD=android"
+              echo "DEBUG_KEY_ALIAS=androiddebugkey"
+              echo "DEBUG_KEY_PASSWORD=android"
+            } >> "$GITHUB_ENV"
+            echo "Persistent debug signing secrets unavailable; generated temporary debug keystore."
+          fi
+          test -s "$KEYSTORE"
+          keytool -list -keystore "$KEYSTORE" -storepass "${ANDROID_DEBUG_STORE_PASSWORD:-android}" \
+            -alias "${ANDROID_DEBUG_KEY_ALIAS:-androiddebugkey}" >/dev/null
+          echo "DEBUG_KEYSTORE_VERIFIED=true"
+
+      - name: Run Android unit tests with staging sync enabled
+        run: ./gradlew --no-daemon --console=plain :app:testDebugUnitTest
+
+      - name: Build staging-configured Debug APK
+        run: ./gradlew --no-daemon --console=plain :app:assembleDebug
+
+      - name: Verify generated BuildConfig and APK
+        shell: bash
+        run: |
+          set -euo pipefail
+          build_config="$(find app/build/generated/source/buildConfig -name BuildConfig.java -print -quit)"
+          [[ -n "$build_config" && -f "$build_config" ]]
+          grep -Fq 'WORKER_BASE_URL = "https://faneva-v2-staging-api.fanyaina29.workers.dev"' "$build_config"
+          grep -Fq 'WORKER_SYNC_ENABLED = true' "$build_config"
+          apk="app/build/outputs/apk/debug/app-debug.apk"
+          test -s "$apk"
+          sha256sum "$apk"
+          ls -lh "$apk"
+          echo "STAGING_APK_CONFIG_VERIFIED=true"
+
+      - name: Upload staging-configured Debug APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: faneva-v2-staging-debug-apk
+          path: app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
+          retention-days: 7
