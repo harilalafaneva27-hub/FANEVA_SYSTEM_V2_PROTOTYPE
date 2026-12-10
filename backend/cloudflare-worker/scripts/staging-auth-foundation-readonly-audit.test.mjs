@@ -14,11 +14,13 @@ test("audit is pinned to the exact protected staging D1 and Worker", () => {
 
 test("session classification fails closed for revoked, expired, inactive-device and key mismatch", () => {
   const base = { revoked_at: null, expires_at: 200, device_status: "ACTIVE",
-    device_key_version: 2, key_version: 2 };
+    device_key_version: 2, key_version: 2, device_enrolled_at: 1, device_revoked_at: null };
   assert.equal(classifySession(base, 100), "ACTIVE");
   assert.equal(classifySession({ ...base, revoked_at: 1 }, 100), "REVOKED");
   assert.equal(classifySession({ ...base, expires_at: 99 }, 100), "EXPIRED");
   assert.equal(classifySession({ ...base, device_status: "PENDING" }, 100), "DEVICE_NOT_ACTIVE");
+  assert.equal(classifySession({ ...base, device_enrolled_at: null }, 100), "DEVICE_NOT_ACTIVE");
+  assert.equal(classifySession({ ...base, device_revoked_at: 1 }, 100), "DEVICE_NOT_ACTIVE");
   assert.equal(classifySession({ ...base, key_version: 1 }, 100), "KEY_VERSION_MISMATCH");
 });
 
@@ -26,9 +28,9 @@ test("summary requires one active ADMIN, consumed bootstrap, exact A1-A5 grants 
   const summary = summarizeAuthState({
     admins: [{ status: "ACTIVE" }],
     grants: EXPECTED_STORES.map(store_id => ({ store_id })),
-    bootstrap: [{ status: "CONSUMED", consumed_at: 150 }],
+    bootstrap: [{ status: "CONSUMED", consumed_at: 150, consumed_by_admin: 1 }],
     sessions: [{ expires_at: 200, revoked_at: null, device_status: "ACTIVE",
-      device_key_version: 2, key_version: 2, device_id: "internal-only" }],
+      device_key_version: 2, key_version: 2, device_enrolled_at: 1, device_revoked_at: null, device_id: "internal-only" }],
     nowSeconds: 100,
   });
   assert.deepEqual(summary.checks, {
@@ -43,9 +45,9 @@ test("summary flags missing bootstrap, wrong grants and invalid sessions", () =>
   const summary = summarizeAuthState({
     admins: [{ status: "ACTIVE" }],
     grants: [{ store_id: "A1" }],
-    bootstrap: [{ status: "ISSUED", consumed_at: null }],
+    bootstrap: [{ status: "ISSUED", consumed_at: null, consumed_by_admin: 0 }],
     sessions: [{ expires_at: 10, revoked_at: null, device_status: "ACTIVE",
-      device_key_version: 1, key_version: 1, device_id: "internal-only" }],
+      device_key_version: 1, key_version: 1, device_enrolled_at: 1, device_revoked_at: null, device_id: "internal-only" }],
     nowSeconds: 100,
   });
   assert.equal(summary.checks.bootstrapConsumed, false);
@@ -57,9 +59,9 @@ test("summary does not return principal, device, bootstrap, password or token id
   const summary = summarizeAuthState({
     admins: [{ principal_id: "secret-principal", status: "ACTIVE" }],
     grants: EXPECTED_STORES.map(store_id => ({ store_id })),
-    bootstrap: [{ bootstrap_id: "secret-bootstrap", status: "CONSUMED", consumed_at: 150 }],
+    bootstrap: [{ bootstrap_id: "secret-bootstrap", status: "CONSUMED", consumed_at: 150, consumed_by_admin: 1 }],
     sessions: [{ session_id: "secret-session", device_id: "secret-device", expires_at: 200,
-      revoked_at: null, device_status: "ACTIVE", device_key_version: 1, key_version: 1 }],
+      revoked_at: null, device_status: "ACTIVE", device_key_version: 1, key_version: 1, device_enrolled_at: 1, device_revoked_at: null }],
     nowSeconds: 100,
   });
   const serialized = JSON.stringify(summary);
