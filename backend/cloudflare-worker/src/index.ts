@@ -2,8 +2,6 @@ import { canonicalRequest, decodeBase64Url, sha256Hex, verifyP256Signature } fro
 import { approveDevice, login, logout, ownerBootstrap, revokeDevice, validateSession } from "./auth";
 import { syncBootstrap, syncMutationReadback, syncPull, syncPush } from "./sync";
 
-// SYNC_HANDLER_NOT_READY_FOR_STAGING: live staging D1 smoke verification remains pending explicit approval.
-
 interface Env {
   DB: D1Database;
   FANEVA_ENVIRONMENT: string;
