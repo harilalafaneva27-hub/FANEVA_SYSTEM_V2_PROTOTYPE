@@ -101,10 +101,14 @@ jobs:
         run: |
           set -euo pipefail
           grep -Fq 'database_id = "REPLACE_WITH_VERIFIED_STAGING_DATABASE_ID"' wrangler.toml
-          sed "s/REPLACE_WITH_VERIFIED_STAGING_DATABASE_ID/$STAGING_D1_ID/" wrangler.toml > "$RUNNER_TEMP/wrangler.parity.toml"
-          ./node_modules/.bin/wrangler deploy --dry-run --outdir "$RUNNER_TEMP/worker-build" --config "$RUNNER_TEMP/wrangler.parity.toml"
+          # Wrangler resolves relative "main" paths from the config file directory.
+          # Keep the temporary config beside wrangler.toml so src/index.ts resolves correctly.
+          config_file=".wrangler.parity.$GITHUB_RUN_ID.toml"
+          trap 'rm -f "$config_file"' EXIT
+          sed "s/REPLACE_WITH_VERIFIED_STAGING_DATABASE_ID/$STAGING_D1_ID/" wrangler.toml > "$config_file"
+          ./node_modules/.bin/wrangler deploy --dry-run --outdir "$RUNNER_TEMP/worker-build" --config "$config_file"
           test -d "$RUNNER_TEMP/worker-build"
-          find "$RUNNER_TEMP/worker-build" -type f -maxdepth 4 -print
+          find "$RUNNER_TEMP/worker-build" -maxdepth 4 -type f -print
 
       - name: Compare module names and SHA-256 digests
         shell: bash
