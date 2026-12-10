@@ -183,8 +183,9 @@ jobs:
           subdomain="$(jq -r '.result.subdomain' "$subdomain_file")"
 
           check_endpoint() {
-            local label="$1" url="$2" expected="$3" output="$RUNNER_TEMP/$label.json"
-            local status
+            local label="$1" url="$2" expected="$3"
+            local output status
+            output="$RUNNER_TEMP/${label}.json"
             status="$(curl --silent --show-error -o "$output" -w '%{http_code}' "$url")"
             echo "${label}_HTTP_STATUS=$status"
             echo "${label}_BODY_BEGIN"
