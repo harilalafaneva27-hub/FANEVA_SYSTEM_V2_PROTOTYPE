@@ -1,0 +1,108 @@
+name: FANEVA V2 Unified Disposable D1 Deep Audit (Read Only)
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [audit/unified-disposable-d1-deep-audit]
+  pull_request:
+    branches: [feature/product-edit-delete]
+    types: [opened, synchronize, reopened, ready_for_review]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: faneva-v2-unified-disposable-d1-deep-audit
+  cancel-in-progress: false
+
+jobs:
+  worker-inventory:
+    if: github.event_name != 'pull_request'
+    name: Read Worker bindings with isolated diagnostic credential
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: diagnostic-readonly
+    outputs:
+      bindings_b64: ${{ steps.inventory.outputs.bindings_b64 }}
+    steps:
+      - name: Read Worker scripts and D1 bindings only
+        id: inventory
+        shell: bash
+        env:
+          CLOUDFLARE_WORKER_READ_TOKEN: ${{ secrets.CLOUDFLARE_WORKER_READ_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: b348dbb1c44604771fe12727de99b560
+        run: |
+          set -euo pipefail
+          test -n "$CLOUDFLARE_WORKER_READ_TOKEN"
+          test "$CLOUDFLARE_ACCOUNT_ID" = "b348dbb1c44604771fe12727de99b560"
+          node --input-type=module <<'NODE'
+          import { appendFile } from "node:fs/promises";
+          const account=process.env.CLOUDFLARE_ACCOUNT_ID;
+          const token=process.env.CLOUDFLARE_WORKER_READ_TOKEN;
+          const base="https://api.cloudflare.com/client/v4";
+          async function get(path){
+            const r=await fetch(base+path,{headers:{authorization:"Bearer "+token},signal:AbortSignal.timeout(20000)});
+            const j=await r.json();
+            if(!r.ok||j.success!==true) throw new Error("Cloudflare read API failed: "+r.status+" "+path);
+            return j;
+          }
+          const list=await get("/accounts/"+account+"/workers/scripts");
+          if(!Array.isArray(list.result)) throw new Error("Worker script list unavailable");
+          const out=[];
+          for(const worker of list.result){
+            const settings=await get("/accounts/"+account+"/workers/scripts/"+encodeURIComponent(worker.id)+"/settings");
+            if(!Array.isArray(settings.result?.bindings)) throw new Error("Worker settings/bindings unavailable: "+worker.id);
+            for(const b of settings.result.bindings){
+              if(b.type!=="d1") continue;
+              const databaseId=b.database_id??b.id;
+              if(typeof databaseId!=="string"||!databaseId) throw new Error("D1 binding database_id missing: "+worker.id);
+              out.push({worker:worker.id,binding:b.name??null,databaseId});
+            }
+          }
+          const encoded=Buffer.from(JSON.stringify(out)).toString("base64");
+          await appendFile(process.env.GITHUB_OUTPUT,"bindings_b64="+encoded+"\n");
+          console.log("Worker binding inventory complete; binding count="+out.length+"; secret values suppressed.");
+          NODE
+
+  audit:
+    if: github.event_name != 'pull_request'
+    name: One-pass SELECT-only D1 schema, data and dependency audit
+    needs: worker-inventory
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    environment: faneva-v2-staging
+    env:
+      CLOUDFLARE_D1_READ_TOKEN: ${{ secrets.CLOUDFLARE_D1_READ_TOKEN }}
+      CLOUDFLARE_ACCOUNT_ID: ${{ vars.FANEVA_V2_STAGING_ACCOUNT_ID }}
+      WORKER_BINDINGS_B64: ${{ needs.worker-inventory.outputs.bindings_b64 }}
+    steps:
+      - name: Checkout immutable audit source
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Set up Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: 22
+      - name: Validate audit source and tests
+        run: |
+          node --check backend/cloudflare-worker/scripts/unified-disposable-d1-deep-audit.mjs
+          node --test backend/cloudflare-worker/scripts/unified-disposable-d1-deep-audit.test.mjs
+      - name: Verify read-only D1 credential
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -n "$CLOUDFLARE_D1_READ_TOKEN"
+          test -n "$WORKER_BINDINGS_B64"
+          test "$CLOUDFLARE_ACCOUNT_ID" = "b348dbb1c44604771fe12727de99b560"
+          echo "Read-only D1 credential and isolated Worker inventory verified; secret values suppressed."
+      - name: Run unified SELECT-only audit
+        run: node backend/cloudflare-worker/scripts/unified-disposable-d1-deep-audit.mjs
+      - name: Upload complete JSON audit report
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: unified-disposable-d1-deep-audit
+          path: unified-disposable-d1-deep-audit.json
+          if-no-files-found: error
+          retention-days: 30
