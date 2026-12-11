@@ -13,6 +13,7 @@ import com.example.data.local.MIGRATION_5_6
 import com.example.data.local.MIGRATION_6_7
 import com.example.data.local.MIGRATION_7_8
 import com.example.data.local.MIGRATION_8_9
+import com.example.data.local.MIGRATION_9_10
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
@@ -184,7 +185,7 @@ class RoomMigrationIntegrationTest {
     }
 
     @Test
-    fun roomAutomaticallyMigratesVersion2ToVersion9AndPreservesData() {
+    fun roomAutomaticallyMigratesVersion2ToVersion10AndPreservesData() {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val dbName = "room_migration_integration_test.db"
 
@@ -204,14 +205,15 @@ class RoomMigrationIntegrationTest {
                 MIGRATION_5_6,
                 MIGRATION_6_7,
                 MIGRATION_7_8,
-                MIGRATION_8_9
+                MIGRATION_8_9,
+                MIGRATION_9_10
             )
             .build()
 
         try {
             // Opening the database triggers Room migrations and schema validation.
             val db = roomDb.openHelper.writableDatabase
-            assertEquals("Database version", 9, db.version)
+            assertEquals("Database version", 10, db.version)
 
             val accountColumns = mutableSetOf<String>()
             db.query("PRAGMA table_info(auth_accounts)").use { cursor ->
