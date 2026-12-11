@@ -178,7 +178,8 @@ data class SyncCursorEntity(
     val stagingApiUrl: String = "",
     val isSimulatedOnline: Boolean = true,
     val lastSyncTimestamp: Long = 0L,
-    @ColumnInfo(defaultValue = "1") val protocolVersion: Int = 1
+    @ColumnInfo(defaultValue = "1") val protocolVersion: Int = 1,
+    @ColumnInfo(defaultValue = "0") val bootstrapCompleted: Boolean = false
 )
 
 @Entity(tableName = "user_preferences")
