@@ -4,8 +4,8 @@ import { pathToFileURL } from "node:url";
 
 const API = "https://api.cloudflare.com/client/v4";
 const ACCOUNT_ID = process.env.CLOUDFLARE_ACCOUNT_ID;
-const DATABASE_NAME = "faneva-v2-disposable-46154399479-1";
-const DATABASE_ID = "6ea4e62c-d611-4217-a198-bb88d276b1e9";
+const DATABASE_NAME = "faneva-v2-disposable-47779880941-1";
+const DATABASE_ID = "60017657-0fd2-43c7-89d4-cad3be6ebaec";
 
 function required(name) {
   const value = process.env[name];
@@ -67,8 +67,7 @@ async function main() {
 
   const principals = await select(
     "SELECT principal_id,role,status FROM auth_principals WHERE role='ADMIN' ORDER BY created_at,principal_id");
-  const sessions = await select(
-    buildAdminSessionForensicsQuery());
+  const sessions = await select(buildAdminSessionForensicsQuery());
   const events = await select(
     "SELECT event_type,outcome,metadata_json FROM security_audit_events WHERE event_type='ADMIN_TEST_PRINCIPAL_DISABLED' AND outcome='SUCCESS' ORDER BY sequence");
 
