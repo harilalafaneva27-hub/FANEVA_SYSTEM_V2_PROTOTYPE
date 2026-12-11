@@ -54,6 +54,9 @@ class WorkerV1SyncCoordinatorTest {
     )
 
     private suspend fun seedPullIdentity() {
+        // These tests model an already bootstrapped device; the regression test
+        // below deliberately keeps this marker false.
+        db.syncCursorDao().saveCursor(SyncCursorEntity(lastCursor = 0L, bootstrapCompleted = true))
         val localId = db.productDao().insertProduct(
             ProductEntity(
                 code = "PULL-ANCHOR", name = "Pull anchor", category = "Test",
@@ -89,7 +92,7 @@ class WorkerV1SyncCoordinatorTest {
         db.remoteEntityServerVersionDao().put(
             RemoteEntityServerVersionEntity("PRODUCT", productServerId, "", 5L)
         )
-        db.syncCursorDao().saveCursor(SyncCursorEntity(lastCursor = 5L))
+        db.syncCursorDao().saveCursor(SyncCursorEntity(lastCursor = 5L, bootstrapCompleted = true))
         val mutationId = UUID.randomUUID().toString()
         val idempotencyKey = UUID.randomUUID().toString()
         db.pendingSyncDao().insertOperation(
