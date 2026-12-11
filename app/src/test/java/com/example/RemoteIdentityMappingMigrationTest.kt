@@ -151,7 +151,7 @@ class RemoteIdentityMappingMigrationTest {
 
         try {
             val db = roomDb.openHelper.writableDatabase
-            assertEquals(9, db.version)
+            assertEquals(10, db.version)
 
             db.query("SELECT id, code FROM products WHERE id = 7").use {
                 assertTrue(it.moveToFirst())
