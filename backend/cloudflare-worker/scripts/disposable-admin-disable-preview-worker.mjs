@@ -1,4 +1,6 @@
 const DATABASE_NAME = "faneva-v2-disposable-47779880941-1";
+const ADMIN_PRINCIPAL_ID = "usr_11b31593b8034784bd5ab330d91067a4";
+const ADMIN_USERNAME = "rt_admin_fc45ef282054";
 const enc = new TextEncoder();
 const json = (body, status=200) => new Response(JSON.stringify(body), {
   status, headers: {"content-type":"application/json; charset=utf-8","cache-control":"no-store"},
@@ -35,7 +37,7 @@ async function perform(db) {
   if((active.results??[]).length!==1) throw new Error("ADMIN_CARDINALITY_INVALID");
   const principalId=active.results[0].principal_id;
   const username=String(active.results[0].username_normalized??"");
-  if(username!=="admin" && !/^rt_admin_[a-z0-9_]{1,32}$/.test(username)) throw new Error("ADMIN_TARGET_NOT_DISPOSABLE");
+  if(principalId!==ADMIN_PRINCIPAL_ID || username!==ADMIN_USERNAME) throw new Error("ADMIN_TARGET_NOT_APPROVED");
   const sessionState=await db.prepare(
     "SELECT COUNT(*) AS total,SUM(CASE WHEN d.device_id IS NOT NULL AND d.status='ACTIVE' AND s.device_key_version=d.key_version THEN 1 ELSE 0 END) AS revocable FROM auth_sessions s LEFT JOIN device_registry d ON d.device_id=s.device_id WHERE s.principal_id=? AND s.revoked_at IS NULL"
   ).bind(principalId).first();
@@ -100,7 +102,7 @@ export default {
     try { return json({ok:true,targetDatabase:DATABASE_NAME,...await perform(env.DB)}); }
     catch(error) {
       const code=error instanceof Error?error.message:"UNKNOWN";
-      const safe=new Set(["ADMIN_CARDINALITY_INVALID","ADMIN_TARGET_NOT_DISPOSABLE","ADMIN_SESSION_BASELINE_CHANGED","AUDIT_HEAD_INVALID","AUDIT_CHAIN_INVALID","ATOMIC_BATCH_RESULT_INVALID","AUDIT_CHAIN_READBACK_FAILED","READBACK_FAILED","FOREIGN_KEY_CHECK_FAILED"]);
+      const safe=new Set(["ADMIN_CARDINALITY_INVALID","ADMIN_TARGET_NOT_APPROVED","ADMIN_SESSION_BASELINE_CHANGED","AUDIT_HEAD_INVALID","AUDIT_CHAIN_INVALID","ATOMIC_BATCH_RESULT_INVALID","AUDIT_CHAIN_READBACK_FAILED","READBACK_FAILED","FOREIGN_KEY_CHECK_FAILED"]);
       return json({error:safe.has(code)?code:"ATOMIC_ADMIN_DISABLE_FAILED"},409);
     }
   }

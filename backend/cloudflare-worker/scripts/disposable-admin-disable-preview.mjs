@@ -18,6 +18,8 @@ const API = "https://api.cloudflare.com/client/v4";
 const ACCOUNT_ID_PIN = "b348dbb1c44604771fe12727de99b560";
 const DB_NAME = "faneva-v2-disposable-47779880941-1";
 const DB_ID = "60017657-0fd2-43c7-89d4-cad3be6ebaec";
+const ADMIN_PRINCIPAL_ID_PIN = "usr_11b31593b8034784bd5ab330d91067a4";
+const ADMIN_USERNAME_PIN = "rt_admin_fc45ef282054";
 const PORT = 8788;
 const URL = `http://127.0.0.1:${PORT}`;
 
@@ -154,8 +156,10 @@ async function main() {
     console.log("ADMIN_QUARANTINE_NO_HISTORICAL_ADMIN_SAFE_BASELINE=PASS");
   } else if (activeAdmins.length === 1) {
     const username = String(activeAdmins[0].username_normalized ?? "");
-    assert.ok(username === "admin" || /^rt_admin_[a-z0-9_]{1,32}$/.test(username),
-      "Active ADMIN is not the original or a known disposable roundtrip principal");
+    assert.equal(activeAdmins[0].principal_id, ADMIN_PRINCIPAL_ID_PIN,
+      "Active ADMIN principal ID differs from the explicitly approved quarantine target");
+    assert.equal(username, ADMIN_USERNAME_PIN,
+      "Active ADMIN username differs from the explicitly approved quarantine target");
     const sessions = await query(
       "SELECT s.expires_at,s.revoked_at,s.device_key_version,d.status AS device_status,d.key_version AS current_key_version FROM auth_sessions s LEFT JOIN device_registry d ON d.device_id=s.device_id WHERE s.principal_id=? AND s.revoked_at IS NULL ORDER BY s.created_at",
       [activeAdmins[0].principal_id],

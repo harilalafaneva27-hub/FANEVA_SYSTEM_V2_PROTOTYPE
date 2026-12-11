@@ -11,7 +11,13 @@ const workflow = await readFile(new URL("../../../.github/workflows/disposable-d
 test("ADMIN quarantine uses one atomic D1 batch and authoritative SELECT readback", () => {
   assert.match(worker, /db\.batch\(\[disable,revoke,append\]\)/);
   assert.match(worker, /role='ADMIN' AND status='ACTIVE'/);
-  assert.match(worker, /username!=="admin" && !\/\^rt_admin_/);
+  assert.match(worker, /principalId!==ADMIN_PRINCIPAL_ID \|\| username!==ADMIN_USERNAME/);
+  assert.match(worker, /const ADMIN_PRINCIPAL_ID = "usr_11b31593b8034784bd5ab330d91067a4"/);
+  assert.match(worker, /const ADMIN_USERNAME = "rt_admin_fc45ef282054"/);
+  assert.match(runner, /const ADMIN_PRINCIPAL_ID_PIN = "usr_11b31593b8034784bd5ab330d91067a4"/);
+  assert.match(runner, /const ADMIN_USERNAME_PIN = "rt_admin_fc45ef282054"/);
+  assert.match(runner, /assert\.equal\(activeAdmins\[0\]\.principal_id, ADMIN_PRINCIPAL_ID_PIN/);
+  assert.match(runner, /assert\.equal\(username, ADMIN_USERNAME_PIN/);
   assert.match(worker, /changes\(\)=1/);
   assert.match(worker, /CASE WHEN changes\(\)=\?6/);
   assert.match(worker, /SECURITY-AUDIT/);
