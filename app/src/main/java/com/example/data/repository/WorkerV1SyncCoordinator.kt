@@ -94,10 +94,9 @@ internal class WorkerV1SyncCoordinator(
             val quarantinedCount = outboxSnapshot.count { it.status == "CONFLICT" || it.status == "REJECTED" }
             var pending = outboxSnapshot
                 .filter { it.status == "PENDING" || it.status == "FAILED" }
-            val identityCount = database.remoteEntityIdentityDao().countAll()
-
-            // First contact: bootstrap is the only safe way to establish server UUID mappings.
-            if (identityCount == 0) {
+            // Bootstrap completion is explicit. A LOCAL_CREATED product/customer identity
+            // may exist before first contact and must never suppress the server snapshot.
+            if (!cursor.bootstrapCompleted) {
                 require(cursor.lastCursor == 0L) { "BOOTSTRAP_REQUIRED_CURSOR_NOT_ZERO" }
                 val unresolvedReconciliations = database.outboxReconciliationDao().getOpenRecords()
                 require(

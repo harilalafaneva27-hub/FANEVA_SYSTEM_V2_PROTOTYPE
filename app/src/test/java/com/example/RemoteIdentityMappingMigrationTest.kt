@@ -13,6 +13,7 @@ import com.example.data.local.MIGRATION_5_6
 import com.example.data.local.MIGRATION_6_7
 import com.example.data.local.MIGRATION_7_8
 import com.example.data.local.MIGRATION_8_9
+import com.example.data.local.MIGRATION_9_10
 import com.example.data.repository.RemoteIdentityMappingStore
 import com.example.data.local.entity.RemoteEntityIdentityEntity
 import org.json.JSONArray
@@ -126,7 +127,7 @@ class RemoteIdentityMappingMigrationTest {
     }
 
     @Test
-    fun `migration 4 to 9 preserves local data and does not invent legacy UUIDs`() {
+    fun `migration 4 to 10 preserves local data and does not invent legacy UUIDs`() {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val dbName = "remote_identity_migration_4_9_test.db"
         context.deleteDatabase(dbName)
@@ -144,12 +145,13 @@ class RemoteIdentityMappingMigrationTest {
             MIGRATION_5_6,
             MIGRATION_6_7,
             MIGRATION_7_8,
-            MIGRATION_8_9
+            MIGRATION_8_9,
+            MIGRATION_9_10
         ).build()
 
         try {
             val db = roomDb.openHelper.writableDatabase
-            assertEquals(9, db.version)
+            assertEquals(10, db.version)
 
             db.query("SELECT id, code FROM products WHERE id = 7").use {
                 assertTrue(it.moveToFirst())

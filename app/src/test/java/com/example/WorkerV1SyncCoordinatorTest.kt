@@ -54,6 +54,9 @@ class WorkerV1SyncCoordinatorTest {
     )
 
     private suspend fun seedPullIdentity() {
+        // These tests model an already bootstrapped device; the regression test
+        // below deliberately keeps this marker false.
+        db.syncCursorDao().saveCursor(SyncCursorEntity(lastCursor = 0L, bootstrapCompleted = true))
         val localId = db.productDao().insertProduct(
             ProductEntity(
                 code = "PULL-ANCHOR", name = "Pull anchor", category = "Test",
@@ -89,7 +92,7 @@ class WorkerV1SyncCoordinatorTest {
         db.remoteEntityServerVersionDao().put(
             RemoteEntityServerVersionEntity("PRODUCT", productServerId, "", 5L)
         )
-        db.syncCursorDao().saveCursor(SyncCursorEntity(lastCursor = 5L))
+        db.syncCursorDao().saveCursor(SyncCursorEntity(lastCursor = 5L, bootstrapCompleted = true))
         val mutationId = UUID.randomUUID().toString()
         val idempotencyKey = UUID.randomUUID().toString()
         db.pendingSyncDao().insertOperation(
@@ -339,7 +342,99 @@ class WorkerV1SyncCoordinatorTest {
         assertEquals(productServerId, db.remoteEntityIdentityDao()
             .getByLocalId(RemoteEntityIdentityEntity.PRODUCT, importedProduct.id)?.serverId)
     } 
+    @Test fun first_bootstrap_runs_even_when_a_local_created_product_identity_already_exists() = runBlocking {
+        val localProductId = db.productDao().insertProduct(
+            ProductEntity(code = "LOCAL-FIRST", name = "Local first product", category = "Test",
+                purchasePrice = 100.0, sellingPrice = 200.0)
+        )
+        val productServerId = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+        db.remoteEntityIdentityDao().insertIfAbsent(
+            RemoteEntityIdentityEntity(
+                RemoteEntityIdentityEntity.PRODUCT, localProductId, productServerId,
+                RemoteEntityIdentityEntity.LOCAL_CREATED
+            )
+        )
+        db.syncCursorDao().saveCursor(SyncCursorEntity(lastCursor = 0L))
+        val customerServerId = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
+        val paymentId = "cccccccc-cccc-4ccc-8ccc-cccccccccccc"
+        val paymentKey = "dddddddd-dddd-4ddd-8ddd-dddddddddddd"
+        val customer = JSONObject()
+            .put("customer_id", customerServerId)
+            .put("display_name", "Bootstrap customer")
+            .put("phone", "")
+            .put("address", "")
+            .put("credit_limit_mga", 5000)
+            .put("version", 1)
+            .put("updated_at", 1800000000)
+            .put("current_debt_mga", 1000)
+            .put("store_id", "A1")
+            .put("account_status", "ACTIVE")
+            .put("account_version", 1)
+        val snapshot = JSONObject()
+            .put("products", JSONArray())
+            .put("customers", JSONArray().put(customer))
+            .put("stocks", JSONArray())
+        val paymentEvent = JSONObject()
+            .put("cursor", 1L)
+            .put("storeId", "A1")
+            .put("entityType", "DEBT_PAYMENT")
+            .put("entityId", paymentId)
+            .put("createdAt", 1800000000)
+            .put("payload", JSONObject()
+                .put("paymentId", paymentId)
+                .put("storeId", "A1")
+                .put("customerId", customerServerId)
+                .put("amountMga", 1000)
+                .put("paymentMethod", "CASH")
+                .put("note", "Bootstrap mapping test")
+                .put("idempotencyKey", paymentKey)
+                .put("actorPrincipalId", "principal-admin-01"))
+        var bootstrapCalled = false
+        val push = object : WorkerV1PushGateway {
+            override suspend fun push(
+                url: String, operations: List<PendingSyncOperationEntity>
+            ) = error("No pending mutations expected")
+        }
+        val read = object : WorkerV1ReadGateway {
+            override suspend fun pull(
+                baseUrl: String, afterCursor: Long, limit: Int, storeId: String?,
+                throughCursor: Long?
+            ) = WorkerV1ReadGateway.PullPage(
+                events = listOf(paymentEvent), nextCursor = 1L, highWatermark = 1L,
+                hasMore = false, raw = JSONObject()
+            )
+
+            override suspend fun bootstrap(
+                baseUrl: String, storeId: String?
+            ): WorkerV1ReadGateway.BootstrapSnapshot {
+                bootstrapCalled = true
+                return WorkerV1ReadGateway.BootstrapSnapshot(
+                    products = emptyList(), customers = listOf(customer), stocks = emptyList(),
+                    cursor = 1L, storeIds = listOf("A1"),
+                    raw = JSONObject().put("snapshot", snapshot)
+                )
+            }
+        }
+        val coordinator = WorkerV1SyncCoordinator(
+            context = ApplicationProvider.getApplicationContext(), database = db,
+            configuredBaseUrl = "https://worker.example.test", pushTransport = push,
+            readTransport = read
+        )
+
+        val result = coordinator.sync("https://worker.example.test", session())
+
+        assertTrue("Bootstrap must run despite a LOCAL_CREATED product identity", bootstrapCalled)
+        assertTrue(result is SyncPushResult.Success)
+        val localCustomerId = db.remoteEntityIdentityDao()
+            .getByServerId(RemoteEntityIdentityEntity.CUSTOMER, customerServerId)!!.localId
+        assertEquals("Bootstrap customer", db.customerDao().getCustomerById(localCustomerId)!!.name)
+        assertEquals(localCustomerId, db.debtPaymentDao().getPaymentById(paymentId)!!.customerId)
+        assertTrue(db.syncCursorDao().getCursor()!!.bootstrapCompleted)
+        assertEquals(1L, db.syncCursorDao().getCursor()!!.lastCursor)
+    }
+
     @Test fun imported_global_identities_can_create_missing_store_scoped_rows_at_version_zero() = runBlocking {
+        db.syncCursorDao().saveCursor(SyncCursorEntity(lastCursor = 0L, bootstrapCompleted = true))
         val productServerId = "cccccccc-cccc-4ccc-8ccc-cccccccccccc"
         val customerServerId = "dddddddd-dddd-4ddd-8ddd-dddddddddddd"
         val productLocalId = db.productDao().insertProduct(
@@ -420,6 +515,7 @@ class WorkerV1SyncCoordinatorTest {
     }
 
     @Test fun existing_store_scoped_rows_without_server_versions_fail_closed() = runBlocking {
+        db.syncCursorDao().saveCursor(SyncCursorEntity(lastCursor = 0L, bootstrapCompleted = true))
         val productServerId = "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee"
         val productLocalId = db.productDao().insertProduct(
             ProductEntity(code = "IMPORTED-2", name = "Imported product 2", category = "Test",
@@ -472,6 +568,7 @@ class WorkerV1SyncCoordinatorTest {
     }
 
     @Test fun local_created_entities_can_push_their_preexisting_local_store_rows_at_version_zero() = runBlocking {
+        db.syncCursorDao().saveCursor(SyncCursorEntity(lastCursor = 0L, bootstrapCompleted = true))
         val productServerId = "12121212-1212-4121-8121-121212121212"
         val customerServerId = "13131313-1313-4131-8131-131313131313"
         val productLocalId = db.productDao().insertProduct(
@@ -552,6 +649,7 @@ class WorkerV1SyncCoordinatorTest {
 
 
     @Test fun push_uses_server_versions_for_product_customer_customer_account_and_stock() = runBlocking {
+        db.syncCursorDao().saveCursor(SyncCursorEntity(lastCursor = 0L, bootstrapCompleted = true))
         val productServerId = "12121212-1212-4121-8121-121212121212"
         val customerServerId = "34343434-3434-4434-8434-343434343434"
         val productLocalId = db.productDao().insertProduct(
