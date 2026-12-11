@@ -120,7 +120,8 @@ internal class WorkerV1RoomApplier(private val database: FanevaDatabase) {
         database.syncCursorDao().saveCursor(
             (existing ?: com.example.data.local.entity.SyncCursorEntity()).copy(
                 lastCursor = cursor,
-                lastSyncTimestamp = System.currentTimeMillis()
+                lastSyncTimestamp = System.currentTimeMillis(),
+                bootstrapCompleted = true
             )
         )
         ApplyResult( products.length() + customers.length() + stocks.length(), cursor )
