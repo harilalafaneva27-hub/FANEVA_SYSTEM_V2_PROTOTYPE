@@ -1,0 +1,72 @@
+name: FANEVA V2 Disposable Sync Event Trace Read-Only Audit
+
+on:
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: "Must remain staging"
+        required: true
+        type: choice
+        options:
+          - staging
+      database_name:
+        description: "Exact approved disposable D1 name"
+        required: true
+        type: string
+      database_id:
+        description: "Exact approved disposable D1 UUID"
+        required: true
+        type: string
+      confirm_database_name:
+        description: "Re-enter exact D1 name"
+        required: true
+        type: string
+      confirm_database_id:
+        description: "Re-enter exact D1 UUID"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: faneva-v2-disposable-sync-event-trace
+  cancel-in-progress: false
+
+jobs:
+  audit:
+    if: github.ref == 'refs/heads/audit/disposable-sync-event-trace' && inputs.environment == 'staging'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: disposable-staging
+    defaults:
+      run:
+        working-directory: source/backend/cloudflare-worker
+    env:
+      CLOUDFLARE_D1_READ_TOKEN: ${{ secrets.CLOUDFLARE_D1_READ_TOKEN }}
+      INPUT_DATABASE_NAME: ${{ inputs.database_name }}
+      INPUT_DATABASE_ID: ${{ inputs.database_id }}
+      INPUT_CONFIRM_DATABASE_NAME: ${{ inputs.confirm_database_name }}
+      INPUT_CONFIRM_DATABASE_ID: ${{ inputs.confirm_database_id }}
+    steps:
+      - name: Checkout selected audit branch
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.sha }}
+          path: source
+          persist-credentials: false
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Verify exact target and read-only inputs
+        run: |
+          set -euo pipefail
+          test "$INPUT_DATABASE_NAME" = "faneva-v2-disposable-47779880941-1"
+          test "$INPUT_DATABASE_ID" = "60017657-0fd2-43c7-89d4-cad3be6ebaec"
+          test "$INPUT_CONFIRM_DATABASE_NAME" = "$INPUT_DATABASE_NAME"
+          test "$INPUT_CONFIRM_DATABASE_ID" = "$INPUT_DATABASE_ID"
+          test -n "$CLOUDFLARE_D1_READ_TOKEN"
+          node --check scripts/audit-disposable-sync-event-trace-readonly.mjs
+      - name: Run SELECT-only Disposable D1 event trace
+        run: node scripts/audit-disposable-sync-event-trace-readonly.mjs
