@@ -40,7 +40,7 @@ export function buildAdminSessionDeviceSummaryQuery() {
 }
 
 async function select(sql) {
-  assert.match(sql, /^SELECT\\b/i, "Only SELECT statements are permitted");
+  assert.match(sql, /^SELECT\b/i, "Only SELECT statements are permitted");
   assert.ok(!sql.includes(";"), "Multiple SQL statements are forbidden");
   const result = await cfRequest("/accounts/" + ACCOUNT_ID + "/d1/database/" + DATABASE_ID + "/query", {
     method: "POST",
