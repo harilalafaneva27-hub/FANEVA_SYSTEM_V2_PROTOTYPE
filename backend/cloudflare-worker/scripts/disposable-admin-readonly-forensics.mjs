@@ -9,7 +9,7 @@ const DATABASE_ID = "60017657-0fd2-43c7-89d4-cad3be6ebaec";
 
 function required(name) {
   const value = process.env[name];
-  if (!value) throw new Error(`Missing required environment value: ${name}`);
+  if (!value) throw new Error("Missing required environment value: " + name);
   return value;
 }
 
@@ -18,7 +18,7 @@ async function cfRequest(path, options = {}) {
     ...options,
     signal: AbortSignal.timeout(20000),
     headers: {
-      authorization: `Bearer ${required("CLOUDFLARE_D1_READ_TOKEN")}`,
+      authorization: "Bearer " + required("CLOUDFLARE_D1_READ_TOKEN"),
       "content-type": "application/json",
       ...(options.headers ?? {}),
     },
@@ -26,21 +26,29 @@ async function cfRequest(path, options = {}) {
   const body = await response.json().catch(() => ({}));
   if (!response.ok || body.success !== true) {
     const detail = Array.isArray(body.errors) ? body.errors.map(x => x.message ?? x.code).join("; ") : "";
-    throw new Error(`Cloudflare read request failed (HTTP ${response.status})${detail ? ": " + detail : ""}`);
+    throw new Error("Cloudflare read request failed (HTTP " + response.status + ")" + (detail ? ": " + detail : ""));
   }
   return body.result;
 }
 
+export function buildAdminStatusSummaryQuery() {
+  return "SELECT status,COUNT(*) AS admin_count FROM auth_principals WHERE role='ADMIN' GROUP BY status ORDER BY status";
+}
+
 export function buildAdminSessionForensicsQuery() {
-  // COUNT(*) is incorrect with LEFT JOIN: it counts the preserved ADMIN row
-  // even when no unrevoked session exists. Count the non-null child key instead.
-  return "SELECT p.principal_id,COUNT(s.principal_id) AS unrevoked_count FROM auth_principals p LEFT JOIN auth_sessions s ON s.principal_id=p.principal_id AND s.revoked_at IS NULL WHERE p.role='ADMIN' GROUP BY p.principal_id";
+  // Aggregate by status only: no principal identifiers leave D1.
+  // COUNT(s.principal_id) avoids counting the preserved LEFT JOIN parent row.
+  return "SELECT p.status,COUNT(s.principal_id) AS unrevoked_sessions FROM auth_principals p LEFT JOIN auth_sessions s ON s.principal_id=p.principal_id AND s.revoked_at IS NULL WHERE p.role='ADMIN' GROUP BY p.status ORDER BY p.status";
+}
+
+export function buildQuarantineAuditSummaryQuery() {
+  return "SELECT event_type,outcome,COUNT(*) AS event_count FROM security_audit_events WHERE event_type='ADMIN_TEST_PRINCIPAL_DISABLED' GROUP BY event_type,outcome ORDER BY outcome";
 }
 
 async function select(sql) {
   assert.match(sql, /^SELECT\b/i, "Only SELECT statements are permitted");
   assert.ok(!sql.includes(";"), "Multiple SQL statements are forbidden");
-  const result = await cfRequest(`/accounts/${ACCOUNT_ID}/d1/database/${DATABASE_ID}/query`, {
+  const result = await cfRequest("/accounts/" + ACCOUNT_ID + "/d1/database/" + DATABASE_ID + "/query", {
     method: "POST",
     body: JSON.stringify({ sql, params: [] }),
   });
@@ -60,43 +68,34 @@ async function main() {
   assert.equal(required("INPUT_CONFIRM_DATABASE_ID"), DATABASE_ID);
   assert.match(ACCOUNT_ID ?? "", /^[0-9a-f]{32}$/i);
 
-  const identity = await cfRequest(`/accounts/${ACCOUNT_ID}/d1/database/${DATABASE_ID}`);
+  const identity = await cfRequest("/accounts/" + ACCOUNT_ID + "/d1/database/" + DATABASE_ID);
   assert.equal(identity.name, DATABASE_NAME, "Database name mismatch");
   assert.equal(identity.uuid, DATABASE_ID, "Database UUID mismatch");
   console.log("EXACT_DISPOSABLE_D1_IDENTITY=PASS");
 
-  const principals = await select(
-    "SELECT principal_id,role,status FROM auth_principals WHERE role='ADMIN' ORDER BY created_at,principal_id");
-  const sessions = await select(buildAdminSessionForensicsQuery());
-  const events = await select(
-    "SELECT event_type,outcome,metadata_json FROM security_audit_events WHERE event_type='ADMIN_TEST_PRINCIPAL_DISABLED' AND outcome='SUCCESS' ORDER BY sequence");
+  const adminsByStatus = await select(buildAdminStatusSummaryQuery());
+  const sessionsByStatus = await select(buildAdminSessionForensicsQuery());
+  const quarantineEvents = await select(buildQuarantineAuditSummaryQuery());
 
-  assert.ok(principals.length <= 10, "More than 10 ADMIN rows: stop for manual investigation");
-  const sessionCounts = new Map(sessions.map(row => [row.principal_id, Number(row.unrevoked_count)]));
-  const summaries = principals.map((principal, index) => {
-    const matchingQuarantineEvent = events.some(event => {
-      let metadata;
-      try { metadata = JSON.parse(event.metadata_json); } catch { return false; }
-      return metadata?.principalId === principal.principal_id ||
-        metadata?.targetPrincipalId === principal.principal_id;
-    });
-    return {
-      adminRecord: index + 1,
-      role: principal.role,
-      status: principal.status,
-      unrevokedSessions: sessionCounts.get(principal.principal_id) ?? 0,
-      matchingSuccessfulQuarantineAudit: matchingQuarantineEvent,
-    };
-  });
+  const adminCount = adminsByStatus.reduce((sum, row) => sum + Number(row.admin_count), 0);
+  const activeAdminCount = adminsByStatus
+    .filter(row => String(row.status).toUpperCase() === "ACTIVE")
+    .reduce((sum, row) => sum + Number(row.admin_count), 0);
+  const unrevokedSessionCount = sessionsByStatus
+    .reduce((sum, row) => sum + Number(row.unrevoked_sessions), 0);
 
   console.log("ADMIN_FORENSIC_READ_ONLY=PASS");
   console.log("ADMIN_FORENSIC_SUMMARY=" + JSON.stringify({
     databaseName: DATABASE_NAME,
     databaseId: DATABASE_ID,
-    adminCount: summaries.length,
-    admins: summaries,
+    adminCount,
+    activeAdminCount,
+    adminsByStatus,
+    sessionsByStatus,
+    unrevokedSessionCount,
+    quarantineEvents,
     readOnly: true,
-    sensitiveIdentifiersAndSecretsOmitted: true,
+    identifiersAndSecretsOmitted: true,
   }));
   console.log("ADMIN_FORENSIC_RESULT=SUCCESS");
 }
