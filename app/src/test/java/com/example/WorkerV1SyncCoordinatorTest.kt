@@ -434,6 +434,7 @@ class WorkerV1SyncCoordinatorTest {
     }
 
     @Test fun imported_global_identities_can_create_missing_store_scoped_rows_at_version_zero() = runBlocking {
+        db.syncCursorDao().saveCursor(SyncCursorEntity(lastCursor = 0L, bootstrapCompleted = true))
         val productServerId = "cccccccc-cccc-4ccc-8ccc-cccccccccccc"
         val customerServerId = "dddddddd-dddd-4ddd-8ddd-dddddddddddd"
         val productLocalId = db.productDao().insertProduct(
@@ -514,6 +515,7 @@ class WorkerV1SyncCoordinatorTest {
     }
 
     @Test fun existing_store_scoped_rows_without_server_versions_fail_closed() = runBlocking {
+        db.syncCursorDao().saveCursor(SyncCursorEntity(lastCursor = 0L, bootstrapCompleted = true))
         val productServerId = "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee"
         val productLocalId = db.productDao().insertProduct(
             ProductEntity(code = "IMPORTED-2", name = "Imported product 2", category = "Test",
@@ -566,6 +568,7 @@ class WorkerV1SyncCoordinatorTest {
     }
 
     @Test fun local_created_entities_can_push_their_preexisting_local_store_rows_at_version_zero() = runBlocking {
+        db.syncCursorDao().saveCursor(SyncCursorEntity(lastCursor = 0L, bootstrapCompleted = true))
         val productServerId = "12121212-1212-4121-8121-121212121212"
         val customerServerId = "13131313-1313-4131-8131-131313131313"
         val productLocalId = db.productDao().insertProduct(
@@ -646,6 +649,7 @@ class WorkerV1SyncCoordinatorTest {
 
 
     @Test fun push_uses_server_versions_for_product_customer_customer_account_and_stock() = runBlocking {
+        db.syncCursorDao().saveCursor(SyncCursorEntity(lastCursor = 0L, bootstrapCompleted = true))
         val productServerId = "12121212-1212-4121-8121-121212121212"
         val customerServerId = "34343434-3434-4434-8434-343434343434"
         val productLocalId = db.productDao().insertProduct(
