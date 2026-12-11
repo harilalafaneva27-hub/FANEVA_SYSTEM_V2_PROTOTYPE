@@ -36,7 +36,7 @@ concurrency:
 jobs:
   inspect:
     if: inputs.environment == 'staging'
-    name: SELECT-only ADMIN forensic inspection
+    name: SELECT-only ADMIN forensic inspection (approved disposable D1)
     runs-on: ubuntu-latest
     timeout-minutes: 5
     environment: faneva-v2-staging
