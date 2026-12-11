@@ -64,10 +64,10 @@ async function main() {
     "SELECT cursor,event_id,store_id,entity_type,entity_id,event_type,payload_json,created_at FROM sync_events WHERE entity_type IN ('CUSTOMER','CUSTOMER_ACCOUNT') ORDER BY cursor LIMIT 100"
   );
   const productEvents = await select(
-    "SELECT cursor,event_id,store_id,entity_type,entity_id,event_type,payload_json,created_at FROM sync_events WHERE entity_type='PRODUCT' AND json_extract(payload_json,'$.payload.productCode')='STP001' ORDER BY cursor"
+    "SELECT cursor,event_id,store_id,entity_type,entity_id,event_type,payload_json,created_at FROM sync_events WHERE entity_type='PRODUCT' ORDER BY cursor LIMIT 100"
   );
   const productMutations = product.length
-    ? await select("SELECT mutation_id,idempotency_key,entity_type,action,status,response_json,server_cursor,created_at FROM sync_mutations WHERE entity_type='PRODUCT' AND entity_id='" + String(product[0].product_id).replace(/'/g, "''") + "' ORDER BY created_at")
+    ? await select("SELECT mutation_id,idempotency_key,entity_type,action,status,response_json,server_cursor,created_at FROM sync_mutations WHERE entity_type='PRODUCT' ORDER BY created_at")
     : [];
 
   console.log("AUDIT_PRODUCT_STP001=" + JSON.stringify(product));
