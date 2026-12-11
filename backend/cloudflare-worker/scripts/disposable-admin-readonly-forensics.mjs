@@ -9,7 +9,7 @@ const DATABASE_ID = "60017657-0fd2-43c7-89d4-cad3be6ebaec";
 
 function required(name) {
   const value = process.env[name];
-  if (!value) throw new Error(\`Missing required environment value: \${name}\`);
+  if (!value) throw new Error("Missing required environment value: " + name);
   return value;
 }
 
@@ -18,7 +18,7 @@ async function cfRequest(path, options = {}) {
     ...options,
     signal: AbortSignal.timeout(20000),
     headers: {
-      authorization: \`Bearer \${required("CLOUDFLARE_D1_READ_TOKEN")}\`,
+      authorization: "Bearer " + required("CLOUDFLARE_D1_READ_TOKEN"),
       "content-type": "application/json",
       ...(options.headers ?? {}),
     },
@@ -26,7 +26,7 @@ async function cfRequest(path, options = {}) {
   const body = await response.json().catch(() => ({}));
   if (!response.ok || body.success !== true) {
     const detail = Array.isArray(body.errors) ? body.errors.map(x => x.message ?? x.code).join("; ") : "";
-    throw new Error(\`Cloudflare read request failed (HTTP \${response.status})\${detail ? ": " + detail : ""}\`);
+    throw new Error("Cloudflare read request failed (HTTP " + response.status + ")" + (detail ? ": " + detail : ""));
   }
   return body.result;
 }
@@ -48,7 +48,7 @@ export function buildQuarantineAuditSummaryQuery() {
 async function select(sql) {
   assert.match(sql, /^SELECT\b/i, "Only SELECT statements are permitted");
   assert.ok(!sql.includes(";"), "Multiple SQL statements are forbidden");
-  const result = await cfRequest(\`/accounts/\${ACCOUNT_ID}/d1/database/\${DATABASE_ID}/query\`, {
+  const result = await cfRequest("/accounts/" + ACCOUNT_ID + "/d1/database/" + DATABASE_ID + "/query", {
     method: "POST",
     body: JSON.stringify({ sql, params: [] }),
   });
@@ -68,7 +68,7 @@ async function main() {
   assert.equal(required("INPUT_CONFIRM_DATABASE_ID"), DATABASE_ID);
   assert.match(ACCOUNT_ID ?? "", /^[0-9a-f]{32}$/i);
 
-  const identity = await cfRequest(\`/accounts/\${ACCOUNT_ID}/d1/database/\${DATABASE_ID}\`);
+  const identity = await cfRequest("/accounts/" + ACCOUNT_ID + "/d1/database/" + DATABASE_ID);
   assert.equal(identity.name, DATABASE_NAME, "Database name mismatch");
   assert.equal(identity.uuid, DATABASE_ID, "Database UUID mismatch");
   console.log("EXACT_DISPOSABLE_D1_IDENTITY=PASS");
