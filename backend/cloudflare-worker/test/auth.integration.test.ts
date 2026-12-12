@@ -283,7 +283,7 @@ describe("Auth endpoint integration and transaction safety", () => {
     }));
     expect(response.status, await response.clone().text()).toBe(200);
     const body = await response.json() as { principal: { principalId: string; role: string; storeIds: string[] }; session: { accessToken: string; tokenType: string } };
-    expect(body.principal).toEqual({ principalId, role: "ADMIN", storeIds: ["A1", "A2", "A3", "A4", "A5"] });
+    expect(body.principal).toEqual({ principalId, username: "owner.admin", role: "ADMIN", storeIds: ["A1", "A2", "A3", "A4", "A5"] });
     expect(body.session.tokenType).toBe("Bearer");
     expect(f.db.principals.size).toBe(1);
     expect(f.db.devices.get(f.deviceId)?.status).toBe("ACTIVE");
