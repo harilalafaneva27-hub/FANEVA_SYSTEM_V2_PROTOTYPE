@@ -93,7 +93,7 @@ class WorkerV1PullPaginationBoundaryTest {
             WorkerV1ReadGateway.PullPage(emptyList(), after, 5L, true, JSONObject())
         })
         assertTrue(result is SyncPushResult.PartialError)
-        assertEquals("WORKER_PULL_CURSOR_STALLED", (result as SyncPushResult.PartialError).message)
+        assertEquals("WORKER_PULL_CURSOR_STALLED", (result as SyncPushResult.PartialError).error)
         assertEquals(0L, db.syncCursorDao().getCursor()!!.lastCursor)
     }
 
@@ -102,7 +102,7 @@ class WorkerV1PullPaginationBoundaryTest {
             WorkerV1ReadGateway.PullPage(emptyList(), 4L, 5L, false, JSONObject())
         })
         assertTrue(result is SyncPushResult.PartialError)
-        assertEquals("WORKER_PULL_FINAL_CURSOR_BEHIND_WATERMARK", (result as SyncPushResult.PartialError).message)
+        assertEquals("WORKER_PULL_FINAL_CURSOR_BEHIND_WATERMARK", (result as SyncPushResult.PartialError).error)
         assertEquals(0L, db.syncCursorDao().getCursor()!!.lastCursor)
     }
 
@@ -111,7 +111,7 @@ class WorkerV1PullPaginationBoundaryTest {
             WorkerV1ReadGateway.PullPage(emptyList(), 6L, 5L, true, JSONObject())
         })
         assertTrue(result is SyncPushResult.PartialError)
-        assertEquals("WORKER_PULL_CURSOR_BEYOND_WATERMARK", (result as SyncPushResult.PartialError).message)
+        assertEquals("WORKER_PULL_CURSOR_BEYOND_WATERMARK", (result as SyncPushResult.PartialError).error)
         assertEquals(0L, db.syncCursorDao().getCursor()!!.lastCursor)
     }
 
@@ -125,7 +125,7 @@ class WorkerV1PullPaginationBoundaryTest {
             )
         })
         assertTrue(result is SyncPushResult.PartialError)
-        assertEquals("WORKER_PULL_PAGE_LIMIT_REACHED", (result as SyncPushResult.PartialError).message)
+        assertEquals("WORKER_PULL_PAGE_LIMIT_REACHED", (result as SyncPushResult.PartialError).error)
         assertEquals(100, calls)
         assertEquals(100L, db.syncCursorDao().getCursor()!!.lastCursor)
     }
