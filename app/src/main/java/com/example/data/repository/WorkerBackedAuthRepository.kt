@@ -159,8 +159,8 @@ class WorkerBackedAuthRepository(
         password: CharArray,
     ): AuthResult {
         if (pendingEnrollmentDeviceId == null) {
-            recoveryCode.fill('\\u0000')
-            password.fill('\\u0000')
+            recoveryCode.fill('\u0000')
+            password.fill('\u0000')
             return AuthResult.Failure("Enrôlez explicitement cet appareil avant la récupération ADMIN.")
         }
         val normalizedUsername = username.trim()
@@ -168,8 +168,8 @@ class WorkerBackedAuthRepository(
             !normalizedUsername.matches(Regex("[a-z0-9._-]{3,64}")) ||
             password.size !in 12..128
         ) {
-            recoveryCode.fill('\\u0000')
-            password.fill('\\u0000')
+            recoveryCode.fill('\u0000')
+            password.fill('\u0000')
             return AuthResult.Failure("Code de récupération, identifiant ou mot de passe invalide.")
         }
         return try {
@@ -193,8 +193,8 @@ class WorkerBackedAuthRepository(
         } catch (_: Exception) {
             AuthResult.Failure("Récupération ADMIN impossible : réponse serveur invalide ou erreur réseau.")
         } finally {
-            recoveryCode.fill('\\u0000')
-            password.fill('\\u0000')
+            recoveryCode.fill('\u0000')
+            password.fill('\u0000')
         }
     }
 
