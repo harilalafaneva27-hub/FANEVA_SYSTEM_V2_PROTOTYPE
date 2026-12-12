@@ -31,9 +31,11 @@ class WorkerV1PullPaginationBoundaryTest {
         val context = ApplicationProvider.getApplicationContext<Context>()
         db = Room.inMemoryDatabaseBuilder(context, FanevaDatabase::class.java)
             .allowMainThreadQueries().build()
-        db.syncCursorDao().saveCursor(
-            SyncCursorEntity(lastCursor = 0L, bootstrapCompleted = true)
-        )
+        runBlocking {
+            db.syncCursorDao().saveCursor(
+                SyncCursorEntity(lastCursor = 0L, bootstrapCompleted = true)
+            )
+        }
     }
 
     @After fun close() = db.close()
