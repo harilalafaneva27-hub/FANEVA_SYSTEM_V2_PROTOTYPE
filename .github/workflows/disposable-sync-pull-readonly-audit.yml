@@ -25,6 +25,10 @@ on:
         description: "Re-enter exact D1 UUID"
         required: true
         type: string
+      product_code:
+        description: "Exact Android Push test product code"
+        required: true
+        type: string
 
 permissions:
   contents: read
@@ -48,6 +52,7 @@ jobs:
       INPUT_DATABASE_ID: ${{ inputs.database_id }}
       INPUT_CONFIRM_DATABASE_NAME: ${{ inputs.confirm_database_name }}
       INPUT_CONFIRM_DATABASE_ID: ${{ inputs.confirm_database_id }}
+      INPUT_PRODUCT_CODE: ${{ inputs.product_code }}
     steps:
       - name: Checkout selected audit branch
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
@@ -66,6 +71,7 @@ jobs:
           test "$INPUT_DATABASE_ID" = "60017657-0fd2-43c7-89d4-cad3be6ebaec"
           test "$INPUT_CONFIRM_DATABASE_NAME" = "$INPUT_DATABASE_NAME"
           test "$INPUT_CONFIRM_DATABASE_ID" = "$INPUT_DATABASE_ID"
+          test "$INPUT_PRODUCT_CODE" = "FNV-PUSH-20261212-01"
           test -n "$CLOUDFLARE_D1_READ_TOKEN"
           node --check scripts/audit-disposable-sync-pull-readonly.mjs
       - name: Run SELECT-only Disposable D1 audit
