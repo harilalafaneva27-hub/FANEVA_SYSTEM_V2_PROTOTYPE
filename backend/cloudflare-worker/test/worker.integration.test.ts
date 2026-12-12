@@ -175,7 +175,7 @@ describe("Worker read-only staging readiness", () => {
     expect(response.status).toBe(200);
     expect(await response.json()).toEqual({
       ok: true, service: "faneva-v2-staging", environment: "staging",
-      database: "ready", migrations: "verified",
+      database: "ready", migrations: "verified", maintenanceMode: false,
     });
     expect(db.writeCalls).toBe(0);
   });
@@ -206,6 +206,30 @@ describe("Worker read-only staging readiness", () => {
     const response = await worker.fetch(new Request("https://staging.example.test/ready"), env);
     expect(response.status).toBe(503);
     expect(await response.json()).toEqual({ error: "STAGING_ENVIRONMENT_REQUIRED" });
+    expect(db.writeCalls).toBe(0);
+  });
+
+  it("fails closed in staging maintenance mode while keeping only health probes available", async () => {
+    const db = new FakeD1();
+    const env = { DB: db, FANEVA_ENVIRONMENT: "staging", FANEVA_STAGING_MAINTENANCE_MODE: "true" } as unknown as Parameters<typeof worker.fetch>[1];
+
+    const health = await worker.fetch(new Request("https://staging.example.test/health"), env);
+    expect(health.status).toBe(200);
+    expect(await health.json()).toMatchObject({ ok: true, maintenanceMode: true });
+
+    const ready = await worker.fetch(new Request("https://staging.example.test/ready"), env);
+    expect(ready.status).toBe(200);
+    expect(await ready.json()).toMatchObject({ database: "ready", maintenanceMode: true });
+
+    const blockedPost = await worker.fetch(new Request("https://staging.example.test/v1/auth/login", {
+      method: "POST", headers: { "content-type": "application/json" }, body: "{}",
+    }), env);
+    expect(blockedPost.status).toBe(503);
+    expect(await blockedPost.json()).toEqual({ error: "STAGING_MAINTENANCE_MODE" });
+
+    const blockedGet = await worker.fetch(new Request("https://staging.example.test/v1/auth/session"), env);
+    expect(blockedGet.status).toBe(503);
+    expect(await blockedGet.json()).toEqual({ error: "STAGING_MAINTENANCE_MODE" });
     expect(db.writeCalls).toBe(0);
   });
 });

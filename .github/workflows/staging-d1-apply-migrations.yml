@@ -22,7 +22,7 @@ concurrency:
 
 jobs:
   apply-migrations:
-    name: Verify backup and apply migrations 0001-0009 to approved staging D1
+    name: Verify backup and apply only pending migration 0010 to approved staging D1
     runs-on: ubuntu-latest
     timeout-minutes: 30
     environment: faneva-v2-staging
@@ -86,6 +86,22 @@ jobs:
           : "${CLOUDFLARE_API_TOKEN:?Missing Cloudflare API token}"
           : "${FANEVA_V2_BACKUP_PASSPHRASE:?Missing protected backup passphrase}"
 
+      - name: Require verified Worker maintenance mode before migration preflight
+        shell: bash
+        run: |
+          set -euo pipefail
+          health_url="https://faneva-v2-staging-api.fanyaina29.workers.dev/health"
+          status="$(curl --silent --show-error -o "$RUNNER_TEMP/maintenance-health.json" -w '%{http_code}' "$health_url")"
+          [[ "$status" == "200" ]] || { echo "Staging Worker health is unavailable; migration refused." >&2; exit 43; }
+          jq -e '.ok == true and .maintenanceMode == true' "$RUNNER_TEMP/maintenance-health.json" >/dev/null || {
+            echo "Staging Worker is not in verified maintenance mode; migration refused." >&2; exit 44;
+          }
+          post_status="$(curl --silent --show-error -o "$RUNNER_TEMP/maintenance-post.json" -w '%{http_code}' \
+            -H 'content-type: application/json' -X POST --data '{}' \
+            'https://faneva-v2-staging-api.fanyaina29.workers.dev/v1/auth/login')"
+          [[ "$post_status" == "503" ]] || { echo "Worker mutation/auth route is not blocked; migration refused." >&2; exit 45; }
+          jq -e '.error == "STAGING_MAINTENANCE_MODE"' "$RUNNER_TEMP/maintenance-post.json" >/dev/null
+          echo "STAGING_WORKER_MAINTENANCE_GATE_VERIFIED=PASS"
       - name: Verify exact-commit encrypted backup and Worker D1 integration suite
         shell: bash
         env:
@@ -100,7 +116,8 @@ jobs:
           jq -e --arg sha "$GITHUB_SHA" --arg branch "$GITHUB_REF_NAME" '
             .head_sha == $sha and .head_branch == $branch and
             .event == "workflow_dispatch" and .conclusion == "success" and
-            .path == ".github/workflows/staging-d1-backup.yml"
+            .path == ".github/workflows/staging-d1-backup.yml" and
+            (.created_at | fromdateiso8601 >= (now - 3600))
           ' "$RUNNER_TEMP/backup-run.json" >/dev/null || {
             echo "Selected encrypted backup must be a successful staging backup for this exact source SHA." >&2
             exit 27
@@ -157,60 +174,126 @@ jobs:
           echo "ENCRYPTED_BACKUP_IDENTITY_CHECKSUM_AND_DECRYPTION=PASS"
 
       - name: Restore backup into isolated in-memory SQLite and verify integrity
+        id: verify-backup
         shell: bash
+        env:
+          CLOUDFLARE_D1_READ_TOKEN: ${{ secrets.CLOUDFLARE_D1_READ_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.FANEVA_V2_STAGING_ACCOUNT_ID }}
+          FANEVA_V2_STAGING_D1_ID: ${{ vars.FANEVA_V2_STAGING_D1_ID }}
         run: |
           set -euo pipefail
-          python - "$RUNNER_TEMP/faneva-v2-backup-verify.sql" <<'PY'
-          import sqlite3, sys
-          sql_path = sys.argv[1]
+          python - "$RUNNER_TEMP/faneva-v2-backup-verify.sql" "$GITHUB_OUTPUT" <<'PY'
+          import json, os, re, sqlite3, sys, urllib.request
+          sql_path, output_path = sys.argv[1:]
           db = sqlite3.connect(":memory:")
           db.execute("PRAGMA foreign_keys=ON")
           with open(sql_path, "r", encoding="utf-8") as source:
               db.executescript(source.read())
-          integrity = db.execute("PRAGMA integrity_check").fetchone()[0]
-          if integrity != "ok":
-              raise SystemExit("Backup restore integrity_check failed: " + str(integrity))
+          if db.execute("PRAGMA integrity_check").fetchone()[0] != "ok":
+              raise SystemExit("Backup restore integrity_check failed.")
           violations = db.execute("PRAGMA foreign_key_check").fetchall()
           if violations:
               raise SystemExit("Backup restore foreign_key_check failed: " + repr(violations[:10]))
           expected = [
-              "0001_device_registry.sql",
-              "0002_owner_bootstrap_sessions.sql",
-              "0003_authoritative_business_ledger.sql",
-              "0004_auth_credential_hardening.sql",
-              "0005_store_attributed_customer_ledger.sql",
-              "0006_security_audit_chain.sql",
-              "0007_auth_password_hash_iterations.sql",
+              "0001_device_registry.sql","0002_owner_bootstrap_sessions.sql",
+              "0003_authoritative_business_ledger.sql","0004_auth_credential_hardening.sql",
+              "0005_store_attributed_customer_ledger.sql","0006_security_audit_chain.sql",
+              "0007_auth_password_hash_iterations.sql","0008_customer_store_accounts.sql",
+              "0009_sync_mutation_store_scope.sql",
           ]
           actual = [row[0] for row in db.execute("SELECT name FROM d1_migrations ORDER BY name")]
           if actual != expected:
-              raise SystemExit("Backup migration history is not exactly the audited 0001-0007 baseline: " + repr(actual))
-          for table in ("business_customers", "business_customer_ledger", "sync_mutations"):
-              count = db.execute('SELECT COUNT(1) FROM "' + table + '"').fetchone()[0]
-              if count != 0:
-                  raise SystemExit(f"Backup is not empty for {table}: {count}; stop and re-audit before migration.")
-          active_admins = db.execute(
-              "SELECT COUNT(1) FROM auth_principals WHERE role='ADMIN' AND status='ACTIVE'"
-          ).fetchone()[0]
-          if active_admins != 0:
-              raise SystemExit(f"Backup has {active_admins} active ADMIN rows; stop and re-audit.")
+              raise SystemExit("Backup must contain exact migration baseline 0001-0009: " + repr(actual))
+          active = db.execute(
+              "SELECT principal_id FROM auth_principals WHERE role='ADMIN' AND status='ACTIVE' ORDER BY principal_id"
+          ).fetchall()
+          if len(active) != 1:
+              raise SystemExit(f"Backup must preserve exactly one ACTIVE ADMIN; found {len(active)}.")
+          if not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", str(active[0][0])):
+              raise SystemExit("ACTIVE ADMIN principal_id has an unexpected format.")
+          table_names = [row[0] for row in db.execute(
+              "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' AND name NOT LIKE '_cf_%' ORDER BY name"
+          )]
+          if not table_names or any(not re.fullmatch(r"[A-Za-z0-9_]+", name) for name in table_names):
+              raise SystemExit("Backup table inventory is empty or contains an unexpected identifier.")
+          inventory_request = urllib.request.Request(
+              "https://api.cloudflare.com/client/v4/accounts/" +
+              os.environ["CLOUDFLARE_ACCOUNT_ID"] + "/d1/database/" +
+              os.environ["FANEVA_V2_STAGING_D1_ID"] + "/query",
+              data=json.dumps({
+                  "sql": "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' AND name NOT LIKE '_cf_%' ORDER BY name",
+                  "params": [],
+              }).encode("utf-8"),
+              headers={
+                  "Authorization": "Bearer " + os.environ["CLOUDFLARE_D1_READ_TOKEN"],
+                  "Content-Type": "application/json",
+              },
+              method="POST",
+          )
+          with urllib.request.urlopen(inventory_request, timeout=30) as response:
+              inventory_body = json.loads(response.read().decode("utf-8"))
+          if inventory_body.get("success") is not True or len(inventory_body.get("result", [])) != 1 or inventory_body["result"][0].get("success") is not True:
+              raise SystemExit("Live D1 table inventory comparison failed.")
+          live_table_names = sorted(row["name"] for row in inventory_body["result"][0].get("results", []))
+          if live_table_names != sorted(table_names):
+              raise SystemExit("Encrypted backup table inventory differs from live D1.")
+          union_sql = " UNION ALL ".join(
+              "SELECT '" + name + "' AS table_name, COUNT(1) AS row_count FROM \"" + name + "\""
+              for name in table_names
+          )
+          api_url = (
+              "https://api.cloudflare.com/client/v4/accounts/" +
+              os.environ["CLOUDFLARE_ACCOUNT_ID"] + "/d1/database/" +
+              os.environ["FANEVA_V2_STAGING_D1_ID"] + "/query"
+          )
+          request = urllib.request.Request(
+              api_url,
+              data=json.dumps({"sql": union_sql, "params": []}).encode("utf-8"),
+              headers={
+                  "Authorization": "Bearer " + os.environ["CLOUDFLARE_D1_READ_TOKEN"],
+                  "Content-Type": "application/json",
+              },
+              method="POST",
+          )
+          with urllib.request.urlopen(request, timeout=30) as response:
+              live_body = json.loads(response.read().decode("utf-8"))
+          if live_body.get("success") is not True or len(live_body.get("result", [])) != 1 or live_body["result"][0].get("success") is not True:
+              raise SystemExit("Live D1 read-only row-count comparison failed.")
+          live_meta = live_body["result"][0].get("meta", {})
+          if int(live_meta.get("rows_written", 0)) != 0 or live_meta.get("changed_db") is True:
+              raise SystemExit("Read-only backup comparison unexpectedly reported a D1 write.")
+          live_counts = {row["table_name"]: int(row["row_count"]) for row in live_body["result"][0].get("results", [])}
+          backup_counts = {
+              name: int(db.execute('SELECT COUNT(1) FROM "' + name + '"').fetchone()[0])
+              for name in table_names
+          }
+          if live_counts != backup_counts:
+              raise SystemExit("Encrypted backup table inventory/row counts differ from live D1; stop before migration.")
           objects = {row[0] for row in db.execute(
               "SELECT name FROM sqlite_master WHERE type IN ('table','view','trigger')"
           )}
-          forbidden = {"business_customer_store_accounts", "business_customer_store_balances",
-                       "trg_sync_mutations_store_scope_immutable"}
-          if objects & forbidden:
-              raise SystemExit("Backup already contains migration 0008/0009 objects: " + repr(sorted(objects & forbidden)))
+          required = {"business_customer_store_accounts","business_customer_store_balances",
+                      "trg_sync_mutations_store_scope_immutable"}
+          if not required <= objects:
+              raise SystemExit("Backup is missing expected migration 0008/0009 schema objects.")
           mutation_columns = {row[1] for row in db.execute("PRAGMA table_info(sync_mutations)")}
-          if "store_scope_json" in mutation_columns:
-              raise SystemExit("Backup already contains store_scope_json; refusing a non-baseline backup.")
+          if "store_scope_json" not in mutation_columns:
+              raise SystemExit("Backup is missing migration 0009 store_scope_json.")
+          recovery_objects = {row[0] for row in db.execute(
+              "SELECT name FROM sqlite_master WHERE name IN "
+              "('admin_device_recovery_challenges','idx_admin_device_recovery_single_issued','idx_admin_device_recovery_target')"
+          )}
+          if recovery_objects:
+              raise SystemExit("Backup already contains migration 0010 objects; do not replay blindly.")
+          with open(output_path, "a", encoding="utf-8") as out:
+              out.write("admin_principal_id=" + active[0][0] + "\n")
           print("BACKUP_SQLITE_RESTORE=PASS")
           print("BACKUP_INTEGRITY_CHECK=PASS")
           print("BACKUP_FOREIGN_KEY_CHECK=PASS")
-          print("BACKUP_MIGRATION_BASELINE_0001_TO_0007=PASS")
-          print("BACKUP_CUSTOMER_LEDGER_MUTATION_EMPTY=PASS")
-          print("BACKUP_NO_ACTIVE_ADMIN=PASS")
-          print("BACKUP_0008_0009_NOT_APPLIED=PASS")
+          print("BACKUP_MIGRATION_BASELINE_0001_TO_0009=PASS")
+          print("BACKUP_ACTIVE_ADMIN_PRESERVED=PASS")
+          print("BACKUP_LIVE_TABLE_ROW_COUNTS_MATCH=PASS")
+          print("BACKUP_0010_PENDING=PASS")
           PY
 
       - name: Re-verify exact staging D1 identity and live Worker DB binding
@@ -218,7 +301,35 @@ jobs:
           bash -n scripts/staging-d1-readonly-preflight.sh
           bash scripts/staging-d1-readonly-preflight.sh
 
-      - name: Verify exactly nine reviewed migration files are present
+      - name: Run exact read-only migration and ADMIN preflight
+        env:
+          CLOUDFLARE_D1_READ_TOKEN: ${{ secrets.CLOUDFLARE_D1_READ_TOKEN }}
+          CLOUDFLARE_WORKER_READ_TOKEN: ${{ secrets.CLOUDFLARE_WORKER_READ_TOKEN }}
+        run: |
+          node --check scripts/staging-d1-migration-preflight.mjs
+          node scripts/staging-d1-migration-preflight.mjs
+
+      - name: Verify live ACTIVE ADMIN matches encrypted backup
+        shell: bash
+        env:
+          EXPECTED_BACKUP_ADMIN_PRINCIPAL_ID: ${{ steps.verify-backup.outputs.admin_principal_id }}
+        run: |
+          set -euo pipefail
+          api="https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID"
+          curl --fail --silent --show-error \
+            -H "Authorization: Bearer $CLOUDFLARE_D1_READ_TOKEN" \
+            -H "Content-Type: application/json" \
+            "$api/d1/database/$FANEVA_V2_STAGING_D1_ID/query" \
+            --data '{"sql":"SELECT principal_id FROM auth_principals WHERE role=\u0027ADMIN\u0027 AND status=\u0027ACTIVE\u0027 ORDER BY principal_id"}' \
+            -o "$RUNNER_TEMP/live-admin-before.json"
+          jq -e --arg expected "${EXPECTED_BACKUP_ADMIN_PRINCIPAL_ID}" '
+            .success == true and .result[0].success == true and
+            (.result[0].results | length == 1) and
+            .result[0].results[0].principal_id == $expected
+          ' "$RUNNER_TEMP/live-admin-before.json" >/dev/null
+          echo "LIVE_ACTIVE_ADMIN_MATCHES_ENCRYPTED_BACKUP=PASS"
+
+      - name: Verify exactly ten reviewed migration files are present
         shell: bash
         run: |
           set -euo pipefail
@@ -231,13 +342,15 @@ jobs:
             0006_security_audit_chain.sql \
             0007_auth_password_hash_iterations.sql \
             0008_customer_store_accounts.sql \
-            0009_sync_mutation_store_scope.sql | sort)"
+            0009_sync_mutation_store_scope.sql \
+            0010_admin_device_recovery.sql | sort)"
           actual="$(find migrations -maxdepth 1 -type f -name '*.sql' -printf '%f\n' | sort)"
           [[ "$actual" == "$expected" ]] || {
-            echo "Migration directory differs from the reviewed 0001-0009 set." >&2
+            echo "Migration directory differs from the reviewed 0001-0010 set." >&2
             exit 24
           }
           python scripts/test-migrations.py
+          python scripts/test_compare_d1_exports.py
 
       - name: Create ephemeral Wrangler config with protected D1 ID
         shell: bash
@@ -248,14 +361,26 @@ jobs:
           expected_binding="database_id = \"$FANEVA_V2_STAGING_D1_ID\""
           grep -Fq "$expected_binding" wrangler.staging.generated.toml
 
+      - name: Compare encrypted backup with a fresh live D1 export
+        shell: bash
+        run: |
+          set -euo pipefail
+          fresh_export="$RUNNER_TEMP/faneva-v2-live-fresh-export.sql"
+          wrangler d1 export faneva-v2-staging-db --remote --output "$fresh_export" --config wrangler.staging.generated.toml
+          test -s "$fresh_export"
+          python scripts/compare_d1_exports.py "$RUNNER_TEMP/faneva-v2-backup-verify.sql" "$fresh_export"
+          rm -f "$fresh_export"
+
       - name: Show current remote migration state
         run: wrangler d1 migrations list faneva-v2-staging-db --remote --config wrangler.staging.generated.toml
 
       - name: Apply pending migrations to the approved staging D1
         run: wrangler d1 migrations apply faneva-v2-staging-db --remote --config wrangler.staging.generated.toml
 
-      - name: Verify all nine migration records and required schema
+      - name: Verify all ten migration records and required schema
         shell: bash
+        env:
+          EXPECTED_BACKUP_ADMIN_PRINCIPAL_ID: ${{ steps.verify-backup.outputs.admin_principal_id }}
         run: |
           set -euo pipefail
           api="https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID"
@@ -268,7 +393,7 @@ jobs:
           jq -e '
             .success == true and .result[0].success == true and
             ([.result[0].results[].name | sub("\\.sql$"; "")] | sort) ==
-            ["0001_device_registry","0002_owner_bootstrap_sessions","0003_authoritative_business_ledger","0004_auth_credential_hardening","0005_store_attributed_customer_ledger","0006_security_audit_chain","0007_auth_password_hash_iterations","0008_customer_store_accounts","0009_sync_mutation_store_scope"]
+            ["0001_device_registry","0002_owner_bootstrap_sessions","0003_authoritative_business_ledger","0004_auth_credential_hardening","0005_store_attributed_customer_ledger","0006_security_audit_chain","0007_auth_password_hash_iterations","0008_customer_store_accounts","0009_sync_mutation_store_scope","0010_admin_device_recovery"]
           ' "$RUNNER_TEMP/migrations.json" >/dev/null
 
           curl --fail --silent --show-error \
@@ -280,7 +405,7 @@ jobs:
           jq -e '
             .success == true and .result[0].success == true and
             ([.result[0].results[].name] as $names |
-              all(["device_registry","owner_bootstrap","auth_principals","auth_sessions","auth_store_grants","sync_mutations","sync_events","sync_entity_versions","business_products","business_customers","business_stock","business_sales","business_sale_lines","business_customer_ledger","business_debt_payments","business_transfers","business_stock_movements","business_customer_balances","business_customer_store_accounts","business_customer_store_balances","security_audit_head","security_audit_events","trg_sync_mutations_store_scope_immutable"][];
+              all(["device_registry","owner_bootstrap","auth_principals","auth_sessions","auth_store_grants","sync_mutations","sync_events","sync_entity_versions","business_products","business_customers","business_stock","business_sales","business_sale_lines","business_customer_ledger","business_debt_payments","business_transfers","business_stock_movements","business_customer_balances","business_customer_store_accounts","business_customer_store_balances","admin_device_recovery_challenges","security_audit_head","security_audit_events","trg_sync_mutations_store_scope_immutable"][];
                 . as $required | $names | index($required) != null))
           ' "$RUNNER_TEMP/schema.json" >/dev/null
 
@@ -288,11 +413,15 @@ jobs:
             -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" \
             -H "Content-Type: application/json" \
             "$api/d1/database/$FANEVA_V2_STAGING_D1_ID/query" \
-            --data '{"sql":"SELECT COUNT(*) AS active_admins FROM auth_principals WHERE role=\u0027ADMIN\u0027 AND status=\u0027ACTIVE\u0027"}' \
+            --data '{"sql":"SELECT principal_id FROM auth_principals WHERE role=\u0027ADMIN\u0027 AND status=\u0027ACTIVE\u0027 ORDER BY principal_id"}' \
             -o "$RUNNER_TEMP/admin-count.json"
-          jq -e '.success == true and .result[0].success == true and .result[0].results[0].active_admins == 0' "$RUNNER_TEMP/admin-count.json" >/dev/null
-          echo "STAGING_D1_MIGRATIONS_0001_TO_0009_AND_SCHEMA_VERIFICATION=PASS"
-          echo "ACTIVE_ADMIN_COUNT=0 (awaiting separately issued one-time owner bootstrap code)"
+          jq -e --arg expected "${EXPECTED_BACKUP_ADMIN_PRINCIPAL_ID}" '
+            .success == true and .result[0].success == true and
+            (.result[0].results | length == 1) and
+            .result[0].results[0].principal_id == $expected
+          ' "$RUNNER_TEMP/admin-count.json" >/dev/null
+          echo "STAGING_D1_MIGRATIONS_0001_TO_0010_AND_SCHEMA_VERIFICATION=PASS"
+          echo "ACTIVE_ADMIN_PRESERVED_FROM_ENCRYPTED_BACKUP=PASS"
 
       - name: Cleanup decrypted backup and temporary secrets
         if: always()
@@ -300,5 +429,5 @@ jobs:
         run: |
           set -euo pipefail
           rm -f "$RUNNER_TEMP/faneva-v2-backup-passphrase" "$RUNNER_TEMP/faneva-v2-backup-verify.sql"
-          rm -f "$RUNNER_TEMP/migrations.json" "$RUNNER_TEMP/schema.json" "$RUNNER_TEMP/admin-count.json"
+          rm -f "$RUNNER_TEMP/migrations.json" "$RUNNER_TEMP/schema.json" "$RUNNER_TEMP/admin-count.json" "$RUNNER_TEMP/live-admin-before.json"
           rm -rf "$RUNNER_TEMP/faneva-v2-backup-artifact"

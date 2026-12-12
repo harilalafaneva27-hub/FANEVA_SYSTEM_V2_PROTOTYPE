@@ -5,6 +5,7 @@ workers_dev = true
 
 [vars]
 FANEVA_ENVIRONMENT = "staging"
+FANEVA_STAGING_MAINTENANCE_MODE = "false"
 
 # Bind only a separately-created V2 STAGING D1 database after account ownership
 # and database ID are independently verified. No production database binding.

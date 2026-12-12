@@ -45,16 +45,17 @@ d1_query() {
 d1_query "SELECT name FROM sqlite_master WHERE type='table' AND name='d1_migrations'" "$tmp/migration-table.json"
 if jq -e '.result[0].results | length == 1' "$tmp/migration-table.json" >/dev/null; then
   d1_query "SELECT name FROM d1_migrations ORDER BY name" "$tmp/migrations.json"
-  expected_migrations='["0001_device_registry","0002_owner_bootstrap_sessions","0003_authoritative_business_ledger","0004_auth_credential_hardening","0005_store_attributed_customer_ledger","0006_security_audit_chain","0007_auth_password_hash_iterations","0008_customer_store_accounts","0009_sync_mutation_store_scope"]'
-  jq -e --argjson expected "$expected_migrations" '
+  expected_migrations_0009='["0001_device_registry","0002_owner_bootstrap_sessions","0003_authoritative_business_ledger","0004_auth_credential_hardening","0005_store_attributed_customer_ledger","0006_security_audit_chain","0007_auth_password_hash_iterations","0008_customer_store_accounts","0009_sync_mutation_store_scope"]'
+  expected_migrations_0010='["0001_device_registry","0002_owner_bootstrap_sessions","0003_authoritative_business_ledger","0004_auth_credential_hardening","0005_store_attributed_customer_ledger","0006_security_audit_chain","0007_auth_password_hash_iterations","0008_customer_store_accounts","0009_sync_mutation_store_scope","0010_admin_device_recovery"]'
+  jq -e --argjson expected9 "$expected_migrations_0009" --argjson expected10 "$expected_migrations_0010" '
     ([.result[0].results[].name | sub("\\.sql$"; "")] as $actual |
-      $actual == $expected)
+      ($actual == $expected9 or $actual == $expected10))
   ' "$tmp/migrations.json" >/dev/null || {
-    echo "Staging D1 migration history does not exactly match reviewed migrations 0001-0009." >&2
+    echo "Staging D1 migration history is not an exact contiguous reviewed prefix 0001-0009 or 0001-0010." >&2
     exit 17
   }
   migration_count="$(jq -r '.result[0].results | length' "$tmp/migrations.json")"
-  echo "STAGING_D1_MIGRATION_PROGRESS=$migration_count/9"
+  echo "STAGING_D1_MIGRATION_PROGRESS=$migration_count/10"
 else
   echo "STAGING_D1_MIGRATION_PROGRESS=NOT_INITIALIZED"
 fi

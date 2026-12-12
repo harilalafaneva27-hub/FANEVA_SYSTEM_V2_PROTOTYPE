@@ -107,8 +107,10 @@ jobs:
         run: npm run test:business-d1
       - name: Disposable staging runner safety tests
         run: node --test scripts/disposable-staging-d1-live-runner.test.mjs scripts/disposable-staging-roundtrip-harness.test.mjs scripts/disposable-preview-health-only-runner.test.mjs scripts/disposable-staging-d1-append-only-roundtrip.test.mjs
-      - name: D1 migration tests
-        run: python scripts/test-migrations.py
+      - name: D1 migration and exact export comparison tests
+        run: |
+          python scripts/test-migrations.py
+          python scripts/test_compare_d1_exports.py
       - name: Business migration regression tests
         run: |
           python scripts/test_business_migration.py

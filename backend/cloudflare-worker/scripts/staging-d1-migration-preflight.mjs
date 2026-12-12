@@ -8,6 +8,11 @@ const EXPECTED_ACCOUNT_ID = "b348dbb1c44604771fe12727de99b560";
 const DB_ID = "db0a27e3-898c-4116-8730-7bd1da0a1a10";
 const DB_NAME = "faneva-v2-staging-db";
 const WORKER = "faneva-v2-staging-api";
+const EXPECTED_BASELINE_MIGRATIONS = ["0001_device_registry.sql","0002_owner_bootstrap_sessions.sql","0003_authoritative_business_ledger.sql","0004_auth_credential_hardening.sql","0005_store_attributed_customer_ledger.sql","0006_security_audit_chain.sql","0007_auth_password_hash_iterations.sql","0008_customer_store_accounts.sql","0009_sync_mutation_store_scope.sql"];
+
+export function hasExpectedBaseline(migrations) {
+  return JSON.stringify(migrations) === JSON.stringify(EXPECTED_BASELINE_MIGRATIONS);
+}
 
 export function assertSelectOnly(sql) {
   const normalized = sql.trim().replace(/;\s*$/, "");
@@ -71,12 +76,13 @@ async function main() {
   assert.ok(D1_TOKEN && WORKER_TOKEN, "Read-only D1 and Worker tokens are required");
   const target = await verifyTarget();
 
-  const [migrations, objects, customerColumns, ledgerColumns, mutationColumns] = await Promise.all([
+  const [migrations, objects, customerColumns, ledgerColumns, mutationColumns, adminStats] = await Promise.all([
     query("SELECT name FROM d1_migrations ORDER BY name"),
     query("SELECT type,name,sql FROM sqlite_master WHERE name NOT LIKE 'sqlite_%' AND name NOT LIKE '_cf_%' ORDER BY type,name"),
     query("SELECT name FROM pragma_table_info('business_customers') ORDER BY name"),
     query("SELECT name FROM pragma_table_info('business_customer_ledger') ORDER BY name"),
     query("SELECT name FROM pragma_table_info('sync_mutations') ORDER BY name"),
+    query("SELECT COUNT(1) AS active_admins FROM auth_principals WHERE role='ADMIN' AND status='ACTIVE'"),
   ]);
 
   const tables = new Set(objects.filter(x => x.type === "table").map(x => String(x.name)));
@@ -114,10 +120,19 @@ async function main() {
   const hasScopeTrigger = triggers.has("trg_sync_mutations_store_scope_immutable");
   const hasMigration8 = migrations.some(x => x.name === "0008_customer_store_accounts.sql");
   const hasMigration9 = migrations.some(x => x.name === "0009_sync_mutation_store_scope.sql");
+  const hasRecoveryTable = tables.has("admin_device_recovery_challenges");
+  const indexNames = new Set(objects.filter(x => x.type === "index").map(x => String(x.name)));
+  const hasRecoverySingleIssuedIndex = indexNames.has("idx_admin_device_recovery_single_issued");
+  const hasRecoveryTargetIndex = indexNames.has("idx_admin_device_recovery_target");
+  const actualMigrations = migrations.map(x => String(x.name));
+  const activeAdminCount = Number(adminStats[0]?.active_admins ?? -1);
 
   const blockers = [];
-  if (hasAccountsTable || hasAccountsView || hasMigration8) blockers.push("0008 objects or migration already exist; do not blindly replay migration 0008");
-  if (hasScopeColumn || hasScopeTrigger || hasMigration9) blockers.push("0009 column, trigger, or migration already exists; do not blindly replay migration 0009");
+  if (!hasExpectedBaseline(actualMigrations)) blockers.push("migration history must be exact contiguous 0001-0009 before migration 0010");
+  if (!hasAccountsTable || !hasAccountsView || !hasMigration8) blockers.push("migration 0008 schema/history is incomplete or inconsistent");
+  if (!hasScopeColumn || !hasScopeTrigger || !hasMigration9) blockers.push("migration 0009 schema/history is incomplete or inconsistent");
+  if (hasRecoveryTable || hasRecoverySingleIssuedIndex || hasRecoveryTargetIndex) blockers.push("migration 0010 objects already exist; inspect state and do not replay blindly");
+  if (activeAdminCount !== 1) blockers.push("expected exactly one existing ACTIVE ADMIN; preserve it and investigate before migration");
   if (Number(ledgerStats.invalid_store_rows ?? 0) > 0) blockers.push("ledger contains invalid store attribution");
   if (Number(customerStats.customers_with_global_credit_limit ?? 0) > 0) blockers.push("legacy global customer credit limits exist and must not be auto-copied to stores");
 
@@ -134,6 +149,14 @@ async function main() {
       historicalNullStoreRowsAreNotBackfilled: true,
       automaticCreditLimitCopyProhibited: true,
     },
+    activeAdminCount,
+    migration0010: {
+      recoveryTableExists: hasRecoveryTable,
+      singleIssuedIndexExists: hasRecoverySingleIssuedIndex,
+      targetIndexExists: hasRecoveryTargetIndex,
+      migrationPending: !actualMigrations.includes("0010_admin_device_recovery.sql"),
+      existingActiveAdminMustRemainUnchanged: true,
+    },
     migration0009: {
       storeScopeColumnExists: hasScopeColumn,
       immutableTriggerExists: hasScopeTrigger,
@@ -143,7 +166,7 @@ async function main() {
       historicalReadbackMustFailClosed: true,
     },
     blockers,
-    classification: blockers.length === 0 ? "PREFLIGHT_DATA_REVIEW_REQUIRED" : "PREFLIGHT_BLOCKED",
+    classification: blockers.length === 0 ? "PREFLIGHT_READY_FOR_BACKUP_AND_MIGRATION_REVIEW" : "PREFLIGHT_BLOCKED",
     safety: {
       mode: "SELECT_ONLY",
       businessRowContentsRead: false,
@@ -155,7 +178,12 @@ async function main() {
     },
   };
   console.log("STAGING_D1_MIGRATION_PREFLIGHT_JSON=" + JSON.stringify(summary));
-  console.log("STAGING_D1_MIGRATION_PREFLIGHT=PASS");
+  if (blockers.length === 0) {
+    console.log("STAGING_D1_MIGRATION_PREFLIGHT=PASS");
+  } else {
+    console.error("STAGING_D1_MIGRATION_PREFLIGHT=BLOCKED");
+    process.exitCode = 20;
+  }
 }
 
 if (import.meta.url === `file://${process.argv[1]}`) {
