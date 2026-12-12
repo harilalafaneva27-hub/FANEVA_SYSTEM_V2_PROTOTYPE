@@ -62,12 +62,13 @@ jobs:
           set -euo pipefail
           [[ "$GITHUB_REF_NAME" == "feature/product-edit-delete" ]] || { echo "Run only from the protected integration branch."; exit 2; }
           [[ "$CONFIRMATION" == "DEPLOY_DISPOSABLE_SYNC_WORKER" ]] || { echo "Deployment confirmation mismatch."; exit 3; }
-          [[ "$DB_NAME" == faneva-v2-disposable-* ]] || { echo "Only a faneva-v2-disposable-* database is allowed."; exit 4; }
-          [[ "$DB_ID" == "$CONFIRM_DB_ID" ]] || { echo "D1 UUID confirmation mismatch."; exit 5; }
-          [[ "$DB_ID" =~ ^[0-9a-fA-F-]{36}$ ]] || { echo "D1 UUID format invalid."; exit 6; }
-          [[ "$DB_ID" != "db0a27e3-898c-4116-8730-7bd1da0a1a10" ]] || { echo "Main staging D1 is explicitly forbidden."; exit 7; }
-          [[ -n "$CLOUDFLARE_D1_READ_TOKEN" ]] || { echo "Missing CLOUDFLARE_D1_READ_TOKEN in preview-worker-deploy environment."; exit 8; }
-          [[ -n "$CLOUDFLARE_API_TOKEN" ]] || { echo "Missing CLOUDFLARE_DISPOSABLE_WORKER_DEPLOY_TOKEN in preview-worker-deploy environment."; exit 9; }
+          [[ "$DB_NAME" == "faneva-v2-disposable-47779880941-1" ]] || { echo "Only the single approved Disposable D1 name is allowed."; exit 4; }
+          [[ "$DB_ID" == "60017657-0fd2-43c7-89d4-cad3be6ebaec" ]] || { echo "Only the single approved Disposable D1 UUID is allowed."; exit 5; }
+          [[ "$DB_ID" == "$CONFIRM_DB_ID" ]] || { echo "D1 UUID confirmation mismatch."; exit 6; }
+          [[ "$DB_ID" =~ ^[0-9a-fA-F-]{36}$ ]] || { echo "D1 UUID format invalid."; exit 7; }
+          [[ "$DB_ID" != "db0a27e3-898c-4116-8730-7bd1da0a1a10" ]] || { echo "Main staging D1 is explicitly forbidden."; exit 8; }
+          [[ -n "$CLOUDFLARE_D1_READ_TOKEN" ]] || { echo "Missing CLOUDFLARE_D1_READ_TOKEN in preview-worker-deploy environment."; exit 9; }
+          [[ -n "$CLOUDFLARE_API_TOKEN" ]] || { echo "Missing CLOUDFLARE_DISPOSABLE_WORKER_DEPLOY_TOKEN in preview-worker-deploy environment."; exit 10; }
           echo "TARGET_CLASS=DISPOSABLE_D1"
           echo "TARGET_DATABASE_NAME=$DB_NAME"
           echo "TARGET_DATABASE_ID=$DB_ID"
