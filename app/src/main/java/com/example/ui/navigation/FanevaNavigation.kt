@@ -49,6 +49,7 @@ fun FanevaApp(viewModel: FanevaViewModel, modifier: Modifier = Modifier) {
             onLogin = viewModel::authenticateWorker,
             onEnrollDevice = viewModel::enrollCurrentDevice,
             onBootstrapFirstOwner = viewModel::bootstrapFirstOwner,
+            onRecoverAdminDevice = viewModel::recoverAdminDevice,
         )
         is AuthUiState.SignedIn -> AuthenticatedFanevaApp(viewModel, modifier)
     }
