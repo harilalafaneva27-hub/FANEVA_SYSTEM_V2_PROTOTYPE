@@ -55,8 +55,8 @@ class AuthRepository(
     ): AuthResult =
         workerAuth?.recoverAdminDevice(recoveryCode, username, password)
             ?: run {
-                recoveryCode.fill('\\u0000')
-                password.fill('\\u0000')
+                recoveryCode.fill('\u0000')
+                password.fill('\u0000')
                 AuthResult.Failure(WORKER_ORIGIN_REQUIRED)
             }
 
