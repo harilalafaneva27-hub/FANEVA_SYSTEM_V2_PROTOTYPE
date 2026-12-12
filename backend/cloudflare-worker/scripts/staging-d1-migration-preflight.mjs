@@ -10,6 +10,10 @@ const DB_NAME = "faneva-v2-staging-db";
 const WORKER = "faneva-v2-staging-api";
 const EXPECTED_BASELINE_MIGRATIONS = ["0001_device_registry.sql","0002_owner_bootstrap_sessions.sql","0003_authoritative_business_ledger.sql","0004_auth_credential_hardening.sql","0005_store_attributed_customer_ledger.sql","0006_security_audit_chain.sql","0007_auth_password_hash_iterations.sql","0008_customer_store_accounts.sql","0009_sync_mutation_store_scope.sql"];
 
+export function hasExpectedBaseline(migrations) {
+  return JSON.stringify(migrations) === JSON.stringify(EXPECTED_BASELINE_MIGRATIONS);
+}
+
 export function assertSelectOnly(sql) {
   const normalized = sql.trim().replace(/;\s*$/, "");
   assert.match(normalized, /^SELECT\b/i);
@@ -124,7 +128,7 @@ async function main() {
   const activeAdminCount = Number(adminStats[0]?.active_admins ?? -1);
 
   const blockers = [];
-  if (JSON.stringify(actualMigrations) !== JSON.stringify(EXPECTED_BASELINE_MIGRATIONS)) blockers.push("migration history must be exact contiguous 0001-0009 before migration 0010");
+  if (!hasExpectedBaseline(actualMigrations)) blockers.push("migration history must be exact contiguous 0001-0009 before migration 0010");
   if (!hasAccountsTable || !hasAccountsView || !hasMigration8) blockers.push("migration 0008 schema/history is incomplete or inconsistent");
   if (!hasScopeColumn || !hasScopeTrigger || !hasMigration9) blockers.push("migration 0009 schema/history is incomplete or inconsistent");
   if (hasRecoveryTable || hasRecoverySingleIssuedIndex || hasRecoveryTargetIndex) blockers.push("migration 0010 objects already exist; inspect state and do not replay blindly");
