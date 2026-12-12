@@ -219,6 +219,14 @@ jobs:
           bash -n scripts/staging-d1-readonly-preflight.sh
           bash scripts/staging-d1-readonly-preflight.sh
 
+      - name: Run exact read-only migration and ADMIN preflight
+        env:
+          CLOUDFLARE_D1_READ_TOKEN: ${{ secrets.CLOUDFLARE_D1_READ_TOKEN }}
+          CLOUDFLARE_WORKER_READ_TOKEN: ${{ secrets.CLOUDFLARE_WORKER_READ_TOKEN }}
+        run: |
+          node --check scripts/staging-d1-migration-preflight.mjs
+          node scripts/staging-d1-migration-preflight.mjs
+
       - name: Verify live ACTIVE ADMIN matches encrypted backup
         shell: bash
         run: |
@@ -300,7 +308,7 @@ jobs:
           jq -e '
             .success == true and .result[0].success == true and
             ([.result[0].results[].name] as $names |
-              all(["device_registry","owner_bootstrap","auth_principals","auth_sessions","auth_store_grants","sync_mutations","sync_events","sync_entity_versions","business_products","business_customers","business_stock","business_sales","business_sale_lines","business_customer_ledger","business_debt_payments","business_transfers","business_stock_movements","business_customer_balances","business_customer_store_accounts","business_customer_store_balances","security_audit_head","security_audit_events","trg_sync_mutations_store_scope_immutable"][];
+              all(["device_registry","owner_bootstrap","auth_principals","auth_sessions","auth_store_grants","sync_mutations","sync_events","sync_entity_versions","business_products","business_customers","business_stock","business_sales","business_sale_lines","business_customer_ledger","business_debt_payments","business_transfers","business_stock_movements","business_customer_balances","business_customer_store_accounts","business_customer_store_balances","admin_device_recovery_challenges","security_audit_head","security_audit_events","trg_sync_mutations_store_scope_immutable"][];
                 . as $required | $names | index($required) != null))
           ' "$RUNNER_TEMP/schema.json" >/dev/null
 
