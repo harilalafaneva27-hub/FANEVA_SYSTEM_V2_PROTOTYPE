@@ -2,6 +2,7 @@
 import { createHash, randomBytes } from "node:crypto";
 import { createInterface } from "node:readline/promises";
 import { stdin, stdout } from "node:process";
+import { pathToFileURL } from "node:url";
 
 export const EXPECTED_DISPOSABLE_D1_ID = "60017657-0fd2-43c7-89d4-cad3be6ebaec";
 export const EXPECTED_DISPOSABLE_D1_NAME = "faneva-v2-disposable-47779880941-1";
@@ -91,6 +92,6 @@ async function main() {
     stdout.write("Do not paste this code into chat, GitHub, CI logs, or screenshots.\n");
   } finally { rl.close(); }
 }
-if (import.meta.url === `file://${process.argv[1]}`) {
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   main().catch(error => { console.error(error instanceof Error ? error.message : "RECOVERY_ISSUER_FAILED"); process.exitCode = 1; });
 }
