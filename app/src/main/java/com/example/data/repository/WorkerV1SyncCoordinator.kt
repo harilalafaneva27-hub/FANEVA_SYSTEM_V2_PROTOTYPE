@@ -51,6 +51,8 @@ internal class WorkerV1SyncCoordinator(
     companion object {
         const val DISPOSABLE_WORKER_ORIGIN =
             "https://faneva-v2-disposable-sync-preview.fanyaina29.workers.dev"
+        private const val PULL_PAGE_SIZE = 100
+        private const val MAX_PULL_PAGES = 100
     }
 
     override suspend fun runDisposableConflictRejectedProbe(
@@ -528,8 +530,4 @@ internal class WorkerV1SyncCoordinator(
         }.toMap()
     }
 
-    companion object {
-        private const val PULL_PAGE_SIZE = 100
-        private const val MAX_PULL_PAGES = 100
-    }
 }
