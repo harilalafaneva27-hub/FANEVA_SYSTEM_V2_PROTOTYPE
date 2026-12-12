@@ -55,6 +55,7 @@ class FakeStatement {
             !session || session.device_id !== String(v[4]) || session.revoked_at !== null ||
             session.expires_at <= Number(v[2]) || device?.status !== "ACTIVE") return { meta: { changes: 0 } };
       }
+      if (this.db.auditEvents.has(String(v[0]))) return { meta: { changes: 0 } };
       const event: AuditEvent = { event_id:String(v[0]), event_type:String(v[1]), actor_principal_id:v[3] == null ? null : String(v[3]), actor_device_id:v[4] == null ? null : String(v[4]), target_device_id:v[5] == null ? null : String(v[5]), outcome:String(v[7]) };
       this.db.auditEvents.set(event.event_id, event);
       return { meta: { changes: 1 } };
@@ -139,14 +140,14 @@ class FakeStatement {
       let count = 0; for (const s of this.db.sessions.values()) if (s.device_id === String(v[1]) && s.revoked_at === null) { s.revoked_at = Number(v[0]); count++; }
       return { meta: { changes: count } };
     }
-    if (sql.includes("UPDATE admin_device_recovery_challenges SET failed_attempts")) {
+    if (sql.includes("UPDATE admin_device_recovery_challenges") && sql.includes("failed_attempts=MIN(5,failed_attempts+1)")) {
       const challenge = this.db.recoveryChallenges.get(String(v[0]));
       if (!challenge || challenge.status !== "ISSUED" || challenge.expires_at <= Number(v[1])) return { meta: { changes: 0 } };
       challenge.failed_attempts = Math.min(5, challenge.failed_attempts + 1);
       if (challenge.failed_attempts >= 5) challenge.status = "LOCKED";
       return { meta: { changes: 1 } };
     }
-    if (sql.includes("UPDATE admin_device_recovery_challenges SET status='CONSUMED'")) {
+    if (sql.includes("UPDATE admin_device_recovery_challenges") && sql.includes("SET status='CONSUMED'")) {
       const challenge = this.db.recoveryChallenges.get(String(v[1]));
       const principal = this.db.principals.get(String(v[3]));
       const device = this.db.devices.get(String(v[4]));
