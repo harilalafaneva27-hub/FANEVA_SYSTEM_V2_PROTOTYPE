@@ -126,6 +126,35 @@ class WorkerV1RoomApplierTest {
         assertEquals(5L, db.syncCursorDao().getCursor()!!.lastCursor)
     }
 
+    @Test fun pull_page_failure_rolls_back_prior_entity_version_and_cursor_writes() = runBlocking {
+        bootstrap()
+        val updatedBody = JSONObject().put("productCode", "SYNC-001")
+            .put("name", "Updated before failure").put("category", "Test")
+            .put("sellingPriceMga", 2400).put("purchasePriceMga", 700).put("isActive", true)
+        val validProductEvent = JSONObject().put("cursor", 6).put("storeId", "A1")
+            .put("entityType", "PRODUCT").put("entityId", productId)
+            .put("payload", JSONObject().put("entityId", productId).put("version", 4)
+                .put("payload", updatedBody))
+        val invalidEvent = JSONObject().put("cursor", 7).put("storeId", "A1")
+            .put("entityType", "UNKNOWN_EVENT").put("entityId", UUID.randomUUID().toString())
+            .put("payload", JSONObject())
+
+        assertThrows(IllegalStateException::class.java) {
+            runBlocking {
+                applier.applyPullPage(
+                    listOf(validProductEvent, invalidEvent), 5, 7, 7, setOf("A1"), false
+                )
+            }
+        }
+
+        val product = db.productDao().getProductByCode("SYNC-001")!!
+        assertEquals("Produit serveur", product.name)
+        assertEquals(1200.0, product.sellingPrice, 0.0)
+        assertEquals(3L, db.remoteEntityServerVersionDao()
+            .get("PRODUCT", productId, "")!!.serverVersion)
+        assertEquals(5L, db.syncCursorDao().getCursor()!!.lastCursor)
+    }
+
     @Test fun replayed_pull_page_is_rejected_by_cursor_guard() = runBlocking {
         bootstrap()
         val body = JSONObject().put("productCode", "SYNC-001")
