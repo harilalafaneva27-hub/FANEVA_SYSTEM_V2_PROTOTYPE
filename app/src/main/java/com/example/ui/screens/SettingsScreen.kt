@@ -33,6 +33,13 @@ fun SettingsScreen(
     val syncCursor by viewModel.syncCursor.collectAsStateWithLifecycle()
     val isOnline by viewModel.isOnline.collectAsStateWithLifecycle()
     val sellerAccounts by viewModel.sellerAccounts.collectAsStateWithLifecycle()
+    // Read-only Room-backed state for the exact Disposable Push/Pull fixture.
+    val roomProducts by viewModel.allProducts.collectAsStateWithLifecycle()
+    val roomStocks by viewModel.allStocks.collectAsStateWithLifecycle()
+    val roomFixtureProduct = roomProducts.firstOrNull { it.code == "FNV-PUSH-20261212-01" }
+    val roomFixtureStock = roomFixtureProduct?.let { product ->
+        roomStocks.firstOrNull { it.productId == product.id && it.storeId == "A1" }
+    }
 
     var stagingUrlText by remember { mutableStateOf(syncCursor?.stagingApiUrl ?: "") }
     var showResetDialog by remember { mutableStateOf(false) }
@@ -278,7 +285,46 @@ fun SettingsScreen(
                 }
             }
 
-            // 5. Reliability & Architecture Guidelines
+            // 5. Read-only Room verification for the exact Disposable fixture.
+            if (viewModel.isAdminAuthenticated()) {
+                item {
+                    Card(modifier = Modifier.fillMaxWidth()) {
+                        Column(
+                            modifier = Modifier.padding(16.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Text(
+                                "Vérification locale Room — lecture seule",
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                            Text(
+                                "Aucune requête réseau et aucune modification de données. Valeurs lues depuis les flux Room de l'application.",
+                                fontSize = 12.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Text("SKU attendu : FNV-PUSH-20261212-01", fontSize = 12.sp)
+                            Text("Produit : ${roomFixtureProduct?.name ?: "ABSENT"}", fontSize = 12.sp)
+                            Text("Code local : ${roomFixtureProduct?.code ?: "ABSENT"}", fontSize = 12.sp)
+                            Text("Stock A1 : ${roomFixtureStock?.quantity?.toString() ?: "ABSENT"}", fontSize = 12.sp)
+                            Text("Cursor Room : ${syncCursor?.lastCursor ?: 0L}", fontSize = 12.sp)
+                            val roomReadbackPass = roomFixtureProduct != null &&
+                                roomFixtureStock?.quantity == 1 &&
+                                syncCursor?.lastCursor == 51L
+                            Text(
+                                if (roomReadbackPass) "ROOM_READBACK=PASS"
+                                else "ROOM_READBACK=INCOMPLETE",
+                                fontWeight = FontWeight.Bold,
+                                color = if (roomReadbackPass) FanevaEmeraldDark
+                                    else MaterialTheme.colorScheme.error,
+                                modifier = Modifier.testTag("disposable_room_readback_status")
+                            )
+                        }
+                    }
+                }
+            }
+
+            // 6. Reliability & Architecture Guidelines
             item {
                 Card(
                     shape = RoundedCornerShape(14.dp),
@@ -298,7 +344,7 @@ fun SettingsScreen(
                 }
             }
 
-            // 6. Reset Demo Data Button
+            // 7. Reset Demo Data Button
             item {
                 Button(
                     onClick = { showResetDialog = true },
