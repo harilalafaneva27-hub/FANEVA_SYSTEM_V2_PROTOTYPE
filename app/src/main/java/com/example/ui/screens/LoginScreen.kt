@@ -34,6 +34,7 @@ fun LoginScreen(
     onLogin: (String, String, (String?) -> Unit) -> Unit,
     onEnrollDevice: ((String?) -> Unit) -> Unit,
     onBootstrapFirstOwner: (String, String, String, String, (String?) -> Unit) -> Unit,
+    onRecoverAdminDevice: (String, String, String, (String?) -> Unit) -> Unit,
 ) {
     var username by remember { mutableStateOf("") }
     var password by remember { mutableStateOf("") }
@@ -42,6 +43,10 @@ fun LoginScreen(
     var ownerUsername by remember { mutableStateOf("") }
     var ownerPassword by remember { mutableStateOf("") }
     var displayName by remember { mutableStateOf("") }
+    var showDeviceRecovery by remember { mutableStateOf(false) }
+    var recoveryCode by remember { mutableStateOf("") }
+    var recoveryUsername by remember { mutableStateOf("") }
+    var recoveryPassword by remember { mutableStateOf("") }
     var localMessage by remember { mutableStateOf<String?>(null) }
     var busy by remember { mutableStateOf(false) }
 
@@ -183,6 +188,86 @@ fun LoginScreen(
                         ownerPassword.isNotEmpty() && displayName.isNotBlank(),
                     modifier = Modifier.fillMaxWidth()
                 ) { Text(if (busy) "Initialisation..." else "Créer le premier ADMIN") }
+            }
+        }
+
+        Spacer(Modifier.height(12.dp))
+        TextButton(
+            onClick = { showDeviceRecovery = !showDeviceRecovery },
+            enabled = workerConfigured && !busy
+        ) {
+            Text(if (showDeviceRecovery) "Masquer la récupération ADMIN" else "Récupérer l'accès ADMIN sur cet appareil")
+        }
+
+        if (showDeviceRecovery) {
+            Text(
+                "Procédure distincte de l'initialisation du premier ADMIN. Elle conserve le compte ADMIN existant et exige un code de récupération à usage unique.",
+                style = MaterialTheme.typography.bodyMedium
+            )
+            if (enrolledDeviceId == null) {
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    "Étape 1 — Enregistrer explicitement cet appareil comme PENDING. Le serveur ne l'active pas encore.",
+                    style = MaterialTheme.typography.bodySmall
+                )
+                Button(
+                    onClick = {
+                        busy = true
+                        localMessage = null
+                        onEnrollDevice { result ->
+                            busy = false
+                            localMessage = if (result == null) "Échec de l'enrôlement." else "Appareil en attente : $result"
+                        }
+                    },
+                    enabled = workerConfigured && !busy,
+                    modifier = Modifier.fillMaxWidth()
+                ) { Text("Enregistrer cet appareil pour récupération") }
+            } else {
+                Text("Appareil PENDING : $enrolledDeviceId", style = MaterialTheme.typography.bodySmall)
+                Spacer(Modifier.height(8.dp))
+                OutlinedTextField(
+                    value = recoveryCode,
+                    onValueChange = { recoveryCode = it },
+                    label = { Text("Code de récupération ADMIN (usage unique)") },
+                    visualTransformation = PasswordVisualTransformation(),
+                    singleLine = true,
+                    enabled = !busy,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                OutlinedTextField(
+                    value = recoveryUsername,
+                    onValueChange = { recoveryUsername = it },
+                    label = { Text("Identifiant ADMIN existant") },
+                    singleLine = true,
+                    enabled = !busy,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                OutlinedTextField(
+                    value = recoveryPassword,
+                    onValueChange = { recoveryPassword = it },
+                    label = { Text("Mot de passe ADMIN existant") },
+                    visualTransformation = PasswordVisualTransformation(),
+                    singleLine = true,
+                    enabled = !busy,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Button(
+                    onClick = {
+                        busy = true
+                        localMessage = null
+                        onRecoverAdminDevice(recoveryCode, recoveryUsername, recoveryPassword) { error ->
+                            busy = false
+                            localMessage = error
+                            if (error == null) {
+                                recoveryCode = ""
+                                recoveryPassword = ""
+                            }
+                        }
+                    },
+                    enabled = workerConfigured && !busy && recoveryCode.isNotBlank() &&
+                        recoveryUsername.isNotBlank() && recoveryPassword.isNotEmpty(),
+                    modifier = Modifier.fillMaxWidth()
+                ) { Text(if (busy) "Récupération..." else "Récupérer l'accès ADMIN") }
             }
         }
 
