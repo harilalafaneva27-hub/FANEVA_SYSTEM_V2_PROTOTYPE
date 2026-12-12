@@ -93,6 +93,8 @@ interface SyncRepository {
     val isOnlineFlow: Flow<Boolean>
 
     suspend fun triggerSync(): SyncPushResult
+    suspend fun runDisposableConflictRejectedProbe(): DisposableSyncProbeResult =
+        error("WORKER_DISPOSABLE_PROBE_UNSUPPORTED")
     suspend fun readbackQuarantinedMutation(mutationId: String): WorkerMutationReadback =
         error("WORKER_MUTATION_READBACK_UNSUPPORTED")
     suspend fun prepareQuarantinedReplacement(
@@ -336,6 +338,16 @@ class SyncRepositoryImpl(
         } else {
             SyncPushResult.PartialError(synced, failed, response.serverMessage ?: "Certaines opérations n'ont pas été acquittées.")
         }
+    }
+
+    override suspend fun runDisposableConflictRejectedProbe(): DisposableSyncProbeResult {
+        require(workerSyncEnabled) { "WORKER_SYNC_DISABLED" }
+        val session = workerSession ?: error("WORKER_SESSION_REQUIRED")
+        require(session.role == com.example.domain.model.UserRole.ADMIN) {
+            "DISPOSABLE_PROBE_ADMIN_REQUIRED"
+        }
+        val engine = workerV1Sync ?: error("WORKER_SYNC_ENGINE_REQUIRED")
+        return engine.runDisposableConflictRejectedProbe(session)
     }
 
     override suspend fun purgeSyncedOperations() = pendingSyncDao.purgeSyncedOperations()
