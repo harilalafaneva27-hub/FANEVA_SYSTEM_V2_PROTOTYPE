@@ -271,6 +271,12 @@ export async function recoverAdminDevice(request: Request, env: AuthEnv): Promis
     return json({ error: "DEVICE_RECOVERY_INVALID_OR_UNAVAILABLE" }, 401);
   }
 
+  // Reject an ADMIN with no authorized store before consuming the one-time
+  // challenge or changing the target device. Recovery must not create a
+  // session that the application cannot use.
+  const storeIds = await loadStoreIds(env, principal.principal_id);
+  if (storeIds.length === 0) return json({ error: "PRINCIPAL_HAS_NO_STORE_GRANT" }, 403);
+
   const recoverySuffix = challenge.recovery_id.replace(/^recovery_/, "");
   // Deterministic IDs make concurrent/replayed attempts collide and roll back
   // the complete D1 batch rather than minting a second session or audit event.
@@ -286,13 +292,18 @@ export async function recoverAdminDevice(request: Request, env: AuthEnv): Promis
         AND EXISTS(SELECT 1 FROM auth_principals WHERE principal_id=?4 AND role='ADMIN' AND status='ACTIVE')
         AND EXISTS(SELECT 1 FROM device_registry WHERE device_id=?5 AND status='PENDING')`)
       .bind(now, challenge.recovery_id, digest, principal.principal_id, proof.device.deviceId),
-    env.DB.prepare("UPDATE device_registry SET status='ACTIVE',enrolled_at=?1 WHERE device_id=?2 AND status='PENDING'")
-      .bind(now, proof.device.deviceId),
+    env.DB.prepare(`UPDATE device_registry SET status='ACTIVE',enrolled_at=?1
+      WHERE device_id=?2 AND status='PENDING'
+        AND EXISTS(SELECT 1 FROM admin_device_recovery_challenges
+          WHERE recovery_id=?3 AND status='CONSUMED' AND consumed_at=?1 AND device_id=?2)`)
+      .bind(now, proof.device.deviceId, challenge.recovery_id),
     env.DB.prepare(`INSERT INTO auth_sessions(session_id,token_sha256_hex,principal_id,device_id,created_at,expires_at,last_seen_at,device_key_version)
       SELECT ?1,?2,?3,?4,?5,?6,?5,?7
       WHERE EXISTS(SELECT 1 FROM auth_principals WHERE principal_id=?3 AND role='ADMIN' AND status='ACTIVE')
-        AND EXISTS(SELECT 1 FROM device_registry WHERE device_id=?4 AND status='ACTIVE')`)
-      .bind(sessionId, tokenDigest, principal.principal_id, proof.device.deviceId, now, now + SESSION_TTL_SECONDS, proof.device.keyVersion),
+        AND EXISTS(SELECT 1 FROM device_registry WHERE device_id=?4 AND status='ACTIVE' AND enrolled_at=?5)
+        AND EXISTS(SELECT 1 FROM admin_device_recovery_challenges
+          WHERE recovery_id=?8 AND status='CONSUMED' AND consumed_at=?5 AND device_id=?4 AND principal_id=?3)`)
+      .bind(sessionId, tokenDigest, principal.principal_id, proof.device.deviceId, now, now + SESSION_TTL_SECONDS, proof.device.keyVersion, challenge.recovery_id),
     await prepareSecurityAuditEvent(env, {
       eventId: auditEventId, eventType: "ADMIN_DEVICE_RECOVERY_COMPLETED", occurredAt: now,
       actorPrincipalId: principal.principal_id, actorDeviceId: proof.device.deviceId,
@@ -311,8 +322,6 @@ export async function recoverAdminDevice(request: Request, env: AuthEnv): Promis
       persisted.target_device_id !== proof.device.deviceId || persisted.outcome !== "SUCCESS") {
     return json({ error: "DEVICE_RECOVERY_AUDIT_VERIFICATION_FAILED" }, 500);
   }
-  const storeIds = await loadStoreIds(env, principal.principal_id);
-  if (storeIds.length === 0) return json({ error: "PRINCIPAL_HAS_NO_STORE_GRANT" }, 403);
   return json({
     principal: { principalId: principal.principal_id, username, role: "ADMIN", storeIds },
     session: { accessToken: token, tokenType: "Bearer", expiresAt: now + SESSION_TTL_SECONDS },
