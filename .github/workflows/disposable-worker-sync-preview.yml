@@ -73,7 +73,7 @@ jobs:
           echo "TARGET_DATABASE_ID=$DB_ID"
           echo "WORKER_NAME=faneva-v2-disposable-sync-preview"
           echo "MAIN_STAGING_D1_ACCESS=FORBIDDEN"
-      - name: Verify D1 identity and all nine migrations using read-only token
+      - name: Verify D1 identity and all ten migrations using read-only token
         shell: bash
         run: |
           set -euo pipefail
@@ -93,12 +93,12 @@ jobs:
           jq -e '
             .success == true and .result[0].success == true and
             ([.result[0].results[].name | sub("\\.sql$"; "")] | sort) ==
-            ["0001_device_registry","0002_owner_bootstrap_sessions","0003_authoritative_business_ledger","0004_auth_credential_hardening","0005_store_attributed_customer_ledger","0006_security_audit_chain","0007_auth_password_hash_iterations","0008_customer_store_accounts","0009_sync_mutation_store_scope"]
+            ["0001_device_registry","0002_owner_bootstrap_sessions","0003_authoritative_business_ledger","0004_auth_credential_hardening","0005_store_attributed_customer_ledger","0006_security_audit_chain","0007_auth_password_hash_iterations","0008_customer_store_accounts","0009_sync_mutation_store_scope","0010_admin_device_recovery"]
           ' "$RUNNER_TEMP/d1-migrations.json" >/dev/null || {
-            echo "Disposable D1 is not at the expected 0001-0009 schema; deployment refused."; exit 12;
+            echo "Disposable D1 is not at the expected 0001-0010 schema; deployment refused."; exit 12;
           }
           echo "DISPOSABLE_D1_IDENTITY=PASS"
-          echo "DISPOSABLE_D1_MIGRATIONS_0001_0009=PASS"
+          echo "DISPOSABLE_D1_MIGRATIONS_0001_0010=PASS"
       - name: Install locked Worker dependencies
         run: npm ci --legacy-peer-deps --no-audit --no-fund
       - name: Run Worker tests and migration source checks
@@ -157,55 +157,3 @@ jobs:
           echo "DISPOSABLE_WORKER_D1_READINESS=PASS"
           echo "MAIN_STAGING_WORKER_DEPLOYMENTS=0"
 
-  build-sync-enabled-apk:
-    name: Build sync-enabled V2 Debug APK for disposable Worker
-    needs: deploy-isolated-worker
-    runs-on: ubuntu-latest
-    timeout-minutes: 45
-    steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
-        with:
-          ref: ${{ github.sha }}
-          persist-credentials: false
-      - uses: actions/setup-java@dded0888837ed1f317902acf8a20df0ad188d165
-        with:
-          distribution: temurin
-          java-version: "21"
-      - uses: gradle/actions/setup-gradle@v4
-      - uses: android-actions/setup-android@v3
-        with:
-          packages: "platform-tools"
-      - name: Install Android SDK components
-        run: |
-          sdkmanager "platform-tools" "platforms;android-36.1" "build-tools;36.0.0"
-      - name: Prepare temporary debug keystore
-        shell: bash
-        run: |
-          set -euo pipefail
-          keytool -genkeypair -v -keystore "$GITHUB_WORKSPACE/debug.keystore" \
-            -storepass android -alias androiddebugkey -keypass android \
-            -keyalg RSA -keysize 2048 -validity 10000 \
-            -dname "CN=FANEVA Disposable Sync Preview,O=FANEVA,C=MG"
-          {
-            echo "DEBUG_KEYSTORE_PATH=$GITHUB_WORKSPACE/debug.keystore"
-            echo "DEBUG_STORE_PASSWORD=android"
-            echo "DEBUG_KEY_ALIAS=androiddebugkey"
-            echo "DEBUG_KEY_PASSWORD=android"
-          } >> "$GITHUB_ENV"
-      - name: Run unit tests and build HTTPS sync-enabled APK
-        env:
-          FANEVA_WORKER_BASE_URL: "https://faneva-v2-disposable-sync-preview.fanyaina29.workers.dev"
-          FANEVA_WORKER_SYNC_ENABLED: "true"
-        run: |
-          ./gradlew --no-daemon --console=plain :app:testDebugUnitTest
-          ./gradlew --no-daemon --console=plain :app:assembleDebug
-          test -s app/build/outputs/apk/debug/app-debug.apk
-          sha256sum app/build/outputs/apk/debug/app-debug.apk
-          ls -lh app/build/outputs/apk/debug/app-debug.apk
-      - name: Upload sync-enabled disposable preview APK
-        uses: actions/upload-artifact@v4
-        with:
-          name: faneva-v2-disposable-sync-preview-apk
-          path: app/build/outputs/apk/debug/app-debug.apk
-          if-no-files-found: error
-          retention-days: 7
