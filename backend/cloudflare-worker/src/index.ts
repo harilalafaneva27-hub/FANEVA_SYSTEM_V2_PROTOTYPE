@@ -47,6 +47,7 @@ export default {
           "0007_auth_password_hash_iterations",
           "0008_customer_store_accounts",
           "0009_sync_mutation_store_scope",
+          "0010_admin_device_recovery",
         ] as const;
         // Wrangler/D1 versions may persist migration names with or without ".sql".
         // Normalize the suffix so readiness matches the read-only deployment preflight.
