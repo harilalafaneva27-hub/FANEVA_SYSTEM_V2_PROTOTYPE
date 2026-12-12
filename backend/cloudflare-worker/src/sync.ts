@@ -356,7 +356,7 @@ export async function syncPull(request: Request, env: SyncEnv): Promise<Response
   const vendorClause=session.role==="VENDEUR"
     ? " AND entity_type NOT IN ('CUSTOMER','CUSTOMER_ACCOUNT','DEBT_PAYMENT','TRANSFER') AND (entity_type <> 'SALE' OR json_extract(payload_json,'$.actorPrincipalId')=? )"
     : "";
-  const customerScopeClause=session.role==="ADMIN" ? "" : " AND (entity_type <> ? OR EXISTS (SELECT 1 FROM business_customer_store_accounts a WHERE a.customer_id=sync_events.entity_id AND a.store_id=sync_events.store_id))";
+  const customerScopeClause=session.role==="ADMIN" ? "" : " AND (entity_type <> ? OR EXISTS (SELECT 1 FROM business_customer_store_accounts a WHERE a.customer_id=sync_events.entity_id AND a.store_id=sync_events.store_id AND a.status='ACTIVE'))";
   const bindings: unknown[]=[Number(after),Number(through),...stores];
   if(session.role==="VENDEUR") bindings.push(session.principalId);
   if(session.role!=="ADMIN") bindings.push("CUSTOMER");
