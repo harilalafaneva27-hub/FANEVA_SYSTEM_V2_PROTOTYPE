@@ -86,6 +86,22 @@ jobs:
           : "${CLOUDFLARE_API_TOKEN:?Missing Cloudflare API token}"
           : "${FANEVA_V2_BACKUP_PASSPHRASE:?Missing protected backup passphrase}"
 
+      - name: Require verified Worker maintenance mode before migration preflight
+        shell: bash
+        run: |
+          set -euo pipefail
+          health_url="https://faneva-v2-staging-api.fanyaina29.workers.dev/health"
+          status="$(curl --silent --show-error -o "$RUNNER_TEMP/maintenance-health.json" -w '%{http_code}' "$health_url")"
+          [[ "$status" == "200" ]] || { echo "Staging Worker health is unavailable; migration refused." >&2; exit 43; }
+          jq -e '.ok == true and .maintenanceMode == true' "$RUNNER_TEMP/maintenance-health.json" >/dev/null || {
+            echo "Staging Worker is not in verified maintenance mode; migration refused." >&2; exit 44;
+          }
+          post_status="$(curl --silent --show-error -o "$RUNNER_TEMP/maintenance-post.json" -w '%{http_code}' \\
+            -H 'content-type: application/json' -X POST --data '{}' \\
+            'https://faneva-v2-staging-api.fanyaina29.workers.dev/v1/auth/login')"
+          [[ "$post_status" == "503" ]] || { echo "Worker mutation/auth route is not blocked; migration refused." >&2; exit 45; }
+          jq -e '.error == "STAGING_MAINTENANCE_MODE"' "$RUNNER_TEMP/maintenance-post.json" >/dev/null
+          echo "STAGING_WORKER_MAINTENANCE_GATE_VERIFIED=PASS"
       - name: Verify exact-commit encrypted backup and Worker D1 integration suite
         shell: bash
         env:

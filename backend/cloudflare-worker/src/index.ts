@@ -5,6 +5,7 @@ import { syncBootstrap, syncMutationReadback, syncPull, syncPush } from "./sync"
 interface Env {
   DB: D1Database;
   FANEVA_ENVIRONMENT: string;
+  FANEVA_STAGING_MAINTENANCE_MODE?: string;
 }
 
 interface DeviceRow {
@@ -29,7 +30,7 @@ export default {
     const url = new URL(request.url);
     if (request.method === "GET" && url.pathname === "/health") {
       if (env.FANEVA_ENVIRONMENT !== "staging") return json({ error: "STAGING_ENVIRONMENT_REQUIRED" }, 503);
-      return json({ ok: true, service: "faneva-v2-staging", environment: env.FANEVA_ENVIRONMENT });
+      return json({ ok: true, service: "faneva-v2-staging", environment: env.FANEVA_ENVIRONMENT, maintenanceMode: env.FANEVA_STAGING_MAINTENANCE_MODE === "true" });
     }
     if (request.method === "GET" && url.pathname === "/ready") {
       if (env.FANEVA_ENVIRONMENT !== "staging") return json({ error: "STAGING_ENVIRONMENT_REQUIRED" }, 503);
@@ -58,13 +59,18 @@ export default {
         if (requiredMigrations.some((name) => !applied.has(name))) {
           return json({ error: "STAGING_MIGRATIONS_NOT_READY" }, 503);
         }
-        return json({ ok: true, service: "faneva-v2-staging", environment: "staging", database: "ready", migrations: "verified" });
+        return json({ ok: true, service: "faneva-v2-staging", environment: "staging", database: "ready", migrations: "verified", maintenanceMode: env.FANEVA_STAGING_MAINTENANCE_MODE === "true" });
       } catch {
         return json({ error: "STAGING_DATABASE_NOT_READY" }, 503);
       }
     }
     if (env.FANEVA_ENVIRONMENT !== "staging") {
       return json({ error: "STAGING_ENVIRONMENT_REQUIRED" }, 503);
+    }
+    // Maintenance mode is deliberately fail-closed: only health/readiness probes
+    // remain available. This blocks auth/session, device, and every sync route.
+    if (env.FANEVA_STAGING_MAINTENANCE_MODE === "true") {
+      return json({ error: "STAGING_MAINTENANCE_MODE" }, 503);
     }
     if (request.method === "POST" && url.pathname === "/v1/auth/bootstrap") return ownerBootstrap(request, env);
     if (request.method === "POST" && url.pathname === "/v1/auth/login") return login(request, env);

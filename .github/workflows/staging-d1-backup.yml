@@ -64,6 +64,25 @@ jobs:
           echo "Protected backup passphrase is present and meets minimum length."
       - name: Re-verify account, D1 UUID, live Worker DB binding, and Wrangler config
         run: bash scripts/staging-d1-readonly-preflight.sh
+      - name: Require verified Worker maintenance mode before creating the backup
+        shell: bash
+        run: |
+          set -euo pipefail
+          health_url="https://faneva-v2-staging-api.fanyaina29.workers.dev/health"
+          status="$(curl --silent --show-error -o "$RUNNER_TEMP/maintenance-health.json" -w '%{http_code}' "$health_url")"
+          [[ "$status" == "200" ]] || { echo "Staging Worker health is unavailable; backup refused." >&2; exit 40; }
+          jq -e '.ok == true and .maintenanceMode == true' "$RUNNER_TEMP/maintenance-health.json" >/dev/null || {
+            echo "Staging Worker is not in verified maintenance mode; backup refused." >&2; exit 41;
+          }
+          post_status="$(curl --silent --show-error -o "$RUNNER_TEMP/maintenance-post.json" -w '%{http_code}' \\
+            -H 'content-type: application/json' -X POST --data '{}' \\
+            'https://faneva-v2-staging-api.fanyaina29.workers.dev/v1/auth/login')"
+          [[ "$post_status" == "503" ]] || { echo "Worker mutation/auth route is not blocked; backup refused." >&2; exit 42; }
+          jq -e '.error == "STAGING_MAINTENANCE_MODE"' "$RUNNER_TEMP/maintenance-post.json" >/dev/null
+          sleep 30
+          curl --fail --silent --show-error "$health_url" -o "$RUNNER_TEMP/maintenance-health-final.json"
+          jq -e '.ok == true and .maintenanceMode == true' "$RUNNER_TEMP/maintenance-health-final.json" >/dev/null
+          echo "STAGING_WORKER_MAINTENANCE_GATE_VERIFIED=PASS"
       - name: Export, encrypt, and verify D1 backup
         shell: bash
         run: |
