@@ -98,7 +98,7 @@ jobs:
           set -euo pipefail
           python3 - <<'PY'
           import pathlib
-          p = pathlib.Path(".wrangler-approved-disposable-0009.toml")
+          p = pathlib.Path(".wrangler-approved-disposable-0010.toml")
           p.write_text('''name = "faneva-v2-disposable-0010-migration-runner"
           compatibility_date = "2026-11-18"
 
@@ -109,8 +109,8 @@ jobs:
           migrations_dir = "migrations"
           ''', encoding="utf-8")
           PY
-          test -s .wrangler-approved-disposable-0009.toml
-      - name: Read-only preflight exact D1 identity and migrations 0001-0008
+          test -s .wrangler-approved-disposable-0010.toml
+      - name: Read-only preflight exact D1 identity and migrations 0001-0009
         shell: bash
         run: |
           set -euo pipefail
@@ -153,6 +153,16 @@ jobs:
             "0009_sync_mutation_store_scope.sql"
           ];
           assert.deepEqual(actual, expected, "Refusing: target must have exactly migrations 0001-0009, in order");
+          const recoveryTable = await api(`/accounts/${account}/d1/database/${db}/query`, {
+            method: "POST",
+            body: JSON.stringify({ sql: "SELECT name FROM sqlite_master WHERE type='table' AND name='admin_device_recovery_challenges'" })
+          });
+          assert.equal(recoveryTable[0].results.length, 0, "Recovery table exists without migration history; refusing ambiguous state");
+          const baseline = await api(`/accounts/${account}/d1/database/${db}/query`, {
+            method: "POST",
+            body: JSON.stringify({ sql: "SELECT 'auth_principals' AS table_name, COUNT(*) AS row_count FROM auth_principals UNION ALL SELECT 'device_registry', COUNT(*) FROM device_registry UNION ALL SELECT 'auth_sessions', COUNT(*) FROM auth_sessions" })
+          });
+          await import("node:fs/promises").then(fs => fs.writeFile(process.env.RUNNER_TEMP + "/faneva-0010-pre-migration-counts.json", JSON.stringify(baseline[0].results)));
           console.log("APPROVED_D1_IDENTITY=PASS");
           console.log("MIGRATIONS_0001_0009_PREFLIGHT=PASS");
           NODE
@@ -165,7 +175,7 @@ jobs:
           umask 077
           printf '%s' "$FANEVA_V2_BACKUP_PASSPHRASE" > "$RUNNER_TEMP/faneva-disposable-backup-passphrase"
           trap 'rm -f "$RUNNER_TEMP/faneva-disposable-backup-passphrase" "$RUNNER_TEMP/faneva-disposable-backup-verify.sql"' EXIT
-          wrangler d1 export "$TARGET_D1_NAME" --remote --output "$backup_dir/disposable-d1.sql" --config .wrangler-approved-disposable-0009.toml
+          wrangler d1 export "$TARGET_D1_NAME" --remote --output "$backup_dir/disposable-d1.sql" --config .wrangler-approved-disposable-0010.toml
           test -s "$backup_dir/disposable-d1.sql"
           gpg --batch --yes --no-tty --pinentry-mode loopback --passphrase-file "$RUNNER_TEMP/faneva-disposable-backup-passphrase" --symmetric --cipher-algo AES256 --output "$backup_dir/disposable-d1.sql.gpg" "$backup_dir/disposable-d1.sql"
           gpg --batch --yes --no-tty --pinentry-mode loopback --passphrase-file "$RUNNER_TEMP/faneva-disposable-backup-passphrase" --decrypt --output "$RUNNER_TEMP/faneva-disposable-backup-verify.sql" "$backup_dir/disposable-d1.sql.gpg"
@@ -176,7 +186,7 @@ jobs:
       - name: Upload encrypted backup artifact only
         uses: actions/upload-artifact@v4
         with:
-          name: faneva-disposable-d1-0009-backup-${{ github.run_id }}
+          name: faneva-disposable-d1-0010-backup-${{ github.run_id }}
           path: |
             ${{ runner.temp }}/faneva-disposable-0010-backup/disposable-d1.sql.gpg
             ${{ runner.temp }}/faneva-disposable-0010-backup/SHA256SUMS
@@ -191,12 +201,12 @@ jobs:
           test -s "$RUNNER_TEMP/faneva-disposable-0010-backup/SHA256SUMS"
           (cd "$RUNNER_TEMP/faneva-disposable-0010-backup" && sha256sum --check SHA256SUMS)
           echo "Encrypted backup checksum re-verified after upload; migration is gated on this step."
-      - name: Apply pending migration (preflight guarantees 0009 is the only pending file)
+      - name: Apply pending migration (preflight guarantees 0010 is the only pending file)
         shell: bash
         run: |
           set -euo pipefail
-          test -s .wrangler-approved-disposable-0009.toml
-          wrangler d1 migrations apply "$TARGET_D1_NAME" --remote --config .wrangler-approved-disposable-0009.toml
+          test -s .wrangler-approved-disposable-0010.toml
+          wrangler d1 migrations apply "$TARGET_D1_NAME" --remote --config .wrangler-approved-disposable-0010.toml
           echo "ONLY_PENDING_MIGRATION_0010_APPLY_COMMAND_COMPLETED=PASS"
       - name: Verify migration history and schema change with read-only queries
         shell: bash
@@ -225,10 +235,20 @@ jobs:
             "0009_sync_mutation_store_scope.sql",
             "0010_admin_device_recovery.sql"
           ]);
-          const columns = await q("SELECT name FROM pragma_table_info('sync_mutations') WHERE name='store_scope_json'");
-          assert.deepEqual(columns.map(x => x.name), ["store_scope_json"]);
-          const triggers = await q("SELECT name FROM sqlite_master WHERE type='trigger' AND name='trg_sync_mutations_store_scope_immutable'");
-          assert.deepEqual(triggers.map(x => x.name), ["trg_sync_mutations_store_scope_immutable"]);
+          const recoveryTable = await q("SELECT name FROM sqlite_master WHERE type='table' AND name='admin_device_recovery_challenges'");
+          assert.deepEqual(recoveryTable.map(x => x.name), ["admin_device_recovery_challenges"]);
+          const columns = await q("SELECT name FROM pragma_table_info('admin_device_recovery_challenges') ORDER BY cid");
+          assert.deepEqual(columns.map(x => x.name), ["recovery_id","code_sha256_hex","principal_id","device_id","status","issued_at","expires_at","failed_attempts","consumed_at"]);
+          const indexes = await q("SELECT name, sql FROM sqlite_master WHERE type='index' AND name='idx_admin_device_recovery_single_issued'");
+          assert.equal(indexes.length, 1);
+          assert.equal(indexes[0].name, "idx_admin_device_recovery_single_issued");
+          assert.ok(indexes[0].sql.toUpperCase().includes("WHERE STATUS='ISSUED'"));
+          const challengeRows = await q("SELECT COUNT(*) AS n FROM admin_device_recovery_challenges");
+          assert.equal(Number(challengeRows[0].n), 0, "Migration must not issue a recovery challenge");
+          const fs = await import("node:fs/promises");
+          const before = JSON.parse(await fs.readFile(process.env.RUNNER_TEMP + "/faneva-0010-pre-migration-counts.json", "utf8"));
+          const after = await q("SELECT 'auth_principals' AS table_name, COUNT(*) AS row_count FROM auth_principals UNION ALL SELECT 'device_registry', COUNT(*) FROM device_registry UNION ALL SELECT 'auth_sessions', COUNT(*) FROM auth_sessions");
+          assert.deepEqual(after, before, "Existing ADMIN/device/session row counts changed during schema-only migration");
           const identity = await fetch(`https://api.cloudflare.com/client/v4/accounts/${a}/d1/database/${d}`, {
             headers: { authorization: "Bearer " + t }
           }).then(r => r.json());
@@ -237,7 +257,7 @@ jobs:
           assert.equal(identity.result.name, process.env.TARGET_D1_NAME);
           console.log("POST_MIGRATION_EXACT_D1_IDENTITY=PASS");
           console.log("MIGRATION_HISTORY_0001_0010=PASS");
-          console.log("STORE_SCOPE_COLUMN_AND_IMMUTABLE_TRIGGER=PASS");
+          console.log("RECOVERY_CHALLENGE_TABLE_COLUMNS_AND_SINGLE_ISSUED_INDEX=PASS");
           console.log("DISPOSABLE_D1_MIGRATION_0010=SUCCESS");
           NODE
       - name: Record strict non-deployment boundary
@@ -255,5 +275,5 @@ jobs:
         if: always()
         shell: bash
         run: |
-          rm -f "$RUNNER_TEMP/faneva-disposable-backup-passphrase" "$RUNNER_TEMP/faneva-disposable-backup-verify.sql" .wrangler-approved-disposable-0009.toml
+          rm -f "$RUNNER_TEMP/faneva-disposable-backup-passphrase" "$RUNNER_TEMP/faneva-disposable-backup-verify.sql" .wrangler-approved-disposable-0010.toml
           rm -rf "$RUNNER_TEMP/faneva-disposable-0010-backup"
