@@ -271,10 +271,13 @@ export async function recoverAdminDevice(request: Request, env: AuthEnv): Promis
     return json({ error: "DEVICE_RECOVERY_INVALID_OR_UNAVAILABLE" }, 401);
   }
 
-  const sessionId = randomId("ses_");
+  const recoverySuffix = challenge.recovery_id.replace(/^recovery_/, "");
+  // Deterministic IDs make concurrent/replayed attempts collide and roll back
+  // the complete D1 batch rather than minting a second session or audit event.
+  const sessionId = "ses_" + recoverySuffix;
   const token = generateServerSessionToken();
   const tokenDigest = await hashServerSessionToken(token);
-  const auditEventId = randomId("evt_");
+  const auditEventId = "evt_" + recoverySuffix;
   const batchResults = await env.DB.batch([
     env.DB.prepare(`UPDATE admin_device_recovery_challenges
       SET status='CONSUMED',consumed_at=?1
