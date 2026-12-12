@@ -208,8 +208,8 @@ class WorkerBackedAuthRepositoryTest {
         val result = repository.recoverAdminDevice(code, "admin.user", password)
         assertTrue(result is AuthResult.Failure)
         assertEquals(0, gateway.recoveryCalls)
-        assertTrue(code.all { it == '\\u0000' })
-        assertTrue(password.all { it == '\\u0000' })
+        assertTrue(code.all { it == '\u0000' })
+        assertTrue(password.all { it == '\u0000' })
     }
 
     @Test fun adminDeviceRecoveryRequiresEnrollmentAndPersistsOnlyValidatedServerSession() = runTest {
@@ -225,8 +225,8 @@ class WorkerBackedAuthRepositoryTest {
         assertEquals(1, gateway.recoveryCalls)
         assertEquals(0, gateway.bootstrapCalls)
         assertEquals(TOKEN, credentials.stored?.accessToken)
-        assertTrue(code.all { it == '\\u0000' })
-        assertTrue(password.all { it == '\\u0000' })
+        assertTrue(code.all { it == '\u0000' })
+        assertTrue(password.all { it == '\u0000' })
     }
 
     @Test fun rejectedAdminDeviceRecoveryDoesNotPersistSession() = runTest {
