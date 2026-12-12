@@ -20,6 +20,8 @@ export interface AuditGuard {
   targetPrincipalId?: string;
   targetPrincipalStatus?: "ACTIVE" | "DISABLED";
   targetPrincipalHasNoActiveSessions?: boolean;
+  requiredRecoveryChallengeId?: string;
+  requiredSessionId?: string;
 }
 interface AuditHeadRow { last_event_hash: string; last_sequence: number }
 const ZERO_HASH = "0".repeat(64);
@@ -79,6 +81,22 @@ export async function prepareSecurityAuditEvent(
   if (guard.actorDeviceActive) {
     values.push(input.actorDeviceId);
     guardSql += " AND EXISTS (SELECT 1 FROM device_registry WHERE device_id=?" + values.length + " AND status='ACTIVE')";
+  }
+  if (guard.requiredRecoveryChallengeId) {
+    values.push(guard.requiredRecoveryChallengeId, input.occurredAt);
+    const recoveryIndex = values.length - 1;
+    const consumedAtIndex = values.length;
+    guardSql += ` AND EXISTS (SELECT 1 FROM admin_device_recovery_challenges
+      WHERE recovery_id=?${recoveryIndex} AND status='CONSUMED' AND consumed_at=?${consumedAtIndex})`;
+  }
+  if (guard.requiredSessionId) {
+    values.push(guard.requiredSessionId, input.actorDeviceId, input.occurredAt);
+    const sessionIndex = values.length - 2;
+    const deviceIndex = values.length - 1;
+    const expiryIndex = values.length;
+    guardSql += ` AND EXISTS (SELECT 1 FROM auth_sessions
+      WHERE session_id=?${sessionIndex} AND device_id=?${deviceIndex}
+        AND revoked_at IS NULL AND expires_at>?${expiryIndex})`;
   }
   if (guard.targetPrincipalStatus) {
     if (!guard.targetPrincipalId) throw new Error("AUDIT_TARGET_PRINCIPAL_REQUIRED");
