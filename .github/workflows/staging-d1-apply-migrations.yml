@@ -100,7 +100,8 @@ jobs:
           jq -e --arg sha "$GITHUB_SHA" --arg branch "$GITHUB_REF_NAME" '
             .head_sha == $sha and .head_branch == $branch and
             .event == "workflow_dispatch" and .conclusion == "success" and
-            .path == ".github/workflows/staging-d1-backup.yml"
+            .path == ".github/workflows/staging-d1-backup.yml" and
+            (.created_at | fromdateiso8601 >= (now - 3600))
           ' "$RUNNER_TEMP/backup-run.json" >/dev/null || {
             echo "Selected encrypted backup must be a successful staging backup for this exact source SHA." >&2
             exit 27
