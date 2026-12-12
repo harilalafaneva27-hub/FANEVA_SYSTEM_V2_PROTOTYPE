@@ -25,7 +25,8 @@ def open_dump(path: str) -> sqlite3.Connection:
 def user_tables(db: sqlite3.Connection) -> list[str]:
     return [row[0] for row in db.execute(
         "SELECT name FROM sqlite_master WHERE type='table' "
-        "AND name NOT LIKE 'sqlite_%' AND name NOT LIKE '_cf_%' ORDER BY name"
+        "AND (name NOT LIKE 'sqlite_%' OR name='sqlite_sequence') " 
+        "AND name NOT LIKE '_cf_%' ORDER BY name"
     )]
 
 
