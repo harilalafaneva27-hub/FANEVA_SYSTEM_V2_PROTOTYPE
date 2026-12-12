@@ -147,7 +147,7 @@ class WorkerBackedAuthRepository(
         return try {
             val body = loginAdapter.toJson(WorkerLoginRequestDto(normalized, String(password)))
             val response = gateway.login(body)
-            if (!response.isSuccessful) return AuthResult.Failure("Connexion refusée par le serveur (HTTP ${response.statusCode}).")
+            if (!response.isSuccessful) return AuthResult.Failure(loginFailureMessage(response))
             val session = parser.parseLogin(response.body)
             credentials.save(session.accessToken, session.expiresAt)
             AuthResult.Success(session.userSession)
@@ -158,6 +158,21 @@ class WorkerBackedAuthRepository(
         }
     }
 
+    private fun loginFailureMessage(response: WorkerAuthTransport.HttpResult): String {
+        val serverCode = runCatching {
+            (moshi.adapter(Map::class.java).fromJson(response.body)?.get("error") as? String)
+        }.getOrNull()
+        return when (serverCode) {
+            "DEVICE_NOT_ACTIVE" ->
+                "Appareil non autorisé par le serveur (DEVICE_NOT_ACTIVE). Ne relancez pas Owner Bootstrap : une procédure de récupération de l'appareil est nécessaire."
+            "DEVICE_REVOKED" ->
+                "Cet appareil a été révoqué par le serveur (DEVICE_REVOKED)."
+            "LOGIN_INVALID" ->
+                "Identifiant ou mot de passe refusé par le serveur (LOGIN_INVALID)."
+            else ->
+                "Connexion refusée par le serveur (HTTP ${response.statusCode})."
+        }
+    }
     suspend fun restoreSession(): AuthResult {
         val stored = credentials.read() ?: return AuthResult.Failure("Aucune session serveur enregistrée.")
         if (stored.expiresAt <= System.currentTimeMillis() / 1000L) {
