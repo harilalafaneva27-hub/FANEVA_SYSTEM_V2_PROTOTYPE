@@ -96,8 +96,8 @@ jobs:
           jq -e '.ok == true and .maintenanceMode == true' "$RUNNER_TEMP/maintenance-health.json" >/dev/null || {
             echo "Staging Worker is not in verified maintenance mode; migration refused." >&2; exit 44;
           }
-          post_status="$(curl --silent --show-error -o "$RUNNER_TEMP/maintenance-post.json" -w '%{http_code}' \\
-            -H 'content-type: application/json' -X POST --data '{}' \\
+          post_status="$(curl --silent --show-error -o "$RUNNER_TEMP/maintenance-post.json" -w '%{http_code}' \
+            -H 'content-type: application/json' -X POST --data '{}' \
             'https://faneva-v2-staging-api.fanyaina29.workers.dev/v1/auth/login')"
           [[ "$post_status" == "503" ]] || { echo "Worker mutation/auth route is not blocked; migration refused." >&2; exit 45; }
           jq -e '.error == "STAGING_MAINTENANCE_MODE"' "$RUNNER_TEMP/maintenance-post.json" >/dev/null
