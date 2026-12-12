@@ -300,6 +300,41 @@ describe("Auth endpoint integration and transaction safety", () => {
     expect(f.db.principals.size).toBe(1);
   });
 
+  it("allows only one winner when two signed ADMIN recovery requests race", async () => {
+    const f = await fixture("PENDING");
+    const principalId = "usr_recovery_race";
+    const password = "Faneva-Admin-Strong-2026!";
+    const salt = generatePasswordSalt();
+    f.db.principals.set(principalId, {
+      principal_id: principalId, username_normalized: "owner.admin",
+      password_hash: await derivePasswordVerifier(password, salt),
+      password_salt_b64url: encodePasswordSalt(salt), password_hash_iterations: 100000,
+      status: "ACTIVE", role: "ADMIN", display_name: "Owner Admin",
+      failed_login_attempts: 0, locked_until: null,
+    });
+    f.db.grants.set(principalId, new Set(["A1", "A2", "A3", "A4", "A5"]));
+    const code = generateOwnerBootstrapCode();
+    const recoveryId = "recovery_fedcba9876543210fedcba9876543210";
+    const now = Math.floor(Date.now() / 1000);
+    f.db.recoveryChallenges.set(recoveryId, {
+      recovery_id: recoveryId, code_sha256_hex: await hashOwnerBootstrapCode(code),
+      principal_id: principalId, device_id: f.deviceId, status: "ISSUED",
+      expires_at: now + 900, failed_attempts: 0,
+    });
+    const payload = JSON.stringify({ recoveryCode: code, username: "owner.admin", password });
+    const [first, second] = await Promise.all([
+      f.signed("/v1/auth/device-recovery", "POST", payload, "a0112233445566778899aabbccddeeff"),
+      f.signed("/v1/auth/device-recovery", "POST", payload, "b0112233445566778899aabbccddeeff"),
+    ]);
+    expect([first.status, second.status].filter(status => status === 200)).toHaveLength(1);
+    expect([first.status, second.status].every(status => status === 200 || status === 401 || status === 409)).toBe(true);
+    expect(f.db.recoveryChallenges.get(recoveryId)?.status).toBe("CONSUMED");
+    expect(f.db.devices.get(f.deviceId)?.status).toBe("ACTIVE");
+    expect(f.db.sessions.size).toBe(1);
+    expect(f.db.auditEvents.size).toBe(1);
+    expect(f.db.principals.size).toBe(1);
+  });
+
   it("locks an ADMIN recovery challenge after five wrong-password attempts", async () => {
     const f = await fixture("PENDING");
     const principalId = "usr_recovery_lock";
