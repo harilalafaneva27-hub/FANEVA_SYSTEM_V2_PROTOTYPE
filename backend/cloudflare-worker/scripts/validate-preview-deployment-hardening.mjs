@@ -4,6 +4,15 @@ import assert from "node:assert/strict";
 const root = new URL("../../../", import.meta.url);
 const read = (path) => readFileSync(new URL(path, root), "utf8");
 
+
+const disposableSyncWorkflow = read(".github/workflows/disposable-worker-sync-preview.yml");
+assert.ok(disposableSyncWorkflow.includes('[[ "$DB_NAME" == "faneva-v2-disposable-47779880941-1" ]]'), "Disposable sync deployment must pin the exact approved D1 name");
+assert.ok(disposableSyncWorkflow.includes('[[ "$DB_ID" == "60017657-0fd2-43c7-89d4-cad3be6ebaec" ]]'), "Disposable sync deployment must pin the exact approved D1 UUID");
+assert.ok(!disposableSyncWorkflow.includes('[[ "$DB_NAME" == faneva-v2-disposable-* ]]'), "Disposable sync deployment must reject wildcard D1 names");
+assert.ok(disposableSyncWorkflow.includes('[[ "$DB_ID" != "db0a27e3-898c-4116-8730-7bd1da0a1a10" ]]'), "Main staging D1 must remain explicitly forbidden");
+assert.ok(disposableSyncWorkflow.includes('secrets.CLOUDFLARE_DISPOSABLE_WORKER_DEPLOY_TOKEN'), "Disposable Worker deployment must use its dedicated deploy token");
+assert.ok(disposableSyncWorkflow.includes('secrets.CLOUDFLARE_D1_READ_TOKEN'), "Disposable D1 identity and migration checks must use read-only D1 credentials");
+
 const previewCases = [
   {
     path: ".github/workflows/argon2id-preview-deployment-gated.yml",
