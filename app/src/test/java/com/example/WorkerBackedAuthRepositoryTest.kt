@@ -88,7 +88,7 @@ class WorkerBackedAuthRepositoryTest {
 
     @Test fun loginReportsInactiveDeviceWithoutTreatingItAsBadCredentials() = runTest {
         val gateway = FakeGateway().apply {
-            loginResult = WorkerAuthTransport.HttpResult(401, """{\"error\":\"DEVICE_NOT_ACTIVE\"}""")
+            loginResult = WorkerAuthTransport.HttpResult(401, """{"error":"DEVICE_NOT_ACTIVE"}""")
         }
         val result = WorkerBackedAuthRepository(gateway, FakeCredentials())
             .login("admin.user", "secret-password".toCharArray())
@@ -99,7 +99,7 @@ class WorkerBackedAuthRepositoryTest {
 
     @Test fun loginReportsInvalidCredentialsSeparately() = runTest {
         val gateway = FakeGateway().apply {
-            loginResult = WorkerAuthTransport.HttpResult(401, """{\"error\":\"LOGIN_INVALID\"}""")
+            loginResult = WorkerAuthTransport.HttpResult(401, """{"error":"LOGIN_INVALID"}""")
         }
         val result = WorkerBackedAuthRepository(gateway, FakeCredentials())
             .login("admin.user", "secret-password".toCharArray())
