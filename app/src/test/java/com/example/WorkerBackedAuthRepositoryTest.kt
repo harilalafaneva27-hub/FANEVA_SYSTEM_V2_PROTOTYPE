@@ -86,6 +86,27 @@ class WorkerBackedAuthRepositoryTest {
         assertNull(credentials.stored)
     }
 
+    @Test fun loginReportsInactiveDeviceWithoutTreatingItAsBadCredentials() = runTest {
+        val gateway = FakeGateway().apply {
+            loginResult = WorkerAuthTransport.HttpResult(401, """{\"error\":\"DEVICE_NOT_ACTIVE\"}""")
+        }
+        val result = WorkerBackedAuthRepository(gateway, FakeCredentials())
+            .login("admin.user", "secret-password".toCharArray())
+        assertTrue(result is AuthResult.Failure)
+        assertTrue((result as AuthResult.Failure).message.contains("DEVICE_NOT_ACTIVE"))
+        assertTrue(result.message.contains("Owner Bootstrap"))
+    }
+
+    @Test fun loginReportsInvalidCredentialsSeparately() = runTest {
+        val gateway = FakeGateway().apply {
+            loginResult = WorkerAuthTransport.HttpResult(401, """{\"error\":\"LOGIN_INVALID\"}""")
+        }
+        val result = WorkerBackedAuthRepository(gateway, FakeCredentials())
+            .login("admin.user", "secret-password".toCharArray())
+        assertTrue(result is AuthResult.Failure)
+        assertTrue((result as AuthResult.Failure).message.contains("LOGIN_INVALID"))
+        assertFalse(result.message.contains("Owner Bootstrap"))
+    }
     @Test fun sessionRestoreRequiresWorkerValidation() = runTest {
         val gateway = FakeGateway()
         val credentials = FakeCredentials().apply {
