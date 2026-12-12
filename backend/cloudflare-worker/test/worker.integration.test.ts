@@ -97,7 +97,9 @@ class FakeD1 {
     "0007_auth_password_hash_iterations",
     "0008_customer_store_accounts",
     "0009_sync_mutation_store_scope",
-  ];  syncSession?: {
+    "0010_admin_device_recovery",
+  ];
+  syncSession?: {
     principal_id: string; device_id: string; role: "ADMIN" | "GERANT" | "VENDEUR";
     principal_status: "ACTIVE" | "DISABLED";
     storeIds: string[]; token_sha256_hex: string; expires_at: number; revoked_at: number | null; device_key_version: number;
@@ -166,7 +168,7 @@ async function signedRequest(
 }
 
 describe("Worker read-only staging readiness", () => {
-  it("confirms D1 connectivity and all nine migrations without writing", async () => {
+  it("confirms D1 connectivity and all ten migrations without writing", async () => {
     const db = new FakeD1();
     const env = { DB: db, FANEVA_ENVIRONMENT: "staging" } as unknown as Parameters<typeof worker.fetch>[1];
     const response = await worker.fetch(new Request("https://staging.example.test/ready"), env);
