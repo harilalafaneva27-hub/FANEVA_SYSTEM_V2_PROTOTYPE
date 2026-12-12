@@ -5,6 +5,7 @@ import androidx.lifecycle.viewModelScope
 import com.example.data.local.entity.*
 import com.example.data.repository.AuthRepository
 import com.example.data.repository.AuthResult
+import com.example.data.repository.DisposableSyncProbeResult
 import com.example.data.repository.FanevaRepository
 import com.example.data.repository.SyncPushResult
 import com.example.data.repository.SyncRepository
@@ -604,6 +605,21 @@ class FanevaViewModel(
                 code, name, category, purchasePrice, sellingPrice, minAlert, unit, initialStocks
             )
             onComplete(id)
+        }
+    }
+
+    // Explicit ADMIN-only diagnostic. It uses the dedicated pinned Disposable Worker
+    // and never reads, changes, or submits the ordinary Room outbox.
+    fun runDisposableConflictRejectedProbe(
+        onComplete: (Result<DisposableSyncProbeResult>) -> Unit,
+    ) {
+        val session = (_authState.value as? AuthUiState.SignedIn)?.session
+        if (session == null || session.role != UserRole.ADMIN) {
+            onComplete(Result.failure(IllegalStateException("DISPOSABLE_PROBE_ADMIN_REQUIRED")))
+            return
+        }
+        viewModelScope.launch {
+            onComplete(runCatching { syncRepository.runDisposableConflictRejectedProbe() })
         }
     }
 
