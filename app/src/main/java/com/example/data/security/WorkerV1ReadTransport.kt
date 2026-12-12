@@ -62,6 +62,10 @@ internal interface WorkerV1ReadGateway {
     /** Read-only, server-authoritative lookup of one mutation previously sent by this device. */
     suspend fun readMutation(baseUrl: String, idempotencyKey: String): WorkerMutationReadback =
         error("WORKER_MUTATION_READBACK_UNSUPPORTED")
+
+    /** Sends an explicitly constructed diagnostic envelope through the normal signed session transport. */
+    suspend fun pushProbe(baseUrl: String, request: JSONObject): JSONObject =
+        error("WORKER_DIAGNOSTIC_PUSH_UNSUPPORTED")
 }
 
 internal class WorkerV1ReadTransport(
@@ -105,6 +109,14 @@ internal class WorkerV1ReadTransport(
             "WORKER_PULL_HAS_MORE_INVALID"
         }
         return WorkerV1ReadGateway.PullPage(events, next, high, response.getBoolean("hasMore"), response)
+    }
+
+    override suspend fun pushProbe(baseUrl: String, request: JSONObject): JSONObject {
+        require(request.optInt("protocolVersion", -1) == 1) { "WORKER_DIAGNOSTIC_PROTOCOL_INVALID" }
+        val mutations = request.optJSONArray("mutations")
+            ?: error("WORKER_DIAGNOSTIC_MUTATIONS_MISSING")
+        require(mutations.length() == 2) { "WORKER_DIAGNOSTIC_MUTATION_COUNT_INVALID" }
+        return post(baseUrl, "/v1/sync/push", request)
     }
 
     override suspend fun readMutation(

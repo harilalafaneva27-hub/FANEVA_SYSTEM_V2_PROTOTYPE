@@ -11,13 +11,24 @@ import com.example.data.security.WorkerV1PushGateway
 import com.example.data.security.WorkerV1ReadGateway
 import com.example.data.security.WorkerMutationReadback
 import com.example.data.security.WorkerV1ReadTransport
+import org.json.JSONArray
+import org.json.JSONObject
+import java.util.UUID
 import com.example.domain.model.UserRole
 import com.example.domain.model.UserSession
 import kotlinx.coroutines.CancellationException
 
 /** A sync engine that uses only authenticated, device-signed Worker protocol v1. */
+data class DisposableSyncProbeResult(
+    val conflict: WorkerMutationReadback,
+    val rejected: WorkerMutationReadback,
+)
+
 interface WorkerV1SyncEngine {
     suspend fun sync(baseUrl: String, session: UserSession): SyncPushResult
+
+    suspend fun runDisposableConflictRejectedProbe(session: UserSession): DisposableSyncProbeResult =
+        error("WORKER_DISPOSABLE_PROBE_UNSUPPORTED")
 
     suspend fun readbackQuarantinedMutation(
         baseUrl: String,
@@ -36,6 +47,91 @@ internal class WorkerV1SyncCoordinator(
 ) : WorkerV1SyncEngine {
     private val pendingDao = database.pendingSyncDao()
     private val cursorDao = database.syncCursorDao()
+
+    companion object {
+        const val DISPOSABLE_WORKER_ORIGIN =
+            "https://faneva-v2-disposable-sync-preview.fanyaina29.workers.dev"
+        private const val PULL_PAGE_SIZE = 100
+        private const val MAX_PULL_PAGES = 100
+    }
+
+    override suspend fun runDisposableConflictRejectedProbe(
+        session: UserSession,
+    ): DisposableSyncProbeResult {
+        require(session.role == UserRole.ADMIN) { "DISPOSABLE_PROBE_ADMIN_REQUIRED" }
+        val origin = DISPOSABLE_WORKER_ORIGIN
+        val conflictKey = UUID.randomUUID().toString()
+        val rejectedKey = UUID.randomUUID().toString()
+        val conflictEntityId = UUID.randomUUID().toString()
+        val rejectedEntityId = UUID.randomUUID().toString()
+
+        // A random, non-existent PRODUCT ID plus expectedVersion=1 deterministically
+        // produces VERSION_CONFLICT(serverVersion=0), without touching a business row.
+        val conflictMutation = JSONObject()
+            .put("mutationId", UUID.randomUUID().toString())
+            .put("idempotencyKey", conflictKey)
+            .put("entityType", "PRODUCT")
+            .put("action", "UPSERT")
+            .put("entityId", conflictEntityId)
+            .put("expectedVersion", 1)
+            .put("payload", JSONObject()
+                .put("productCode", "PROBE-CONFLICT")
+                .put("name", "Disposable conflict probe")
+                .put("category", "DIAGNOSTIC")
+                .put("purchasePriceMga", 100)
+                .put("sellingPriceMga", 200)
+                .put("isActive", true))
+
+        // Missing productCode is rejected before any business_products write.
+        val rejectedMutation = JSONObject()
+            .put("mutationId", UUID.randomUUID().toString())
+            .put("idempotencyKey", rejectedKey)
+            .put("entityType", "PRODUCT")
+            .put("action", "UPSERT")
+            .put("entityId", rejectedEntityId)
+            .put("expectedVersion", 0)
+            .put("payload", JSONObject()
+                .put("name", "Disposable rejected probe")
+                .put("category", "DIAGNOSTIC")
+                .put("purchasePriceMga", 100)
+                .put("sellingPriceMga", 200)
+                .put("isActive", true))
+
+        val envelope = JSONObject()
+            .put("protocolVersion", 1)
+            .put("mutations", JSONArray().put(conflictMutation).put(rejectedMutation))
+        val pushed = readTransport.pushProbe(origin, envelope)
+        require(pushed.optInt("protocolVersion", -1) == 1) { "DISPOSABLE_PROBE_PROTOCOL_INVALID" }
+        val results = pushed.optJSONArray("results") ?: error("DISPOSABLE_PROBE_RESULTS_MISSING")
+        require(results.length() == 2) { "DISPOSABLE_PROBE_RESULTS_COUNT_INVALID" }
+        val conflictPush = results.optJSONObject(0) ?: error("DISPOSABLE_PROBE_CONFLICT_RESULT_INVALID")
+        val rejectedPush = results.optJSONObject(1) ?: error("DISPOSABLE_PROBE_REJECTED_RESULT_INVALID")
+        require(conflictPush.optString("idempotencyKey") == conflictKey &&
+            conflictPush.optString("status") == "CONFLICT" &&
+            conflictPush.optString("error") == "VERSION_CONFLICT") {
+            "DISPOSABLE_PROBE_CONFLICT_RESPONSE_INVALID"
+        }
+        require(rejectedPush.optString("idempotencyKey") == rejectedKey &&
+            rejectedPush.optString("status") == "REJECTED" &&
+            rejectedPush.optString("error") == "PRODUCT_PAYLOAD_INVALID") {
+            "DISPOSABLE_PROBE_REJECTED_RESPONSE_INVALID"
+        }
+
+        val conflictReadback = readTransport.readMutation(origin, conflictKey)
+        val rejectedReadback = readTransport.readMutation(origin, rejectedKey)
+        require(conflictReadback.entityType == "PRODUCT" &&
+            conflictReadback.status == "CONFLICT" &&
+            conflictReadback.error == "VERSION_CONFLICT" &&
+            conflictReadback.serverVersion == 0L) {
+            "DISPOSABLE_PROBE_CONFLICT_READBACK_INVALID"
+        }
+        require(rejectedReadback.entityType == "PRODUCT" &&
+            rejectedReadback.status == "REJECTED" &&
+            rejectedReadback.error == "PRODUCT_PAYLOAD_INVALID") {
+            "DISPOSABLE_PROBE_REJECTED_READBACK_INVALID"
+        }
+        return DisposableSyncProbeResult(conflictReadback, rejectedReadback)
+    }
 
     override suspend fun readbackQuarantinedMutation(
         baseUrl: String,
@@ -434,8 +530,4 @@ internal class WorkerV1SyncCoordinator(
         }.toMap()
     }
 
-    companion object {
-        private const val PULL_PAGE_SIZE = 100
-        private const val MAX_PULL_PAGES = 100
-    }
 }

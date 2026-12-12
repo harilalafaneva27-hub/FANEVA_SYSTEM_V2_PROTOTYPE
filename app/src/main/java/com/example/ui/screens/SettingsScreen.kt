@@ -41,6 +41,8 @@ fun SettingsScreen(
     var sellerDisplayName by remember { mutableStateOf("") }
     var sellerPassword by remember { mutableStateOf("") }
     var sellerMessage by remember { mutableStateOf<String?>(null) }
+    var disposableProbeRunning by remember { mutableStateOf(false) }
+    var disposableProbeFeedback by remember { mutableStateOf<String?>(null) }
 
     LaunchedEffect(syncCursor?.stagingApiUrl) {
         syncCursor?.stagingApiUrl?.let { stagingUrlText = it }
@@ -207,7 +209,76 @@ fun SettingsScreen(
                 }
             }
 
-            // 4. Reliability & Architecture Guidelines
+            // 4. Explicit Disposable Worker conflict/rejection diagnostic
+            if (viewModel.isAdminAuthenticated()) {
+                item {
+                    Card(
+                        modifier = Modifier.fillMaxWidth(),
+                        colors = CardDefaults.cardColors(
+                            containerColor = MaterialTheme.colorScheme.surface
+                        )
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(16.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Text(
+                                "Test contrôlé CONFLICT / REJECTED",
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                            Text(
+                                "Cible verrouillée : faneva-v2-disposable-sync-preview. " +
+                                    "Deux mutations de diagnostic uniquement ; aucun produit, stock ou outbox locale n'est modifié.",
+                                fontSize = 12.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Button(
+                                onClick = {
+                                    disposableProbeRunning = true
+                                    disposableProbeFeedback = null
+                                    viewModel.runDisposableConflictRejectedProbe { result ->
+                                        disposableProbeRunning = false
+                                        disposableProbeFeedback = result.fold(
+                                            onSuccess = { probe ->
+                                                "Vérification serveur OK : CONFLICT/${probe.conflict.error} " +
+                                                    "(version=${probe.conflict.serverVersion}) ; " +
+                                                    "REJECTED/${probe.rejected.error}. Deux readbacks confirmés."
+                                            },
+                                            onFailure = {
+                                                "Test non confirmé : ${it.message ?: "erreur inconnue"}"
+                                            }
+                                        )
+                                    }
+                                },
+                                enabled = !disposableProbeRunning,
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                if (disposableProbeRunning) {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(16.dp),
+                                        strokeWidth = 2.dp
+                                    )
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Text("Test en cours...")
+                                } else {
+                                    Text("Lancer le test Disposable")
+                                }
+                            }
+                            disposableProbeFeedback?.let {
+                                Text(
+                                    it,
+                                    fontSize = 12.sp,
+                                    color = if (it.startsWith("Vérification serveur OK"))
+                                        FanevaEmeraldDark else MaterialTheme.colorScheme.error
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            // 5. Reliability & Architecture Guidelines
             item {
                 Card(
                     shape = RoundedCornerShape(14.dp),
@@ -227,7 +298,7 @@ fun SettingsScreen(
                 }
             }
 
-            // 5. Reset Demo Data Button
+            // 6. Reset Demo Data Button
             item {
                 Button(
                     onClick = { showResetDialog = true },
