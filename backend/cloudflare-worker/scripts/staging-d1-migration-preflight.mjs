@@ -178,7 +178,12 @@ async function main() {
     },
   };
   console.log("STAGING_D1_MIGRATION_PREFLIGHT_JSON=" + JSON.stringify(summary));
-  console.log("STAGING_D1_MIGRATION_PREFLIGHT=PASS");
+  if (blockers.length === 0) {
+    console.log("STAGING_D1_MIGRATION_PREFLIGHT=PASS");
+  } else {
+    console.error("STAGING_D1_MIGRATION_PREFLIGHT=BLOCKED");
+    process.exitCode = 20;
+  }
 }
 
 if (import.meta.url === `file://${process.argv[1]}`) {
