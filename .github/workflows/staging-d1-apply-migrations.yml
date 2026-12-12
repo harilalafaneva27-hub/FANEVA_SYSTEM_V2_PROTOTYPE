@@ -22,7 +22,7 @@ concurrency:
 
 jobs:
   apply-migrations:
-    name: Verify backup and apply migrations 0001-0009 to approved staging D1
+    name: Verify backup and apply only pending migration 0010 to approved staging D1
     runs-on: ubuntu-latest
     timeout-minutes: 30
     environment: faneva-v2-staging
@@ -157,60 +157,61 @@ jobs:
           echo "ENCRYPTED_BACKUP_IDENTITY_CHECKSUM_AND_DECRYPTION=PASS"
 
       - name: Restore backup into isolated in-memory SQLite and verify integrity
+        id: verify-backup
         shell: bash
         run: |
           set -euo pipefail
-          python - "$RUNNER_TEMP/faneva-v2-backup-verify.sql" <<'PY'
+          python - "$RUNNER_TEMP/faneva-v2-backup-verify.sql" "$GITHUB_OUTPUT" <<'PY'
           import sqlite3, sys
-          sql_path = sys.argv[1]
+          sql_path, output_path = sys.argv[1:]
           db = sqlite3.connect(":memory:")
           db.execute("PRAGMA foreign_keys=ON")
           with open(sql_path, "r", encoding="utf-8") as source:
               db.executescript(source.read())
-          integrity = db.execute("PRAGMA integrity_check").fetchone()[0]
-          if integrity != "ok":
-              raise SystemExit("Backup restore integrity_check failed: " + str(integrity))
+          if db.execute("PRAGMA integrity_check").fetchone()[0] != "ok":
+              raise SystemExit("Backup restore integrity_check failed.")
           violations = db.execute("PRAGMA foreign_key_check").fetchall()
           if violations:
               raise SystemExit("Backup restore foreign_key_check failed: " + repr(violations[:10]))
           expected = [
-              "0001_device_registry.sql",
-              "0002_owner_bootstrap_sessions.sql",
-              "0003_authoritative_business_ledger.sql",
-              "0004_auth_credential_hardening.sql",
-              "0005_store_attributed_customer_ledger.sql",
-              "0006_security_audit_chain.sql",
-              "0007_auth_password_hash_iterations.sql",
+              "0001_device_registry.sql","0002_owner_bootstrap_sessions.sql",
+              "0003_authoritative_business_ledger.sql","0004_auth_credential_hardening.sql",
+              "0005_store_attributed_customer_ledger.sql","0006_security_audit_chain.sql",
+              "0007_auth_password_hash_iterations.sql","0008_customer_store_accounts.sql",
+              "0009_sync_mutation_store_scope.sql",
           ]
           actual = [row[0] for row in db.execute("SELECT name FROM d1_migrations ORDER BY name")]
           if actual != expected:
-              raise SystemExit("Backup migration history is not exactly the audited 0001-0007 baseline: " + repr(actual))
-          for table in ("business_customers", "business_customer_ledger", "sync_mutations"):
-              count = db.execute('SELECT COUNT(1) FROM "' + table + '"').fetchone()[0]
-              if count != 0:
-                  raise SystemExit(f"Backup is not empty for {table}: {count}; stop and re-audit before migration.")
-          active_admins = db.execute(
-              "SELECT COUNT(1) FROM auth_principals WHERE role='ADMIN' AND status='ACTIVE'"
-          ).fetchone()[0]
-          if active_admins != 0:
-              raise SystemExit(f"Backup has {active_admins} active ADMIN rows; stop and re-audit.")
+              raise SystemExit("Backup must contain exact migration baseline 0001-0009: " + repr(actual))
+          active = db.execute(
+              "SELECT principal_id FROM auth_principals WHERE role='ADMIN' AND status='ACTIVE' ORDER BY principal_id"
+          ).fetchall()
+          if len(active) != 1:
+              raise SystemExit(f"Backup must preserve exactly one ACTIVE ADMIN; found {len(active)}.")
           objects = {row[0] for row in db.execute(
               "SELECT name FROM sqlite_master WHERE type IN ('table','view','trigger')"
           )}
-          forbidden = {"business_customer_store_accounts", "business_customer_store_balances",
-                       "trg_sync_mutations_store_scope_immutable"}
-          if objects & forbidden:
-              raise SystemExit("Backup already contains migration 0008/0009 objects: " + repr(sorted(objects & forbidden)))
+          required = {"business_customer_store_accounts","business_customer_store_balances",
+                      "trg_sync_mutations_store_scope_immutable"}
+          if not required <= objects:
+              raise SystemExit("Backup is missing expected migration 0008/0009 schema objects.")
           mutation_columns = {row[1] for row in db.execute("PRAGMA table_info(sync_mutations)")}
-          if "store_scope_json" in mutation_columns:
-              raise SystemExit("Backup already contains store_scope_json; refusing a non-baseline backup.")
+          if "store_scope_json" not in mutation_columns:
+              raise SystemExit("Backup is missing migration 0009 store_scope_json.")
+          recovery_objects = {row[0] for row in db.execute(
+              "SELECT name FROM sqlite_master WHERE name IN "
+              "('admin_device_recovery_challenges','idx_admin_device_recovery_single_issued','idx_admin_device_recovery_target')"
+          )}
+          if recovery_objects:
+              raise SystemExit("Backup already contains migration 0010 objects; do not replay blindly.")
+          with open(output_path, "a", encoding="utf-8") as out:
+              out.write("admin_principal_id=" + active[0][0] + "\n")
           print("BACKUP_SQLITE_RESTORE=PASS")
           print("BACKUP_INTEGRITY_CHECK=PASS")
           print("BACKUP_FOREIGN_KEY_CHECK=PASS")
-          print("BACKUP_MIGRATION_BASELINE_0001_TO_0007=PASS")
-          print("BACKUP_CUSTOMER_LEDGER_MUTATION_EMPTY=PASS")
-          print("BACKUP_NO_ACTIVE_ADMIN=PASS")
-          print("BACKUP_0008_0009_NOT_APPLIED=PASS")
+          print("BACKUP_MIGRATION_BASELINE_0001_TO_0009=PASS")
+          print("BACKUP_ACTIVE_ADMIN_PRESERVED=PASS")
+          print("BACKUP_0010_PENDING=PASS")
           PY
 
       - name: Re-verify exact staging D1 identity and live Worker DB binding
