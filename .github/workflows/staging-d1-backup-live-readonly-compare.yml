@@ -48,7 +48,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          [[ "$GITHUB_REF_NAME" == "audit/staging-backup-live-readonly" ]]
+          [[ "$GITHUB_REF_NAME" == "feature/product-edit-delete" ]]
           [[ "$(git rev-parse HEAD)" == "$GITHUB_SHA" ]]
           [[ "$BACKUP_RUN_ID" == "48965913600" ]]
           [[ "$CONFIRMATION" == "COMPARE_FANEVA_V2_STAGING_BACKUP_READ_ONLY" ]]
