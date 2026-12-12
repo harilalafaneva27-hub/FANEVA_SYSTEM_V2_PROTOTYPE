@@ -6,6 +6,7 @@ import { generateOwnerBootstrapCode, hashOwnerBootstrapCode, derivePasswordVerif
 type DeviceStatus = "PENDING" | "ACTIVE" | "REVOKED";
 type Device = { device_id: string; public_key_spki_b64url: string; status: DeviceStatus; key_version: number; enrolled_at?: number; revoked_at?: number };
 type Bootstrap = { bootstrap_id: string; code_sha256_hex: string; status: "ISSUED" | "CONSUMED" | "LOCKED"; expires_at: number; failed_attempts: number; consumed_by_principal_id?: string; consumed_at?: number };
+type RecoveryChallenge = { recovery_id: string; code_sha256_hex: string; principal_id: string; device_id: string; status: "ISSUED" | "CONSUMED" | "LOCKED"; expires_at: number; failed_attempts: number; consumed_at?: number };
 type Principal = { created_at?: number; principal_id: string; username_normalized: string; password_hash: string; password_salt_b64url: string; password_hash_iterations: number; status: "ACTIVE" | "DISABLED"; role: "ADMIN" | "GERANT" | "VENDEUR"; display_name: string; failed_login_attempts: number; locked_until: number | null };
 type Session = { session_id: string; token_sha256_hex: string; principal_id: string; device_id: string; created_at: number; expires_at: number; revoked_at: number | null; last_seen_at: number; device_key_version: number };
 type AuditEvent = { event_id: string; event_type: string; actor_principal_id: string | null; actor_device_id: string | null; target_device_id: string | null; outcome: string };
@@ -26,6 +27,8 @@ class FakeStatement {
     if (this.sql.includes("FROM security_audit_head")) return { last_event_hash: "0".repeat(64), last_sequence: 0 } as T;
     if (this.sql.includes("FROM security_audit_events")) return (this.db.auditEvents.get(String(v[0])) as T | undefined) ?? null;
     if (this.sql.includes("FROM device_registry")) return (this.db.devices.get(String(v[0])) as T | undefined) ?? null;
+    if (this.sql.includes("FROM admin_device_recovery_challenges")) return ([...this.db.recoveryChallenges.values()].find(x => x.code_sha256_hex === String(v[0])) as T | undefined) ?? null;
+    if (this.sql.includes("FROM auth_principals WHERE principal_id=?1 AND username_normalized")) return (this.db.principals.get(String(v[0]))?.username_normalized === String(v[1]) ? this.db.principals.get(String(v[0])) as T : null);
     if (this.sql.includes("FROM auth_login_throttles")) return (this.db.throttles.get(String(v[0])) as T | undefined) ?? null;
     if (this.sql.includes("FROM owner_bootstrap")) {
       const row = [...this.db.bootstraps.values()].find(x => x.code_sha256_hex === String(v[0]));
@@ -44,6 +47,14 @@ class FakeStatement {
   async run(): Promise<{ meta: { changes: number } }> {
     const v = this.values, sql = this.sql, now = Number(v[0]);
     if (sql.includes("INSERT INTO security_audit_events")) {
+      if (sql.includes("admin_device_recovery_challenges")) {
+        const challenge = this.db.recoveryChallenges.get(String(v[17]));
+        const session = this.db.sessions.get(String(v[19]));
+        const device = this.db.devices.get(String(v[4]));
+        if (!challenge || challenge.status !== "CONSUMED" || challenge.consumed_at !== Number(v[2]) ||
+            !session || session.device_id !== String(v[4]) || session.revoked_at !== null ||
+            session.expires_at <= Number(v[2]) || device?.status !== "ACTIVE") return { meta: { changes: 0 } };
+      }
       const event: AuditEvent = { event_id:String(v[0]), event_type:String(v[1]), actor_principal_id:v[3] == null ? null : String(v[3]), actor_device_id:v[4] == null ? null : String(v[4]), target_device_id:v[5] == null ? null : String(v[5]), outcome:String(v[7]) };
       this.db.auditEvents.set(event.event_id, event);
       return { meta: { changes: 1 } };
@@ -71,6 +82,13 @@ class FakeStatement {
     if (sql.includes("INSERT INTO auth_sessions")) {
       const principalId = String(v[2]), deviceId = String(v[3]);
       if (!this.db.principals.has(principalId) || this.db.devices.get(deviceId)?.status !== "ACTIVE") return { meta: { changes: 0 } };
+      if (sql.includes("admin_device_recovery_challenges")) {
+        const challenge = this.db.recoveryChallenges.get(String(v[7]));
+        if (!challenge || challenge.status !== "CONSUMED" || challenge.consumed_at !== Number(v[4]) ||
+            challenge.device_id !== deviceId || challenge.principal_id !== principalId ||
+            this.db.devices.get(deviceId)?.enrolled_at !== Number(v[4])) return { meta: { changes: 0 } };
+      }
+      if (this.db.sessions.has(String(v[0]))) return { meta: { changes: 0 } };
       const id = String(v[0]);
       this.db.sessions.set(id, { session_id:id, token_sha256_hex:String(v[1]), principal_id:principalId, device_id:deviceId, created_at:Number(v[4]), expires_at:Number(v[5]), last_seen_at:Number(v[4]), revoked_at:null, device_key_version:Number(v[6]) });
       return { meta: { changes: 1 } };
@@ -121,9 +139,30 @@ class FakeStatement {
       let count = 0; for (const s of this.db.sessions.values()) if (s.device_id === String(v[1]) && s.revoked_at === null) { s.revoked_at = Number(v[0]); count++; }
       return { meta: { changes: count } };
     }
+    if (sql.includes("UPDATE admin_device_recovery_challenges SET failed_attempts")) {
+      const challenge = this.db.recoveryChallenges.get(String(v[0]));
+      if (!challenge || challenge.status !== "ISSUED" || challenge.expires_at <= Number(v[1])) return { meta: { changes: 0 } };
+      challenge.failed_attempts = Math.min(5, challenge.failed_attempts + 1);
+      if (challenge.failed_attempts >= 5) challenge.status = "LOCKED";
+      return { meta: { changes: 1 } };
+    }
+    if (sql.includes("UPDATE admin_device_recovery_challenges SET status='CONSUMED'")) {
+      const challenge = this.db.recoveryChallenges.get(String(v[1]));
+      const principal = this.db.principals.get(String(v[3]));
+      const device = this.db.devices.get(String(v[4]));
+      if (!challenge || challenge.code_sha256_hex !== String(v[2]) || challenge.principal_id !== String(v[3]) ||
+          challenge.device_id !== String(v[4]) || challenge.status !== "ISSUED" || challenge.expires_at <= Number(v[0]) ||
+          challenge.failed_attempts >= 5 || principal?.role !== "ADMIN" || principal.status !== "ACTIVE" || device?.status !== "PENDING") return { meta: { changes: 0 } };
+      challenge.status = "CONSUMED"; challenge.consumed_at = Number(v[0]);
+      return { meta: { changes: 1 } };
+    }
     if (sql.includes("UPDATE device_registry SET status='ACTIVE'")) {
       const d = this.db.devices.get(String(v[1])); if (!d || d.status !== "PENDING") return { meta: { changes: 0 } };
-      d.status = "ACTIVE"; return { meta: { changes: 1 } };
+      if (sql.includes("admin_device_recovery_challenges")) {
+        const challenge = this.db.recoveryChallenges.get(String(v[2]));
+        if (!challenge || challenge.status !== "CONSUMED" || challenge.consumed_at !== Number(v[0]) || challenge.device_id !== String(v[1])) return { meta: { changes: 0 } };
+      }
+      d.status = "ACTIVE"; d.enrolled_at = Number(v[0]); return { meta: { changes: 1 } };
     }
     return { meta: { changes: 0 } };
   }
@@ -133,6 +172,7 @@ class FakeD1 {
   devices = new Map<string, Device>();
   nonces = new Set<string>();
   bootstraps = new Map<string, Bootstrap>();
+  recoveryChallenges = new Map<string, RecoveryChallenge>();
   principals = new Map<string, Principal>();
   sessions = new Map<string, Session>();
   throttles = new Map<string, { failed_attempts: number; locked_until: number | null }>();
@@ -146,13 +186,13 @@ class FakeD1 {
     const previous = this.batchTail;
     this.batchTail = new Promise<void>(resolve => { release = resolve; });
     await previous;
-    const snapshot = structuredClone({ devices:this.devices, bootstraps:this.bootstraps, principals:this.principals, sessions:this.sessions, throttles:this.throttles, grants:this.grants, auditEvents:this.auditEvents });
+    const snapshot = structuredClone({ devices:this.devices, bootstraps:this.bootstraps, recoveryChallenges:this.recoveryChallenges, principals:this.principals, sessions:this.sessions, throttles:this.throttles, grants:this.grants, auditEvents:this.auditEvents });
     try {
       const results = [];
       for (const statement of statements) results.push(await statement.run());
       return results;
     } catch (error) {
-      this.devices = snapshot.devices; this.bootstraps = snapshot.bootstraps; this.principals = snapshot.principals; this.sessions = snapshot.sessions; this.throttles = snapshot.throttles; this.grants = snapshot.grants; this.auditEvents = snapshot.auditEvents;
+      this.devices = snapshot.devices; this.bootstraps = snapshot.bootstraps; this.recoveryChallenges = snapshot.recoveryChallenges; this.principals = snapshot.principals; this.sessions = snapshot.sessions; this.throttles = snapshot.throttles; this.grants = snapshot.grants; this.auditEvents = snapshot.auditEvents;
       throw error;
     } finally { release(); }
   }
@@ -213,6 +253,113 @@ describe("Auth endpoint integration and transaction safety", () => {
     expect(f.db.sessions.size).toBe(1);
     expect([...f.db.sessions.values()][0].token_sha256_hex).not.toBe(body.session.accessToken);
     expect(salt.byteLength).toBe(16);
+  });
+
+  it("recovers only the exact pending device for the existing ADMIN and consumes the challenge once", async () => {
+    const f = await fixture("PENDING");
+    const principalId = "usr_recovery_admin";
+    const password = "Faneva-Admin-Strong-2026!";
+    const salt = generatePasswordSalt();
+    f.db.principals.set(principalId, {
+      principal_id: principalId, username_normalized: "owner.admin",
+      password_hash: await derivePasswordVerifier(password, salt),
+      password_salt_b64url: encodePasswordSalt(salt), password_hash_iterations: 100000,
+      status: "ACTIVE", role: "ADMIN", display_name: "Owner Admin",
+      failed_login_attempts: 0, locked_until: null,
+    });
+    f.db.grants.set(principalId, new Set(["A1", "A2", "A3", "A4", "A5"]));
+    const code = generateOwnerBootstrapCode();
+    const recoveryId = "recovery_0123456789abcdef0123456789abcdef";
+    const now = Math.floor(Date.now() / 1000);
+    f.db.recoveryChallenges.set(recoveryId, {
+      recovery_id: recoveryId, code_sha256_hex: await hashOwnerBootstrapCode(code),
+      principal_id: principalId, device_id: f.deviceId, status: "ISSUED",
+      expires_at: now + 900, failed_attempts: 0,
+    });
+
+    const response = await f.signed("/v1/auth/device-recovery", "POST", JSON.stringify({
+      recoveryCode: code, username: "owner.admin", password,
+    }));
+    expect(response.status, await response.clone().text()).toBe(200);
+    const body = await response.json() as { principal: { principalId: string; role: string; storeIds: string[] }; session: { accessToken: string; tokenType: string } };
+    expect(body.principal).toEqual({ principalId, role: "ADMIN", storeIds: ["A1", "A2", "A3", "A4", "A5"] });
+    expect(body.session.tokenType).toBe("Bearer");
+    expect(f.db.principals.size).toBe(1);
+    expect(f.db.devices.get(f.deviceId)?.status).toBe("ACTIVE");
+    expect(f.db.recoveryChallenges.get(recoveryId)?.status).toBe("CONSUMED");
+    expect(f.db.sessions.size).toBe(1);
+    expect([...f.db.sessions.values()][0].principal_id).toBe(principalId);
+    expect([...f.db.auditEvents.values()].map(e => e.event_type)).toContain("ADMIN_DEVICE_RECOVERY_COMPLETED");
+
+    const replay = await f.signed("/v1/auth/device-recovery", "POST", JSON.stringify({
+      recoveryCode: code, username: "owner.admin", password,
+    }));
+    expect(replay.status).toBe(401);
+    expect(f.db.sessions.size).toBe(1);
+    expect(f.db.principals.size).toBe(1);
+  });
+
+  it("locks an ADMIN recovery challenge after five wrong-password attempts", async () => {
+    const f = await fixture("PENDING");
+    const principalId = "usr_recovery_lock";
+    const salt = generatePasswordSalt();
+    f.db.principals.set(principalId, {
+      principal_id: principalId, username_normalized: "owner.admin",
+      password_hash: await derivePasswordVerifier("Faneva-Admin-Strong-2026!", salt),
+      password_salt_b64url: encodePasswordSalt(salt), password_hash_iterations: 100000,
+      status: "ACTIVE", role: "ADMIN", display_name: "Owner Admin",
+      failed_login_attempts: 0, locked_until: null,
+    });
+    f.db.grants.set(principalId, new Set(["A1"]));
+    const code = generateOwnerBootstrapCode();
+    const recoveryId = "recovery_abcdef0123456789abcdef0123456789";
+    const now = Math.floor(Date.now() / 1000);
+    f.db.recoveryChallenges.set(recoveryId, {
+      recovery_id: recoveryId, code_sha256_hex: await hashOwnerBootstrapCode(code),
+      principal_id: principalId, device_id: f.deviceId, status: "ISSUED",
+      expires_at: now + 900, failed_attempts: 0,
+    });
+    for (let i = 0; i < 5; i++) {
+      const response = await f.signed("/v1/auth/device-recovery", "POST", JSON.stringify({
+        recoveryCode: code, username: "owner.admin", password: "Wrong-Password-2026!",
+      }), String(i + 1).padStart(32, "0"));
+      expect(response.status).toBe(401);
+    }
+    expect(f.db.recoveryChallenges.get(recoveryId)?.failed_attempts).toBe(5);
+    expect(f.db.recoveryChallenges.get(recoveryId)?.status).toBe("LOCKED");
+    expect(f.db.devices.get(f.deviceId)?.status).toBe("PENDING");
+    expect(f.db.sessions.size).toBe(0);
+  });
+
+  it("rejects recovery when the challenge is bound to a different pending device", async () => {
+    const f = await fixture("PENDING");
+    const other = await f.createDevice("PENDING");
+    const principalId = "usr_recovery_wrong_device";
+    const salt = generatePasswordSalt();
+    const password = "Faneva-Admin-Strong-2026!";
+    f.db.principals.set(principalId, {
+      principal_id: principalId, username_normalized: "owner.admin",
+      password_hash: await derivePasswordVerifier(password, salt),
+      password_salt_b64url: encodePasswordSalt(salt), password_hash_iterations: 100000,
+      status: "ACTIVE", role: "ADMIN", display_name: "Owner Admin",
+      failed_login_attempts: 0, locked_until: null,
+    });
+    f.db.grants.set(principalId, new Set(["A1"]));
+    const code = generateOwnerBootstrapCode();
+    const recoveryId = "recovery_1234567890abcdef1234567890abcdef";
+    const now = Math.floor(Date.now() / 1000);
+    f.db.recoveryChallenges.set(recoveryId, {
+      recovery_id: recoveryId, code_sha256_hex: await hashOwnerBootstrapCode(code),
+      principal_id: principalId, device_id: f.deviceId, status: "ISSUED",
+      expires_at: now + 900, failed_attempts: 0,
+    });
+    const response = await other.signed("/v1/auth/device-recovery", "POST", JSON.stringify({
+      recoveryCode: code, username: "owner.admin", password,
+    }));
+    expect(response.status).toBe(401);
+    expect(f.db.recoveryChallenges.get(recoveryId)?.failed_attempts).toBe(0);
+    expect(f.db.devices.get(f.deviceId)?.status).toBe("PENDING");
+    expect(f.db.devices.get(other.deviceId)?.status).toBe("PENDING");
   });
 
   it("rejects an authenticated session after its device is revoked", async () => {
