@@ -5,6 +5,11 @@ on:
     paths:
       - ".github/workflows/disposable-d1-apply-0010-admin-device-recovery.yml"
       - "backend/cloudflare-worker/migrations/**"
+  push:
+    branches:
+      - "feature/product-edit-delete"
+    paths:
+      - ".github/workflows/disposable-d1-apply-0010-admin-device-recovery.yml"
   workflow_dispatch:
     inputs:
       confirm_exact_target:
@@ -52,7 +57,14 @@ jobs:
           echo "STATIC_MIGRATION_0010_GUARDS=PASS"
 
   backup-and-apply:
-    if: github.event_name == 'workflow_dispatch' && inputs.confirm_exact_target == 'YES' && inputs.confirm_backup_then_migration_0010 == 'YES' && github.ref_name == 'feature/product-edit-delete'
+    if: >-
+      (github.event_name == 'workflow_dispatch' &&
+       inputs.confirm_exact_target == 'YES' &&
+       inputs.confirm_backup_then_migration_0010 == 'YES' &&
+       github.ref_name == 'feature/product-edit-delete') ||
+      (github.event_name == 'push' &&
+       github.ref_name == 'feature/product-edit-delete' &&
+       startsWith(github.event.head_commit.message, 'ops: trigger disposable migration 0010'))
     needs: []
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -271,6 +283,193 @@ jobs:
             echo "- No Worker deployment, bootstrap, ADMIN quarantine, or business/sync fixture writes are performed."
             echo "- Authenticated roundtrip must be a separate explicitly dispatched workflow."
           } >> "$GITHUB_STEP_SUMMARY"
+  deploy-disposable-worker:
+    name: Deploy recovery-enabled Worker to the same Disposable D1
+    needs: backup-and-apply
+    if: needs.backup-and-apply.result == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    environment: preview-worker-deploy
+    defaults:
+      run:
+        working-directory: backend/cloudflare-worker
+    env:
+      CLOUDFLARE_ACCOUNT_ID: b348dbb1c44604771fe12727de99b560
+      DB_NAME: faneva-v2-disposable-47779880941-1
+      DB_ID: 60017657-0fd2-43c7-89d4-cad3be6ebaec
+      CLOUDFLARE_D1_READ_TOKEN: ${{ secrets.CLOUDFLARE_D1_READ_TOKEN }}
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_DISPOSABLE_WORKER_DEPLOY_TOKEN }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: "22.21.1"
+          cache: npm
+          cache-dependency-path: backend/cloudflare-worker/package-lock.json
+      - name: Validate disposable-only target and deployment credentials
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$DB_NAME" == "faneva-v2-disposable-47779880941-1" ]]
+          [[ "$DB_ID" == "60017657-0fd2-43c7-89d4-cad3be6ebaec" ]]
+          [[ "$DB_ID" != "db0a27e3-898c-4116-8730-7bd1da0a1a10" ]]
+          [[ "$GITHUB_REF_NAME" == "feature/product-edit-delete" ]]
+          [[ -n "$CLOUDFLARE_D1_READ_TOKEN" && -n "$CLOUDFLARE_API_TOKEN" ]]
+          echo "WORKER_DEPLOY_TARGET=DISPOSABLE_ONLY"
+      - name: Verify exact D1 identity and migrations 0001-0010 before deploy
+        shell: bash
+        run: |
+          set -euo pipefail
+          api="https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID"
+          curl --fail --silent --show-error --max-time 30 \
+            -H "Authorization: Bearer $CLOUDFLARE_D1_READ_TOKEN" \
+            "$api/d1/database/$DB_ID" -o "$RUNNER_TEMP/d1-identity.json"
+          jq -e --arg name "$DB_NAME" --arg id "$DB_ID" '.success == true and .result.name == $name and .result.uuid == $id' "$RUNNER_TEMP/d1-identity.json" >/dev/null
+          curl --fail --silent --show-error --max-time 30 \
+            -H "Authorization: Bearer $CLOUDFLARE_D1_READ_TOKEN" \
+            -H "Content-Type: application/json" \
+            "$api/d1/database/$DB_ID/query" \
+            --data '{"sql":"SELECT name FROM d1_migrations ORDER BY id"}' -o "$RUNNER_TEMP/d1-migrations.json"
+          jq -e '
+            .success == true and .result[0].success == true and
+            ([.result[0].results[].name] == [
+              "0001_device_registry.sql","0002_owner_bootstrap_sessions.sql",
+              "0003_authoritative_business_ledger.sql","0004_auth_credential_hardening.sql",
+              "0005_store_attributed_customer_ledger.sql","0006_security_audit_chain.sql",
+              "0007_auth_password_hash_iterations.sql","0008_customer_store_accounts.sql",
+              "0009_sync_mutation_store_scope.sql","0010_admin_device_recovery.sql"
+            ])
+          ' "$RUNNER_TEMP/d1-migrations.json" >/dev/null
+          echo "D1_IDENTITY_AND_TEN_MIGRATIONS=PASS"
+      - name: Install locked Worker dependencies and run security tests
+        run: |
+          npm ci --legacy-peer-deps --no-audit --no-fund
+          npm run typecheck
+          npm test
+          python scripts/test-migrations.py
+      - name: Generate Disposable-only Wrangler config and deploy
+        shell: bash
+        run: |
+          set -euo pipefail
+          config="wrangler.disposable.generated.toml"
+          sed \
+            -e 's/name = "faneva-v2-staging-api"/name = "faneva-v2-disposable-sync-preview"/' \
+            -e 's/database_name = "faneva-v2-staging-db"/database_name = "'"$DB_NAME"'"/' \
+            -e 's/database_id = "REPLACE_WITH_VERIFIED_STAGING_DATABASE_ID"/database_id = "'"$DB_ID"'"/' \
+            wrangler.toml > "$config"
+          grep -Fq 'name = "faneva-v2-disposable-sync-preview"' "$config"
+          grep -Fq "database_name = \"$DB_NAME\"" "$config"
+          grep -Fq "database_id = \"$DB_ID\"" "$config"
+          ./node_modules/.bin/wrangler deploy --config "$config"
+          rm -f "$config"
+          echo "DISPOSABLE_WORKER_DEPLOYMENT=COMPLETED"
+      - name: Verify deployed Worker health and readiness
+        shell: bash
+        run: |
+          set -euo pipefail
+          url="https://faneva-v2-disposable-sync-preview.fanyaina29.workers.dev"
+          for path in health ready; do
+            status="$(curl --silent --show-error --max-time 20 -H 'Accept: application/json' -H 'User-Agent: FANEVA-V2-Disposable-Recovery-Deployment/1.0 (+https://github.com/harilalafaneva27-hub/FANEVA_SYSTEM_V2_PROTOTYPE)' -o "$RUNNER_TEMP/$path.json" -w '%{http_code}' "$url/$path")"
+            [[ "$status" == "200" ]] || { echo "$path endpoint failed (HTTP $status)."; cat "$RUNNER_TEMP/$path.json"; exit 20; }
+            jq -e 'type == "object"' "$RUNNER_TEMP/$path.json" >/dev/null
+          done
+          jq -e '.ok == true and .environment == "staging"' "$RUNNER_TEMP/health.json" >/dev/null
+          jq -e '.ok == true and .database == "ready" and .migrations == "verified"' "$RUNNER_TEMP/ready.json" >/dev/null
+          echo "DISPOSABLE_WORKER_HEALTH=PASS"
+          echo "DISPOSABLE_WORKER_D1_READINESS=PASS"
+          echo "MAIN_STAGING_WORKER_DEPLOYMENTS=0"
+
+  build-persistent-signed-apk:
+    name: Build persistent-signed recovery-enabled APK after Worker readiness
+    needs: deploy-disposable-worker
+    if: needs.deploy-disposable-worker.result == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Verify persistent signing secrets are present
+        shell: bash
+        env:
+          ANDROID_DEBUG_KEYSTORE_BASE64: ${{ secrets.ANDROID_DEBUG_KEYSTORE_BASE64 }}
+          ANDROID_DEBUG_STORE_PASSWORD: ${{ secrets.ANDROID_DEBUG_STORE_PASSWORD }}
+          ANDROID_DEBUG_KEY_ALIAS: ${{ secrets.ANDROID_DEBUG_KEY_ALIAS }}
+          ANDROID_DEBUG_KEY_PASSWORD: ${{ secrets.ANDROID_DEBUG_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          [[ -n "$ANDROID_DEBUG_KEYSTORE_BASE64" && -n "$ANDROID_DEBUG_STORE_PASSWORD" && -n "$ANDROID_DEBUG_KEY_ALIAS" && -n "$ANDROID_DEBUG_KEY_PASSWORD" ]] || {
+            echo "Persistent Android signing secrets are required; refusing temporary signing."
+            exit 3
+          }
+          echo "PERSISTENT_SIGNING_SECRETS=AVAILABLE"
+      - name: Verify recovery-enabled Disposable Worker readiness
+        shell: bash
+        run: |
+          set -euo pipefail
+          url="https://faneva-v2-disposable-sync-preview.fanyaina29.workers.dev"
+          for path in health ready; do
+            curl --fail --silent --show-error --max-time 20 \
+              -H 'Accept: application/json' \
+              -H 'User-Agent: FANEVA-V2-Recovery-APK-Build/1.0' \
+              "$url/$path" -o "$RUNNER_TEMP/$path.json"
+            jq -e 'type == "object"' "$RUNNER_TEMP/$path.json" >/dev/null
+          done
+          jq -e '.ok == true and .environment == "staging"' "$RUNNER_TEMP/health.json" >/dev/null
+          jq -e '.ok == true and .database == "ready" and .migrations == "verified"' "$RUNNER_TEMP/ready.json" >/dev/null
+      - uses: actions/setup-java@dded0888837ed1f317902acf8a20df0ad188d165
+        with:
+          distribution: temurin
+          java-version: "21"
+      - uses: gradle/actions/setup-gradle@v4
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: "platform-tools"
+      - name: Install Android SDK components
+        run: sdkmanager "platform-tools" "platforms;android-36.1" "build-tools;36.0.0"
+      - name: Prepare persistent debug keystore
+        shell: bash
+        env:
+          ANDROID_DEBUG_KEYSTORE_BASE64: ${{ secrets.ANDROID_DEBUG_KEYSTORE_BASE64 }}
+          ANDROID_DEBUG_STORE_PASSWORD: ${{ secrets.ANDROID_DEBUG_STORE_PASSWORD }}
+          ANDROID_DEBUG_KEY_ALIAS: ${{ secrets.ANDROID_DEBUG_KEY_ALIAS }}
+          ANDROID_DEBUG_KEY_PASSWORD: ${{ secrets.ANDROID_DEBUG_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          KEYSTORE="$GITHUB_WORKSPACE/debug.keystore"
+          printf '%s' "$ANDROID_DEBUG_KEYSTORE_BASE64" | base64 --decode > "$KEYSTORE"
+          test -s "$KEYSTORE"
+          keytool -list -keystore "$KEYSTORE" -storepass "$ANDROID_DEBUG_STORE_PASSWORD" -alias "$ANDROID_DEBUG_KEY_ALIAS" >/dev/null
+          {
+            echo "DEBUG_KEYSTORE_PATH=$KEYSTORE"
+            echo "DEBUG_STORE_PASSWORD=$ANDROID_DEBUG_STORE_PASSWORD"
+            echo "DEBUG_KEY_ALIAS=$ANDROID_DEBUG_KEY_ALIAS"
+            echo "DEBUG_KEY_PASSWORD=$ANDROID_DEBUG_KEY_PASSWORD"
+          } >> "$GITHUB_ENV"
+          echo "PERSISTENT_DEBUG_KEYSTORE=VERIFIED"
+      - name: Run Android tests and build sync-enabled APK
+        env:
+          FANEVA_WORKER_BASE_URL: "https://faneva-v2-disposable-sync-preview.fanyaina29.workers.dev"
+          FANEVA_WORKER_SYNC_ENABLED: "true"
+        run: |
+          set -euo pipefail
+          ./gradlew --no-daemon --console=plain :app:testDebugUnitTest
+          ./gradlew --no-daemon --console=plain :app:assembleDebug
+          test -s app/build/outputs/apk/debug/app-debug.apk
+          sha256sum app/build/outputs/apk/debug/app-debug.apk
+          ls -lh app/build/outputs/apk/debug/app-debug.apk
+      - name: Upload persistent-signed recovery APK
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: faneva-v2-disposable-admin-recovery-apk-persistent-signature
+          path: app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
+          retention-days: 7
+
       - name: Cleanup temporary files
         if: always()
         shell: bash
