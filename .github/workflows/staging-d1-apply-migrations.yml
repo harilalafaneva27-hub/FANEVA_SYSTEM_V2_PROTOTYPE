@@ -200,6 +200,27 @@ jobs:
           )]
           if not table_names or any(not re.fullmatch(r"[A-Za-z0-9_]+", name) for name in table_names):
               raise SystemExit("Backup table inventory is empty or contains an unexpected identifier.")
+          inventory_request = urllib.request.Request(
+              "https://api.cloudflare.com/client/v4/accounts/" +
+              os.environ["CLOUDFLARE_ACCOUNT_ID"] + "/d1/database/" +
+              os.environ["FANEVA_V2_STAGING_D1_ID"] + "/query",
+              data=json.dumps({
+                  "sql": "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' AND name NOT LIKE '_cf_%' ORDER BY name",
+                  "params": [],
+              }).encode("utf-8"),
+              headers={
+                  "Authorization": "Bearer " + os.environ["CLOUDFLARE_D1_READ_TOKEN"],
+                  "Content-Type": "application/json",
+              },
+              method="POST",
+          )
+          with urllib.request.urlopen(inventory_request, timeout=30) as response:
+              inventory_body = json.loads(response.read().decode("utf-8"))
+          if inventory_body.get("success") is not True or len(inventory_body.get("result", [])) != 1 or inventory_body["result"][0].get("success") is not True:
+              raise SystemExit("Live D1 table inventory comparison failed.")
+          live_table_names = sorted(row["name"] for row in inventory_body["result"][0].get("results", []))
+          if live_table_names != sorted(table_names):
+              raise SystemExit("Encrypted backup table inventory differs from live D1.")
           union_sql = " UNION ALL ".join(
               "SELECT '" + name + "' AS table_name, COUNT(1) AS row_count FROM \"" + name + "\""
               for name in table_names
