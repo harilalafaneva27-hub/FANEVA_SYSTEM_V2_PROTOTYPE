@@ -1,0 +1,185 @@
+name: FANEVA V2 Staging D1 Backup vs Live Exact Read-Only Comparison
+
+on:
+  workflow_dispatch:
+    inputs:
+      backup_run_id:
+        description: "Verified encrypted backup run ID (48965913600)"
+        required: true
+        type: string
+      confirmation:
+        description: "Type COMPARE_FANEVA_V2_STAGING_BACKUP_READ_ONLY exactly"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: faneva-v2-staging-d1-backup-live-readonly-compare
+  cancel-in-progress: false
+
+jobs:
+  compare:
+    name: Compare encrypted backup with fresh live D1 export (read only)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    environment: faneva-v2-staging
+    defaults:
+      run:
+        working-directory: backend/cloudflare-worker
+    env:
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_D1_READ_TOKEN }}
+      CLOUDFLARE_D1_READ_TOKEN: ${{ secrets.CLOUDFLARE_D1_READ_TOKEN }}
+      CLOUDFLARE_ACCOUNT_ID: ${{ vars.FANEVA_V2_STAGING_ACCOUNT_ID }}
+      FANEVA_V2_STAGING_D1_ID: ${{ vars.FANEVA_V2_STAGING_D1_ID }}
+      FANEVA_V2_BACKUP_PASSPHRASE: ${{ secrets.FANEVA_V2_BACKUP_PASSPHRASE }}
+      BACKUP_RUN_ID: ${{ inputs.backup_run_id }}
+      CONFIRMATION: ${{ inputs.confirmation }}
+    steps:
+      - name: Checkout exact comparison source
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - name: Validate exact source, target, backup and read-only credentials
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_REF_NAME" == "feature/product-edit-delete" ]]
+          [[ "$(git rev-parse HEAD)" == "$GITHUB_SHA" ]]
+          [[ "$BACKUP_RUN_ID" == "48965913600" ]]
+          [[ "$CONFIRMATION" == "COMPARE_FANEVA_V2_STAGING_BACKUP_READ_ONLY" ]]
+          [[ "$FANEVA_V2_STAGING_D1_ID" == "db0a27e3-898c-4116-8730-7bd1da0a1a10" ]]
+          [[ "$CLOUDFLARE_ACCOUNT_ID" == "b348dbb1c44604771fe12727de99b560" ]]
+          : "${CLOUDFLARE_D1_READ_TOKEN:?Missing D1 Read credential}"
+          : "${FANEVA_V2_BACKUP_PASSPHRASE:?Missing protected backup passphrase}"
+          (( ${#FANEVA_V2_BACKUP_PASSPHRASE} >= 32 ))
+          echo "EXACT_SOURCE_TARGET_AND_READ_ONLY_CREDENTIALS=PASS"
+
+      - name: Install pinned comparison tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes gnupg
+          npm install --global wrangler@4.168.0
+
+      - name: Validate exact-content comparator and regression tests
+        run: |
+          python3 -m py_compile scripts/compare_d1_exports.py
+          python3 -m unittest -v scripts/test_compare_d1_exports.py
+
+      - name: Verify selected backup run and artifact
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          api="https://api.github.com/repos/$GITHUB_REPOSITORY"
+          curl --fail --silent --show-error             -H "Authorization: Bearer $GH_TOKEN"             -H "Accept: application/vnd.github+json"             "$api/actions/runs/$BACKUP_RUN_ID" -o "$RUNNER_TEMP/backup-run.json"
+          jq -e '
+            .id == 48965913600 and
+            .head_sha == "4628cf32a37e46c6e3291e529ba4e9ea6a2113c1" and
+            .head_branch == "feature/product-edit-delete" and
+            .event == "workflow_dispatch" and .conclusion == "success" and
+            .path == ".github/workflows/staging-d1-backup.yml"
+          ' "$RUNNER_TEMP/backup-run.json" >/dev/null
+          curl --fail --silent --show-error             -H "Authorization: Bearer $GH_TOKEN"             -H "Accept: application/vnd.github+json"             "$api/actions/runs/$BACKUP_RUN_ID/artifacts" -o "$RUNNER_TEMP/backup-artifacts.json"
+          jq -e '
+            [.artifacts[] | select(
+              .name == "faneva-v2-staging-d1-encrypted-backup-48965913600" and
+              .expired == false and .size_in_bytes > 0
+            )] | length == 1
+          ' "$RUNNER_TEMP/backup-artifacts.json" >/dev/null
+          echo "BACKUP_RUN_AND_ENCRYPTED_ARTIFACT_IDENTITY=PASS"
+
+      - name: Verify maintenance mode before comparison
+        shell: bash
+        run: |
+          set -euo pipefail
+          status="$(curl --silent --show-error -o "$RUNNER_TEMP/maintenance-before.json" -w '%{http_code}'             "https://faneva-v2-staging-api.fanyaina29.workers.dev/health")"
+          [[ "$status" == "200" ]]
+          jq -e '.ok == true and .maintenanceMode == true' "$RUNNER_TEMP/maintenance-before.json" >/dev/null
+          echo "STAGING_MAINTENANCE_MODE_BEFORE_COMPARISON=PASS"
+
+      - name: Download only the verified encrypted backup artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: faneva-v2-staging-d1-encrypted-backup-48965913600
+          run-id: 48965913600
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          repository: ${{ github.repository }}
+          path: ${{ runner.temp }}/faneva-v2-backup-artifact
+
+      - name: Verify backup identity, checksum and AES256 decryption
+        shell: bash
+        run: |
+          set -euo pipefail
+          backup_dir="$RUNNER_TEMP/faneva-v2-backup-artifact"
+          umask 077
+          printf '%s' "$FANEVA_V2_BACKUP_PASSPHRASE" > "$RUNNER_TEMP/backup-passphrase"
+          expected="$(printf '%s\n' 'faneva-v2-staging-db.sql.gpg' 'IDENTITY.txt' 'SHA256SUMS' | sort)"
+          actual="$(find "$backup_dir" -maxdepth 1 -type f -printf '%f\n' | sort)"
+          [[ "$actual" == "$expected" ]]
+          grep -Fxq "D1_BACKUP_NAME=faneva-v2-staging-db" "$backup_dir/IDENTITY.txt"
+          grep -Fxq "D1_BACKUP_ID=$FANEVA_V2_STAGING_D1_ID" "$backup_dir/IDENTITY.txt"
+          grep -Fxq "ENCRYPTION=GPG_AES256" "$backup_dir/IDENTITY.txt"
+          (cd "$backup_dir" && sha256sum --check SHA256SUMS)
+          gpg --batch --yes --no-tty --pinentry-mode loopback             --passphrase-file "$RUNNER_TEMP/backup-passphrase"             --decrypt --output "$RUNNER_TEMP/backup.sql" "$backup_dir/faneva-v2-staging-db.sql.gpg"
+          test -s "$RUNNER_TEMP/backup.sql"
+          echo "BACKUP_IDENTITY_CHECKSUM_AND_DECRYPTION=PASS"
+
+      - name: Create ephemeral Wrangler config with exact protected D1 UUID
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - "$PWD/wrangler.toml" "$RUNNER_TEMP/wrangler.compare.toml" "$FANEVA_V2_STAGING_D1_ID" <<'PY'
+          import pathlib, sys, uuid
+          source, target, database_id = sys.argv[1:]
+          if str(uuid.UUID(database_id)) != database_id:
+              raise SystemExit("Non-canonical staging D1 UUID.")
+          content = pathlib.Path(source).read_text(encoding="utf-8")
+          placeholder = 'database_id = "REPLACE_WITH_VERIFIED_STAGING_DATABASE_ID"'
+          if content.count(placeholder) != 1:
+              raise SystemExit("Expected exactly one fail-closed D1 UUID placeholder.")
+          rendered = content.replace(placeholder, f'database_id = "{database_id}"')
+          if "REPLACE_WITH_VERIFIED_STAGING_DATABASE_ID" in rendered:
+              raise SystemExit("Unresolved D1 UUID placeholder.")
+          pathlib.Path(target).write_text(rendered, encoding="utf-8")
+          PY
+
+      - name: Export fresh live D1 snapshot with D1 Read token
+        shell: bash
+        run: |
+          set -euo pipefail
+          wrangler d1 export faneva-v2-staging-db --remote             --output "$RUNNER_TEMP/live.sql" --config "$RUNNER_TEMP/wrangler.compare.toml"
+          test -s "$RUNNER_TEMP/live.sql"
+          echo "FRESH_LIVE_D1_READ_ONLY_EXPORT=PASS"
+
+      - name: Compare every table schema and row content without logging row data
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 scripts/compare_d1_exports.py "$RUNNER_TEMP/backup.sql" "$RUNNER_TEMP/live.sql"
+
+      - name: Verify maintenance mode remains enabled
+        shell: bash
+        run: |
+          set -euo pipefail
+          status="$(curl --silent --show-error -o "$RUNNER_TEMP/maintenance-after.json" -w '%{http_code}'             "https://faneva-v2-staging-api.fanyaina29.workers.dev/health")"
+          [[ "$status" == "200" ]]
+          jq -e '.ok == true and .maintenanceMode == true' "$RUNNER_TEMP/maintenance-after.json" >/dev/null
+          echo "STAGING_MAINTENANCE_MODE_AFTER_COMPARISON=PASS"
+          echo "D1_WRITE_OR_MIGRATION_COMMANDS_EXECUTED=NONE"
+
+      - name: Cleanup plaintext backup and temporary secrets
+        if: always()
+        shell: bash
+        run: |
+          set -euo pipefail
+          rm -f "$RUNNER_TEMP/backup-passphrase" "$RUNNER_TEMP/backup.sql" "$RUNNER_TEMP/live.sql"
+          rm -f "$RUNNER_TEMP/wrangler.compare.toml" "$RUNNER_TEMP/backup-run.json"
+          rm -f "$RUNNER_TEMP/backup-artifacts.json" "$RUNNER_TEMP/maintenance-before.json"
+          rm -f "$RUNNER_TEMP/maintenance-after.json"
+          rm -rf "$RUNNER_TEMP/faneva-v2-backup-artifact"
