@@ -1,121 +1,110 @@
-# ADMIN Device Recovery — Security Contract (Design Only)
+# ADMIN Device Recovery — Implemented Security Contract
 
-Status: design proposal. This document does not implement an endpoint, migration, issuer, Android UI, or deployment.
+Status: **implemented in repository; migration 0010 applied to Main Staging**. This document records the current code and schema, not a claim that a real Android recovery has been completed. No recovery code has been issued for Main Staging, and no device enrollment or recovery operation is authorized by this document.
 
 ## 1. Objective and non-goals
 
-Recover access to the one existing ACTIVE ADMIN principal after Android Keystore loss/reinstallation, by activating one newly enrolled PENDING device and creating a session for that same principal.
+Recover access to the one existing ACTIVE ADMIN principal after Android Keystore loss/reinstallation by activating one newly enrolled PENDING device and creating a session for that same principal.
 
-This flow MUST NOT:
+The flow MUST NOT:
 - create, rename, disable, or replace an ADMIN principal;
-- reuse Owner Bootstrap or weaken its one-time first-ADMIN invariant;
+- reuse Owner Bootstrap or weaken its first-ADMIN invariant;
 - activate an arbitrary PENDING device;
 - accept a device ID supplied only in an unsigned body;
-- enable login before the device is ACTIVE;
-- touch Main Staging during development or validation.
+- revoke existing ADMIN sessions or devices;
+- touch Main Staging for recovery issuance or testing without separate explicit authorization.
 
-## 2. Evidence motivating the flow
+## 2. Implemented components
 
-- Device IDs are derived from the P-256 public-key fingerprint.
-- Enrollment verifies proof of possession and inserts a device as PENDING.
-- Login and session validation require an ACTIVE device.
-- Existing device approval requires a valid session from a different ACTIVE ADMIN device; the Android UI has no device-approval screen.
-- Owner Bootstrap is first-ADMIN-only and its issuer refuses when an ACTIVE ADMIN already exists.
+- D1 migration: `migrations/0010_admin_device_recovery.sql`, applied to Main Staging through its separately authorized protected migration workflow.
+- Worker endpoint: `POST /v1/auth/device-recovery` in `src/auth.ts`.
+- Disposable-only issuer: `scripts/issue-admin-device-recovery-disposable.mjs`.
+- Issuer tests: `scripts/issue-admin-device-recovery-disposable.test.mjs`.
+- Android repository: `WorkerBackedAuthRepository.recoverAdminDevice()`.
+- Android gateway: `SignedWorkerAuthGateway.recoverAdminDevice()`.
+- Android composition: `MainActivity` constructs the signed gateway only when `WORKER_SYNC_ENABLED` is true and a nonblank Worker base URL is configured.
+- Worker integration and Android repository tests cover recovery behavior and separation from Owner Bootstrap.
 
-Therefore a newly installed app cannot self-approve through ordinary login or first-owner bootstrap.
+The Android path is wired in application composition. This does not by itself prove that a currently installed APK has been built with the intended Worker URL, that the target device is enrolled, or that a live recovery has succeeded.
 
-## 3. Proposed state machine
+## 3. State machine and protocol
 
 `UNENROLLED -> PENDING -> ACTIVE`
 
-1. Android explicitly enrolls its newly generated Keystore key. This is a D1 write and must be separately authorized by the operator.
-2. An operator-run, interactive recovery issuer verifies the exact Disposable D1 identity, exact Worker DB binding, exactly one ACTIVE ADMIN, and the exact target device in PENDING state.
-3. The issuer generates 32 cryptographically random bytes, stores only SHA-256(code), and binds the challenge to the existing ADMIN principal ID and exact pending device ID. Proposed TTL: 15 minutes; maximum attempts: 5; single use.
-4. The raw code is displayed only in an interactive terminal, never in CI output, GitHub inputs, chat, logs, source, or telemetry.
-5. Android submits the code, existing ADMIN username and password, signed by the pending device's P-256 key.
-6. Worker verifies proof of possession, challenge status/expiry/attempt count, exact device binding, exact ACTIVE ADMIN principal binding, and PBKDF2 password verifier.
-7. On success, one atomic D1 batch consumes the challenge, activates only that PENDING device, creates a session bound to its key version, and appends an immutable security audit event.
-8. Android stores the returned session and proceeds to the normal authenticated app.
+1. Android explicitly enrolls its newly generated P-256 Keystore key; the Worker records the device as PENDING.
+2. An operator-only issuer creates a challenge against the exact pinned Disposable D1 and its exact Worker DB binding.
+3. The issuer generates 32 cryptographically random bytes (43-character base64url), stores only the SHA-256 hex digest, and binds the challenge to the existing ACTIVE ADMIN principal and exact PENDING device. TTL is 900 seconds; maximum failed attempts is five.
+4. The raw code is shown once in an interactive terminal only; it must never be pasted into chat, GitHub, CI output, logs, source, or screenshots.
+5. Android sends the recovery code, existing ADMIN username and password in a request signed by the PENDING device's P-256 key.
+6. Worker verifies device proof, nonce uniqueness, challenge state/expiry/attempts, exact device binding, exact ACTIVE ADMIN principal binding, and the existing PBKDF2 password verifier.
+7. A guarded D1 batch consumes the challenge, activates only the bound PENDING device, creates a session for the same ADMIN and device key version, and appends the security audit event.
+8. Android stores the returned server session through its encrypted session credential path.
 
-## 4. Challenge data constraints
+## 4. Database constraints and actual cardinality
 
-A new migration may add a `device_recovery_challenges` table with:
-- opaque challenge ID primary key;
-- unique 64-character SHA-256 digest only (never plaintext code);
-- exact ADMIN principal foreign key;
-- exact target device foreign key;
-- status constrained to ISSUED / CONSUMED / LOCKED / EXPIRED;
-- issued_at, expires_at, failed_attempts constrained to 0..5;
-- consumed_at and consumed_by_device_id, consistent with status;
-- a uniqueness rule preventing multiple outstanding challenges for the same target device.
+Migration 0010 creates `admin_device_recovery_challenges` with:
+- opaque recovery ID primary key;
+- unique 64-character SHA-256 digest only;
+- foreign keys to the existing ADMIN principal and target device;
+- status constrained to ISSUED / CONSUMED / LOCKED;
+- issued_at, expires_at, failed_attempts constrained by checks, with a fixed 900-second lifetime;
+- consumed_at consistent with CONSUMED status.
 
-Do not store the password, session token, raw recovery code, or public-key private material in this table.
+**Important actual schema behavior:** the partial unique index `idx_admin_device_recovery_single_issued` is on `status` where `status='ISSUED'`. It permits only **one outstanding ISSUED challenge globally per D1**, not one per target device. The issuer also checks for any existing ISSUED challenge. A new issuance first locks expired ISSUED challenges, then inserts the new challenge. This global cardinality is intentional in the current implementation and must not be documented as per-device uniqueness.
 
-## 5. Endpoint contract
+Never store the password, session token, raw recovery code, or private key material in this table.
 
-Proposed route: `POST /v1/auth/device-recovery`.
+## 5. Worker endpoint security contract
 
 - Accept only a signed request from a PENDING device.
-- Require bounded JSON body and strict field validation.
-- Verify username maps to the challenge's bound ADMIN principal; do not permit principal selection by request body.
-- Verify password using the existing PBKDF2 parameters and constant-time digest comparison.
-- For wrong password or invalid attempt on a known challenge, increment the challenge's global attempt counter atomically; lock at five.
-- Return a generic failure for invalid/expired/consumed/wrong-device challenges; do not reveal whether a username or challenge exists.
-- Success transaction must conditionally consume the challenge, conditionally activate the exact PENDING device, create a session bound to the same device/key_version, and append `ADMIN_DEVICE_RECOVERY_COMPLETED` to the append-only audit chain.
-- If any guarded batch step fails, return conflict and issue no session. Verify all expected changes and audit persistence before returning a bearer token.
-- Never revoke the existing ADMIN's other sessions or devices as a side effect.
+- Enforce bounded request body and strict field validation.
+- Resolve username only against the challenge's bound existing ACTIVE ADMIN principal; the request cannot select a principal.
+- Verify password using the stored PBKDF2 parameters and constant-time digest comparison.
+- Increment the challenge's failed-attempt counter for an incorrect ADMIN credential; lock at five.
+- Reject invalid, expired, consumed, locked, or wrong-device challenges without exposing whether the challenge or username exists.
+- Conditionally consume the challenge, activate only its exact PENDING device, create a session bound to the same principal/device/key version, and append `ADMIN_DEVICE_RECOVERY_COMPLETED`.
+- Verify the guarded batch results and persisted audit event before returning a bearer token.
+- Do not create another ADMIN and do not revoke existing ADMIN sessions/devices.
 
-## 6. Issuer requirements
+## 6. Disposable-only issuer safeguards
 
-A separate interactive Disposable-only issuer is required; do not extend or weaken the first-owner bootstrap issuer.
+The issuer is a separate operator-run utility and is hard-pinned to:
+- D1 UUID `60017657-0fd2-43c7-89d4-cad3be6ebaec`;
+- D1 name `faneva-v2-disposable-47779880941-1`;
+- Worker `faneva-v2-disposable-sync-preview`;
+- Worker D1 binding `DB` pointing to that exact UUID.
 
-Before any write, it must:
-- verify the exact Disposable D1 UUID and name;
-- verify the Disposable Worker has DB bound to that exact D1;
-- verify exactly one ACTIVE ADMIN exists;
-- verify the requested target device exists and is PENDING;
-- verify no unexpired challenge already exists for that target;
-- require an exact typed confirmation string.
+It also verifies exactly one ACTIVE ADMIN and the exact target device in PENDING state. It requires the exact typed confirmation `ISSUE_DISPOSABLE_ADMIN_DEVICE_RECOVERY` before making any Cloudflare request. It refuses non-TTY or CI execution, and displays the raw code only after successful insertion. It must never be repointed to Main Staging or an unknown D1.
 
-The issuer must use scoped credentials, write only the challenge digest and metadata, and display the raw code only when stdin/stdout are TTY and CI is not active. It must refuse Main Staging and every unknown D1 identity.
+The issuer uses a Disposable D1 credential with write capability because challenge insertion and expiry-locking are D1 writes. It must be run only after a separate explicit operator authorization for Disposable D1 enrollment/issuance.
 
-## 7. Required tests before any live use
+## 7. Test coverage and remaining verification
 
-Worker unit/integration tests:
-- valid recovery activates only the bound PENDING device and creates a session for the same existing ADMIN;
-- no second ADMIN is created;
-- wrong password, wrong device, wrong principal, invalid format, expired, consumed, locked, and replayed code are rejected;
-- concurrent submissions cannot consume the same challenge twice;
-- attempts are global to the challenge and lock exactly at the configured limit;
-- no token/session is returned if activation, challenge consumption, or audit persistence fails;
-- existing device/session state is unchanged except for the newly activated device and new session;
-- signed request nonce replay remains rejected.
+Repository tests cover:
+- recovery of only the exact bound PENDING device for the existing ADMIN;
+- one-time consumption and concurrent race behavior;
+- five-attempt lockout and wrong-device rejection;
+- separation from Owner Bootstrap and no local-auth fallback;
+- exact Disposable D1 identity and Worker binding checks;
+- issuer refusal without the exact typed confirmation and before network calls;
+- refusal of non-pinned D1 identity;
+- raw code digest-only persistence and exclusion of the plaintext code from SQL request bodies.
 
-Issuer tests:
-- exact D1 identity and Worker binding required;
-- zero or multiple ACTIVE ADMIN rows refuse issuance;
-- non-PENDING or unknown device refuses issuance;
-- duplicate outstanding challenge refuses issuance;
-- raw code is absent from SQL parameters and persisted rows;
-- non-interactive/CI execution never prints the code;
-- all non-Disposable identities refuse before writes.
+Still required before declaring end-to-end recovery complete:
+- execute issuer tests in CI and inspect their results;
+- deploy the recovery-capable Worker to Disposable only, after separate deployment authorization;
+- separately authorize and perform enrollment of the test Android device on Disposable;
+- separately authorize issuance of a Disposable recovery challenge;
+- verify device activation, principal/session binding, audit persistence, and real Android login.
 
-Android tests:
-- recovery UI is distinct from Owner Bootstrap;
-- password and code are not logged or persisted;
-- success stores only the returned session using the existing secure credential path;
-- failure preserves the pending state and offers no automatic bootstrap fallback.
+## 8. Release and safety gates
 
-## 8. Release gates
-
-1. Implement migration, Worker route, issuer, and automated tests on a feature branch.
-2. Run all CI, static security checks, migration tests, and mocked issuer tests.
+1. Keep all development and automated tests on feature branches with mocked issuer API calls.
+2. Run CI, static security checks, migration tests, Worker integration tests, and issuer tests.
 3. Review the complete diff and threat model.
-4. Deploy only to the Disposable Worker after explicit deployment authorization.
-5. Only after that, separately request authorization to enroll the Huawei device and issue a challenge against the Disposable D1.
-6. Verify device status, principal/session binding, audit event, and real Android login.
-7. Main Staging remains untouched until the user explicitly authorizes a separate promotion plan.
+4. Deploy to Disposable Worker only after explicit deployment authorization.
+5. Obtain separate authorization before any Android device enrollment or recovery challenge issuance on Disposable.
+6. Obtain separate authorization for any Main Staging recovery action or normal Worker deployment.
+7. Keep Main Staging Maintenance Mode enabled until the operator explicitly authorizes disabling it.
 
-## 9. Current safety boundary
-
-This design-only PR must not run a D1 write, migration, Worker deployment, APK installation, or device enrollment. V1 remains completely untouched.
+V1 production APK and data remain untouched. This contract update and its code-only PR do not run a D1 write, migration, Worker deployment, APK installation, device enrollment, or recovery issuance.

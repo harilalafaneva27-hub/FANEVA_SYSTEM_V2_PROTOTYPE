@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {
   EXPECTED_DISPOSABLE_D1_ID, EXPECTED_DISPOSABLE_D1_NAME,
-  generateRecoveryCode, hashRecoveryCode, issueAdminDeviceRecovery,
+  REQUIRED_ISSUER_CONFIRMATION, generateRecoveryCode, hashRecoveryCode, issueAdminDeviceRecovery,
 } from "./issue-admin-device-recovery-disposable.mjs";
 
 const accountId = "b348dbb1c44604771fe12727de99b560";
@@ -16,9 +16,20 @@ test("recovery code is 256-bit base64url and only its digest is stored", async (
   assert.notEqual(digest, code);
 });
 
+test("issuer requires the exact typed confirmation before any Cloudflare request", async () => {
+  let calls = 0;
+  await assert.rejects(() => issueAdminDeviceRecovery({
+    confirmation: "yes", d1Token: "d1", workerReadToken: "worker", accountId,
+    databaseId: EXPECTED_DISPOSABLE_D1_ID, targetDeviceId, adminUsername: "admin",
+    fetchImpl: async () => { calls++; throw new Error("must not be called"); },
+  }), /TYPED_CONFIRMATION_REQUIRED/);
+  assert.equal(calls, 0);
+});
+
 test("issuer refuses a non-pinned D1 before making network calls", async () => {
   let calls = 0;
   await assert.rejects(() => issueAdminDeviceRecovery({
+    confirmation: REQUIRED_ISSUER_CONFIRMATION,
     d1Token: "d1", workerReadToken: "worker", accountId,
     databaseId: "not-the-disposable-db", targetDeviceId, adminUsername: "admin",
     fetchImpl: async () => { calls++; throw new Error("must not be called"); },
@@ -52,12 +63,14 @@ test("issuer binds one ACTIVE ADMIN and one exact PENDING device on the pinned D
     return new Response(JSON.stringify({ success: true, result: [result] }));
   };
   const issued = await issueAdminDeviceRecovery({
+    confirmation: REQUIRED_ISSUER_CONFIRMATION,
     d1Token: "d1", workerReadToken: "worker", accountId,
     databaseId: EXPECTED_DISPOSABLE_D1_ID, targetDeviceId, adminUsername: "ADMIN",
     fetchImpl, now: 1_800_000_000,
   });
   assert.match(issued.code, /^[A-Za-z0-9_-]{43}$/);
   assert.equal(issued.expiresAt, 1_800_000_900);
-  const writeBody = requests.map(r => r.init.body).filter(Boolean).join("\n");
+  const writeBody = requests.map(r => r.init.body).filter(Boolean).join("\\n");
   assert.equal(writeBody.includes(issued.code), false);
+  assert.equal(writeBody.includes(REQUIRED_ISSUER_CONFIRMATION), false);
 });
