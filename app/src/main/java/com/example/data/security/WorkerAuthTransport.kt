@@ -36,6 +36,10 @@ class WorkerAuthTransport(
     suspend fun bootstrap(jsonBody: String): HttpResult =
         execute("POST", "/v1/auth/bootstrap", jsonBody, null)
 
+    /** Explicit recovery of an existing ADMIN onto an enrolled PENDING device. */
+    suspend fun recoverAdminDevice(jsonBody: String): HttpResult =
+        execute("POST", "/v1/auth/device-recovery", jsonBody, null)
+
     suspend fun login(jsonBody: String): HttpResult =
         execute("POST", "/v1/auth/login", jsonBody, null)
 
