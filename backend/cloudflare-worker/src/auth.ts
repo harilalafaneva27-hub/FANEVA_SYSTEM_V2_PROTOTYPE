@@ -297,7 +297,7 @@ export async function recoverAdminDevice(request: Request, env: AuthEnv): Promis
       metadata: { authorization: "ONE_TIME_RECOVERY_CODE_AND_ADMIN_PASSWORD", targetStatus: "ACTIVE" },
     }, { targetDeviceStatus: "ACTIVE", targetDeviceUpdatedAt: now, actorPrincipalActive: true, actorDeviceActive: true }),
   ]);
-  if (batchResults.some((result, index) => (result.meta.changes ?? 0) !== 1)) {
+  if (batchResults.slice(0, 3).some((result) => (result.meta.changes ?? 0) !== 1)) {
     return json({ error: "DEVICE_RECOVERY_CONFLICT" }, 409);
   }
   const persisted = await env.DB.prepare(
