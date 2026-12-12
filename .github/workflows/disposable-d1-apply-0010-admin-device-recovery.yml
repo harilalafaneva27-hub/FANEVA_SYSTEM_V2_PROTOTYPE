@@ -283,6 +283,14 @@ jobs:
             echo "- No Worker deployment, bootstrap, ADMIN quarantine, or business/sync fixture writes are performed."
             echo "- Authenticated roundtrip must be a separate explicitly dispatched workflow."
           } >> "$GITHUB_STEP_SUMMARY"
+      - name: Cleanup temporary files
+        if: always()
+        shell: bash
+        run: |
+          rm -f "$RUNNER_TEMP/faneva-disposable-backup-passphrase" "$RUNNER_TEMP/faneva-disposable-backup-verify.sql" .wrangler-approved-disposable-0010.toml
+          rm -f "$RUNNER_TEMP/faneva-0010-pre-migration-counts.json"
+          rm -rf "$RUNNER_TEMP/faneva-disposable-0010-backup"
+
   deploy-disposable-worker:
     name: Deploy recovery-enabled Worker to the same Disposable D1
     needs: backup-and-apply
@@ -469,11 +477,3 @@ jobs:
           path: app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
           retention-days: 7
-
-      - name: Cleanup temporary files
-        if: always()
-        shell: bash
-        run: |
-          rm -f "$RUNNER_TEMP/faneva-disposable-backup-passphrase" "$RUNNER_TEMP/faneva-disposable-backup-verify.sql" .wrangler-approved-disposable-0010.toml
-          rm -f "$RUNNER_TEMP/faneva-0010-pre-migration-counts.json"
-          rm -rf "$RUNNER_TEMP/faneva-disposable-0010-backup"
