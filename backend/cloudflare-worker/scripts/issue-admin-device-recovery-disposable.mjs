@@ -8,6 +8,7 @@ export const EXPECTED_DISPOSABLE_D1_ID = "60017657-0fd2-43c7-89d4-cad3be6ebaec";
 export const EXPECTED_DISPOSABLE_D1_NAME = "faneva-v2-disposable-47779880941-1";
 export const EXPECTED_DISPOSABLE_WORKER_NAME = "faneva-v2-disposable-sync-preview";
 export const RECOVERY_TTL_SECONDS = 900;
+export const REQUIRED_ISSUER_CONFIRMATION = "ISSUE_DISPOSABLE_ADMIN_DEVICE_RECOVERY";
 
 const API_ROOT = "https://api.cloudflare.com/client/v4";
 export function generateRecoveryCode() { return randomBytes(32).toString("base64url"); }
@@ -34,9 +35,12 @@ async function d1Query(fetchImpl, accountId, token, sql, params = []) {
   return result;
 }
 export async function issueAdminDeviceRecovery({
-  d1Token, workerReadToken, accountId, databaseId, targetDeviceId, adminUsername,
+  confirmation, d1Token, workerReadToken, accountId, databaseId, targetDeviceId, adminUsername,
   fetchImpl = fetch, now = Math.floor(Date.now() / 1000),
 }) {
+  // Fail closed before even a read request unless the operator explicitly types
+  // the exact Disposable-only authorization phrase.
+  if (confirmation !== REQUIRED_ISSUER_CONFIRMATION) throw new Error("TYPED_CONFIRMATION_REQUIRED");
   if (!d1Token || !workerReadToken || !/^[a-f0-9]{32}$/i.test(accountId ?? "")) throw new Error("CLOUDFLARE_CREDENTIALS_INVALID");
   if (databaseId !== EXPECTED_DISPOSABLE_D1_ID) throw new Error("DISPOSABLE_D1_ID_MISMATCH");
   if (!/^dev_[a-f0-9]{64}$/.test(targetDeviceId ?? "")) throw new Error("TARGET_DEVICE_ID_INVALID");
@@ -60,7 +64,8 @@ export async function issueAdminDeviceRecovery({
     "SELECT device_id,status FROM device_registry WHERE device_id=?1", [targetDeviceId]);
   if (device.results?.length !== 1 || device.results[0].status !== "PENDING") throw new Error("TARGET_DEVICE_NOT_PENDING");
 
-  // Expire any previous challenge before inserting the new single outstanding challenge.
+  // The schema permits one ISSUED challenge globally. Expire the previous
+  // challenge before inserting the new single outstanding challenge.
   await d1Query(fetchImpl, accountId, d1Token,
     "UPDATE admin_device_recovery_challenges SET status='LOCKED',failed_attempts=5 WHERE status='ISSUED' AND expires_at<=?1",
     [String(now)]);
@@ -82,14 +87,18 @@ async function main() {
   if (!d1Token || !workerReadToken || !accountId || !databaseId) throw new Error("REQUIRED_ENVIRONMENT_VARIABLE_MISSING");
   const rl = createInterface({ input: stdin, output: stdout });
   try {
-    stdout.write(`TARGET: DISPOSABLE ONLY — ${EXPECTED_DISPOSABLE_D1_NAME} (${EXPECTED_DISPOSABLE_D1_ID})\n`);
+    stdout.write(`TARGET: DISPOSABLE ONLY — ${EXPECTED_DISPOSABLE_D1_NAME} (${EXPECTED_DISPOSABLE_D1_ID})\\n`);
+    stdout.write("This operation writes one recovery challenge to the Disposable D1 only.\\n");
     const adminUsername = (await rl.question("Existing ACTIVE ADMIN username: ")).trim();
     const targetDeviceId = (await rl.question("Exact PENDING device ID: ")).trim();
-    const result = await issueAdminDeviceRecovery({ d1Token, workerReadToken, accountId, databaseId, targetDeviceId, adminUsername });
-    stdout.write("\nONE-TIME ADMIN DEVICE RECOVERY CODE (show once; keep private):\n");
-    stdout.write(result.code + "\n");
-    stdout.write(`Expires at Unix time: ${result.expiresAt}\n`);
-    stdout.write("Do not paste this code into chat, GitHub, CI logs, or screenshots.\n");
+    const confirmation = (await rl.question(`Type exactly ${REQUIRED_ISSUER_CONFIRMATION} to authorize this Disposable D1 write: `)).trim();
+    const result = await issueAdminDeviceRecovery({
+      confirmation, d1Token, workerReadToken, accountId, databaseId, targetDeviceId, adminUsername,
+    });
+    stdout.write("\\nONE-TIME ADMIN DEVICE RECOVERY CODE (show once; keep private):\\n");
+    stdout.write(result.code + "\\n");
+    stdout.write(`Expires at Unix time: ${result.expiresAt}\\n`);
+    stdout.write("Do not paste this code into chat, GitHub, CI logs, or screenshots.\\n");
   } finally { rl.close(); }
 }
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
