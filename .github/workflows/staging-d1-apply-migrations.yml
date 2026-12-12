@@ -229,6 +229,8 @@ jobs:
 
       - name: Verify live ACTIVE ADMIN matches encrypted backup
         shell: bash
+        env:
+          EXPECTED_BACKUP_ADMIN_PRINCIPAL_ID: ${{ steps.verify-backup.outputs.admin_principal_id }}
         run: |
           set -euo pipefail
           api="https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID"
@@ -238,7 +240,7 @@ jobs:
             "$api/d1/database/$FANEVA_V2_STAGING_D1_ID/query" \
             --data '{"sql":"SELECT principal_id FROM auth_principals WHERE role=\u0027ADMIN\u0027 AND status=\u0027ACTIVE\u0027 ORDER BY principal_id"}' \
             -o "$RUNNER_TEMP/live-admin-before.json"
-          jq -e --arg expected "${{ steps.verify-backup.outputs.admin_principal_id }}" '
+          jq -e --arg expected "${EXPECTED_BACKUP_ADMIN_PRINCIPAL_ID}" '
             .success == true and .result[0].success == true and
             (.result[0].results | length == 1) and
             .result[0].results[0].principal_id == $expected
@@ -284,6 +286,8 @@ jobs:
 
       - name: Verify all ten migration records and required schema
         shell: bash
+        env:
+          EXPECTED_BACKUP_ADMIN_PRINCIPAL_ID: ${{ steps.verify-backup.outputs.admin_principal_id }}
         run: |
           set -euo pipefail
           api="https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID"
@@ -318,7 +322,7 @@ jobs:
             "$api/d1/database/$FANEVA_V2_STAGING_D1_ID/query" \
             --data '{"sql":"SELECT principal_id FROM auth_principals WHERE role=\u0027ADMIN\u0027 AND status=\u0027ACTIVE\u0027 ORDER BY principal_id"}' \
             -o "$RUNNER_TEMP/admin-count.json"
-          jq -e --arg expected "${{ steps.verify-backup.outputs.admin_principal_id }}" '
+          jq -e --arg expected "${EXPECTED_BACKUP_ADMIN_PRINCIPAL_ID}" '
             .success == true and .result[0].success == true and
             (.result[0].results | length == 1) and
             .result[0].results[0].principal_id == $expected
