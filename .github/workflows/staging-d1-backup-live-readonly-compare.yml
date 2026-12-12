@@ -30,8 +30,8 @@ jobs:
       run:
         working-directory: backend/cloudflare-worker
     env:
-      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_D1_READ_TOKEN }}
-      CLOUDFLARE_D1_READ_TOKEN: ${{ secrets.CLOUDFLARE_D1_READ_TOKEN }}
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_D1_BACKUP_TOKEN }}
+      CLOUDFLARE_D1_BACKUP_TOKEN: ${{ secrets.CLOUDFLARE_D1_BACKUP_TOKEN }}
       CLOUDFLARE_ACCOUNT_ID: ${{ vars.FANEVA_V2_STAGING_ACCOUNT_ID }}
       FANEVA_V2_STAGING_D1_ID: ${{ vars.FANEVA_V2_STAGING_D1_ID }}
       FANEVA_V2_BACKUP_PASSPHRASE: ${{ secrets.FANEVA_V2_BACKUP_PASSPHRASE }}
@@ -44,7 +44,7 @@ jobs:
           ref: ${{ github.sha }}
           persist-credentials: false
 
-      - name: Validate exact source, target, backup and read-only credentials
+      - name: Validate exact source, target, backup and export-only credential
         shell: bash
         run: |
           set -euo pipefail
@@ -54,10 +54,11 @@ jobs:
           [[ "$CONFIRMATION" == "COMPARE_FANEVA_V2_STAGING_BACKUP_READ_ONLY" ]]
           [[ "$FANEVA_V2_STAGING_D1_ID" == "db0a27e3-898c-4116-8730-7bd1da0a1a10" ]]
           [[ "$CLOUDFLARE_ACCOUNT_ID" == "b348dbb1c44604771fe12727de99b560" ]]
-          : "${CLOUDFLARE_D1_READ_TOKEN:?Missing D1 Read credential}"
+          : "${CLOUDFLARE_D1_BACKUP_TOKEN:?Missing protected D1 export credential}"
+          [[ "$CLOUDFLARE_API_TOKEN" == "$CLOUDFLARE_D1_BACKUP_TOKEN" ]]
           : "${FANEVA_V2_BACKUP_PASSPHRASE:?Missing protected backup passphrase}"
           (( ${#FANEVA_V2_BACKUP_PASSPHRASE} >= 32 ))
-          echo "EXACT_SOURCE_TARGET_AND_READ_ONLY_CREDENTIALS=PASS"
+          echo "EXACT_SOURCE_TARGET_AND_D1_EXPORT_CREDENTIAL=PASS"
 
       - name: Install pinned comparison tools
         run: |
@@ -149,7 +150,7 @@ jobs:
           pathlib.Path(target).write_text(rendered, encoding="utf-8")
           PY
 
-      - name: Export fresh live D1 snapshot with D1 Read token
+      - name: Export fresh live D1 snapshot using D1 export permission (no SQL writes)
         shell: bash
         run: |
           set -euo pipefail
