@@ -8,6 +8,7 @@ const EXPECTED_ACCOUNT_ID = "b348dbb1c44604771fe12727de99b560";
 const DB_ID = "db0a27e3-898c-4116-8730-7bd1da0a1a10";
 const DB_NAME = "faneva-v2-staging-db";
 const WORKER = "faneva-v2-staging-api";
+const EXPECTED_BASELINE_MIGRATIONS = ["0001_device_registry.sql","0002_owner_bootstrap_sessions.sql","0003_authoritative_business_ledger.sql","0004_auth_credential_hardening.sql","0005_store_attributed_customer_ledger.sql","0006_security_audit_chain.sql","0007_auth_password_hash_iterations.sql","0008_customer_store_accounts.sql","0009_sync_mutation_store_scope.sql"];
 
 export function assertSelectOnly(sql) {
   const normalized = sql.trim().replace(/;\s*$/, "");
