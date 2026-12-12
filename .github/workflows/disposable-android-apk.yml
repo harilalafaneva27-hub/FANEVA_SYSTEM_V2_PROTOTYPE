@@ -68,6 +68,9 @@ jobs:
              [ -n "${ANDROID_DEBUG_KEY_ALIAS:-}" ] && \
              [ -n "${ANDROID_DEBUG_KEY_PASSWORD:-}" ]; then
             printf '%s' "$ANDROID_DEBUG_KEYSTORE_BASE64" | base64 --decode > "$KEYSTORE"
+            DEBUG_STORE_PASSWORD="$ANDROID_DEBUG_STORE_PASSWORD"
+            DEBUG_KEY_ALIAS="$ANDROID_DEBUG_KEY_ALIAS"
+            DEBUG_KEY_PASSWORD="$ANDROID_DEBUG_KEY_PASSWORD"
             {
               echo "DEBUG_KEYSTORE_PATH=$KEYSTORE"
               echo "DEBUG_STORE_PASSWORD=$ANDROID_DEBUG_STORE_PASSWORD"
@@ -76,6 +79,9 @@ jobs:
             } >> "$GITHUB_ENV"
             echo "Using configured persistent debug signing key."
           else
+            DEBUG_STORE_PASSWORD="android"
+            DEBUG_KEY_ALIAS="androiddebugkey"
+            DEBUG_KEY_PASSWORD="android"
             keytool -genkeypair -v \
               -keystore "$KEYSTORE" \
               -storepass android \
@@ -95,8 +101,8 @@ jobs:
           fi
           test -s "$KEYSTORE"
           keytool -list -keystore "$KEYSTORE" \
-            -storepass "${DEBUG_STORE_PASSWORD:-android}" \
-            -alias "${DEBUG_KEY_ALIAS:-androiddebugkey}"
+            -storepass "$DEBUG_STORE_PASSWORD" \
+            -alias "$DEBUG_KEY_ALIAS"
 
       - name: Run Android unit tests
         run: ./gradlew --no-daemon --console=plain :app:testDebugUnitTest
