@@ -35,7 +35,7 @@ internal interface WorkerV1PushGateway {
 internal class WorkerSyncTransport(
     context: Context,
     private val signer: DeviceRequestSigner = DeviceRequestSigner(),
-    private val client: OkHttpClient = OkHttpClient(),
+    private val client: OkHttpClient = WorkerSyncHttpClient.create(),
 ) : WorkerV1PushGateway {
     private val sessions = WorkerSessionStore(context.applicationContext)
     private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
