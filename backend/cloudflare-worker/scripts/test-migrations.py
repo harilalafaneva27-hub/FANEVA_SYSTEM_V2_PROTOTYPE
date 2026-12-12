@@ -58,6 +58,13 @@ columns = {row[1]: row for row in db.execute("PRAGMA table_info(auth_principals)
 assert "password_hash_iterations" in columns
 assert columns["password_hash_iterations"][4] == "310000"
 
+def must_reject(sql, params=()):
+    try:
+        db.execute(sql, params)
+    except sqlite3.IntegrityError:
+        return
+    raise AssertionError(f"Constraint unexpectedly accepted: {sql}")
+
 # ADMIN device recovery is a separate, single-use challenge bound to an
 # existing principal and exact device; it never creates a principal.
 db.execute(
