@@ -3,7 +3,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from compare_d1_exports import compare_exports
+from scripts.compare_d1_exports import compare_exports
 
 
 class CompareD1ExportsTests(unittest.TestCase):
