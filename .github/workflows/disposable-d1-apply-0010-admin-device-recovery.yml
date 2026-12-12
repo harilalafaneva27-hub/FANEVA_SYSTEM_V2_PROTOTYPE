@@ -276,4 +276,5 @@ jobs:
         shell: bash
         run: |
           rm -f "$RUNNER_TEMP/faneva-disposable-backup-passphrase" "$RUNNER_TEMP/faneva-disposable-backup-verify.sql" .wrangler-approved-disposable-0010.toml
+          rm -f "$RUNNER_TEMP/faneva-0010-pre-migration-counts.json"
           rm -rf "$RUNNER_TEMP/faneva-disposable-0010-backup"
