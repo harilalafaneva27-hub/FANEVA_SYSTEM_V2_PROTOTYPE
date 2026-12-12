@@ -5,7 +5,8 @@
   "type": "module",
   "scripts": {
     "typecheck": "tsc --noEmit",
-    "test": "vitest run --dir test --exclude '**/business_handlers.d1.integration.test.ts'",
+    "test": "vitest run --dir test --exclude '**/business_handlers.d1.integration.test.ts' && npm run test:issuer",
+    "test:issuer": "node --test scripts/issue-admin-device-recovery-disposable.test.mjs",
     "test:business-d1": "vitest run --config vitest.business.config.ts",
     "test:staging-deploy": "npm run typecheck && npm test && npm run test:business-d1"
   },
