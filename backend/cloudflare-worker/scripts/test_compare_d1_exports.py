@@ -47,6 +47,19 @@ class CompareD1ExportsTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "schema objects differ"):
             compare_exports(a, b)
 
+    def test_detects_autoincrement_sequence_state_difference(self):
+        a = self.make_dump("""
+          CREATE TABLE sample(id INTEGER PRIMARY KEY AUTOINCREMENT, value TEXT);
+          INSERT INTO sample(id,value) VALUES(7,'row');
+        """)
+        b = self.make_dump("""
+          CREATE TABLE sample(id INTEGER PRIMARY KEY AUTOINCREMENT, value TEXT);
+          INSERT INTO sample(id,value) VALUES(7,'row');
+          UPDATE sqlite_sequence SET seq=99 WHERE name='sample';
+        """)
+        with self.assertRaisesRegex(RuntimeError, "Row content differs for table sqlite_sequence"):
+            compare_exports(a, b)
+
     def test_detects_null_and_blob_changes(self):
         a = self.make_dump("CREATE TABLE sample(id INTEGER, value BLOB); INSERT INTO sample VALUES(1,NULL);")
         b = self.make_dump("CREATE TABLE sample(id INTEGER, value BLOB); INSERT INTO sample VALUES(1,X'');")
