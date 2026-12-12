@@ -87,18 +87,18 @@ async function main() {
   if (!d1Token || !workerReadToken || !accountId || !databaseId) throw new Error("REQUIRED_ENVIRONMENT_VARIABLE_MISSING");
   const rl = createInterface({ input: stdin, output: stdout });
   try {
-    stdout.write(`TARGET: DISPOSABLE ONLY — ${EXPECTED_DISPOSABLE_D1_NAME} (${EXPECTED_DISPOSABLE_D1_ID})\\n`);
-    stdout.write("This operation writes one recovery challenge to the Disposable D1 only.\\n");
+    stdout.write(`TARGET: DISPOSABLE ONLY — ${EXPECTED_DISPOSABLE_D1_NAME} (${EXPECTED_DISPOSABLE_D1_ID})\n`);
+    stdout.write("This operation writes one recovery challenge to the Disposable D1 only.\n");
     const adminUsername = (await rl.question("Existing ACTIVE ADMIN username: ")).trim();
     const targetDeviceId = (await rl.question("Exact PENDING device ID: ")).trim();
     const confirmation = (await rl.question(`Type exactly ${REQUIRED_ISSUER_CONFIRMATION} to authorize this Disposable D1 write: `)).trim();
     const result = await issueAdminDeviceRecovery({
       confirmation, d1Token, workerReadToken, accountId, databaseId, targetDeviceId, adminUsername,
     });
-    stdout.write("\\nONE-TIME ADMIN DEVICE RECOVERY CODE (show once; keep private):\\n");
-    stdout.write(result.code + "\\n");
-    stdout.write(`Expires at Unix time: ${result.expiresAt}\\n`);
-    stdout.write("Do not paste this code into chat, GitHub, CI logs, or screenshots.\\n");
+    stdout.write("\nONE-TIME ADMIN DEVICE RECOVERY CODE (show once; keep private):\n");
+    stdout.write(result.code + "\n");
+    stdout.write(`Expires at Unix time: ${result.expiresAt}\n`);
+    stdout.write("Do not paste this code into chat, GitHub, CI logs, or screenshots.\n");
   } finally { rl.close(); }
 }
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
