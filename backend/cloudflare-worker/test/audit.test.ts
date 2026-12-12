@@ -84,3 +84,46 @@ describe("security audit principal guards", () => {
     }, { targetPrincipalStatus: "DISABLED" })).rejects.toThrow("AUDIT_TARGET_PRINCIPAL_REQUIRED");
   });
 });
+
+
+describe("security audit recovery guards", () => {
+  it("requires the exact consumed recovery challenge and newly created device-bound session", async () => {
+    const statements: Array<{ sql: string; values: unknown[] }> = [];
+    const DB = {
+      prepare(sql: string) {
+        return {
+          first: async () => ({ last_event_hash: "0".repeat(64), last_sequence: 0 }),
+          bind(...values: unknown[]) {
+            statements.push({ sql, values });
+            return { sql, values };
+          },
+        };
+      },
+    } as unknown as D1Database;
+
+    await prepareSecurityAuditEvent({ DB }, {
+      eventId: "evt_0123456789abcdef0123456789abcdef",
+      eventType: "ADMIN_DEVICE_RECOVERY_COMPLETED",
+      occurredAt: 200,
+      actorPrincipalId: "usr_admin",
+      actorDeviceId: "dev_pending_target",
+      targetDeviceId: "dev_pending_target",
+      outcome: "SUCCESS",
+    }, {
+      targetDeviceStatus: "ACTIVE",
+      targetDeviceUpdatedAt: 200,
+      actorPrincipalActive: true,
+      actorDeviceActive: true,
+      requiredRecoveryChallengeId: "recovery_0123456789abcdef0123456789abcdef",
+      requiredSessionId: "ses_0123456789abcdef0123456789abcdef",
+    });
+
+    expect(statements).toHaveLength(1);
+    expect(statements[0].sql).toContain("admin_device_recovery_challenges");
+    expect(statements[0].sql).toContain("status='CONSUMED'");
+    expect(statements[0].sql).toContain("auth_sessions");
+    expect(statements[0].sql).toContain("revoked_at IS NULL");
+    expect(statements[0].values).toContain("recovery_0123456789abcdef0123456789abcdef");
+    expect(statements[0].values).toContain("ses_0123456789abcdef0123456789abcdef");
+  });
+});

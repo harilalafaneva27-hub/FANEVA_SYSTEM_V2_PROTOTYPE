@@ -215,6 +215,124 @@ export async function ownerBootstrap(request: Request, env: AuthEnv): Promise<Re
   return json({principal:{principalId,username,role:"ADMIN",displayName:input.displayName.trim(),storeIds},session:{accessToken:token,tokenType:"Bearer",expiresAt:now+SESSION_TTL_SECONDS}},201);
 }
 
+
+interface AdminDeviceRecoveryRow {
+  recovery_id: string; principal_id: string; device_id: string; status: "ISSUED" | "CONSUMED" | "LOCKED";
+  expires_at: number; failed_attempts: number;
+}
+
+async function recordAdminRecoveryFailure(env: AuthEnv, recoveryId: string, now: number): Promise<void> {
+  await env.DB.prepare(`UPDATE admin_device_recovery_challenges
+    SET failed_attempts=MIN(5,failed_attempts+1),
+        status=CASE WHEN failed_attempts+1>=5 THEN 'LOCKED' ELSE status END
+    WHERE recovery_id=?1 AND status='ISSUED' AND expires_at>?2`).bind(recoveryId, now).run();
+}
+
+/**
+ * Completes a one-time, out-of-band recovery for an existing ACTIVE ADMIN.
+ * The request must be signed by the exact PENDING device bound to the challenge.
+ * It never creates or changes a principal and never revokes existing sessions.
+ */
+export async function recoverAdminDevice(request: Request, env: AuthEnv): Promise<Response> {
+  const proof = await verifyDeviceProof(request, env, ["PENDING"]);
+  if (isResponse(proof)) return proof;
+  let input: { recoveryCode?: unknown; username?: unknown; password?: unknown };
+  try { input = JSON.parse(new TextDecoder().decode(proof.body)); }
+  catch { return json({ error: "DEVICE_RECOVERY_INVALID" }, 400); }
+  if (typeof input.recoveryCode !== "string" || !isOwnerBootstrapCodeFormatValid(input.recoveryCode) ||
+      typeof input.password !== "string" || input.password.length < 12 || input.password.length > 128) {
+    return json({ error: "DEVICE_RECOVERY_INVALID" }, 400);
+  }
+  let username: string;
+  try { username = normalizeUsername(input.username); }
+  catch { return json({ error: "DEVICE_RECOVERY_INVALID" }, 400); }
+  const now = Math.floor(Date.now() / 1000);
+  const digest = await hashOwnerBootstrapCode(input.recoveryCode);
+  const challenge = await env.DB.prepare(
+    "SELECT recovery_id,principal_id,device_id,status,expires_at,failed_attempts FROM admin_device_recovery_challenges WHERE code_sha256_hex=?1"
+  ).bind(digest).first<AdminDeviceRecoveryRow>();
+  if (!challenge || challenge.status !== "ISSUED" || challenge.expires_at <= now ||
+      challenge.failed_attempts >= 5 || challenge.device_id !== proof.device.deviceId) {
+    return json({ error: "DEVICE_RECOVERY_INVALID_OR_UNAVAILABLE" }, 401);
+  }
+  const principal = await env.DB.prepare(
+    "SELECT principal_id,password_hash,password_salt_b64url,password_hash_iterations FROM auth_principals WHERE principal_id=?1 AND username_normalized=?2 AND role='ADMIN' AND status='ACTIVE'"
+  ).bind(challenge.principal_id, username).first<{
+    principal_id: string; password_hash: string; password_salt_b64url: string; password_hash_iterations: number;
+  }>();
+  let candidate = "";
+  try {
+    if (principal) candidate = await derivePasswordVerifier(
+      input.password, decodeBase64Url(principal.password_salt_b64url), principal.password_hash_iterations,
+    );
+  } catch { candidate = ""; }
+  if (!principal || !safeEqualHex(candidate, principal.password_hash)) {
+    await recordAdminRecoveryFailure(env, challenge.recovery_id, now);
+    return json({ error: "DEVICE_RECOVERY_INVALID_OR_UNAVAILABLE" }, 401);
+  }
+
+  // Reject an ADMIN with no authorized store before consuming the one-time
+  // challenge or changing the target device. Recovery must not create a
+  // session that the application cannot use.
+  const storeIds = await loadStoreIds(env, principal.principal_id);
+  if (storeIds.length === 0) return json({ error: "PRINCIPAL_HAS_NO_STORE_GRANT" }, 403);
+
+  const recoverySuffix = challenge.recovery_id.replace(/^recovery_/, "");
+  // Deterministic IDs make concurrent/replayed attempts collide and roll back
+  // the complete D1 batch rather than minting a second session or audit event.
+  const sessionId = "ses_" + recoverySuffix;
+  const token = generateServerSessionToken();
+  const tokenDigest = await hashServerSessionToken(token);
+  const auditEventId = "evt_" + recoverySuffix;
+  const batchResults = await env.DB.batch([
+    env.DB.prepare(`UPDATE admin_device_recovery_challenges
+      SET status='CONSUMED',consumed_at=?1
+      WHERE recovery_id=?2 AND code_sha256_hex=?3 AND principal_id=?4 AND device_id=?5
+        AND status='ISSUED' AND expires_at>?1 AND failed_attempts<5
+        AND EXISTS(SELECT 1 FROM auth_principals WHERE principal_id=?4 AND role='ADMIN' AND status='ACTIVE')
+        AND EXISTS(SELECT 1 FROM device_registry WHERE device_id=?5 AND status='PENDING')`)
+      .bind(now, challenge.recovery_id, digest, principal.principal_id, proof.device.deviceId),
+    env.DB.prepare(`UPDATE device_registry SET status='ACTIVE',enrolled_at=?1
+      WHERE device_id=?2 AND status='PENDING'
+        AND EXISTS(SELECT 1 FROM admin_device_recovery_challenges
+          WHERE recovery_id=?3 AND status='CONSUMED' AND consumed_at=?1 AND device_id=?2)`)
+      .bind(now, proof.device.deviceId, challenge.recovery_id),
+    env.DB.prepare(`INSERT INTO auth_sessions(session_id,token_sha256_hex,principal_id,device_id,created_at,expires_at,last_seen_at,device_key_version)
+      SELECT ?1,?2,?3,?4,?5,?6,?5,?7
+      WHERE EXISTS(SELECT 1 FROM auth_principals WHERE principal_id=?3 AND role='ADMIN' AND status='ACTIVE')
+        AND EXISTS(SELECT 1 FROM device_registry WHERE device_id=?4 AND status='ACTIVE' AND enrolled_at=?5)
+        AND EXISTS(SELECT 1 FROM admin_device_recovery_challenges
+          WHERE recovery_id=?8 AND status='CONSUMED' AND consumed_at=?5 AND device_id=?4 AND principal_id=?3)`)
+      .bind(sessionId, tokenDigest, principal.principal_id, proof.device.deviceId, now, now + SESSION_TTL_SECONDS, proof.device.keyVersion, challenge.recovery_id),
+    await prepareSecurityAuditEvent(env, {
+      eventId: auditEventId, eventType: "ADMIN_DEVICE_RECOVERY_COMPLETED", occurredAt: now,
+      actorPrincipalId: principal.principal_id, actorDeviceId: proof.device.deviceId,
+      targetDeviceId: proof.device.deviceId, outcome: "SUCCESS",
+      metadata: { authorization: "ONE_TIME_RECOVERY_CODE_AND_ADMIN_PASSWORD", targetStatus: "ACTIVE" },
+    }, {
+      targetDeviceStatus: "ACTIVE", targetDeviceUpdatedAt: now,
+      actorPrincipalActive: true, actorDeviceActive: true,
+      requiredRecoveryChallengeId: challenge.recovery_id,
+      requiredSessionId: sessionId,
+    }),
+  ]);
+  if (batchResults.slice(0, 3).some((result) => (result.meta.changes ?? 0) !== 1)) {
+    return json({ error: "DEVICE_RECOVERY_CONFLICT" }, 409);
+  }
+  const persisted = await env.DB.prepare(
+    "SELECT event_type,actor_principal_id,target_device_id,outcome FROM security_audit_events WHERE event_id=?1"
+  ).bind(auditEventId).first<{event_type:string;actor_principal_id:string|null;target_device_id:string|null;outcome:string}>();
+  if (!persisted || persisted.event_type !== "ADMIN_DEVICE_RECOVERY_COMPLETED" ||
+      persisted.actor_principal_id !== principal.principal_id ||
+      persisted.target_device_id !== proof.device.deviceId || persisted.outcome !== "SUCCESS") {
+    return json({ error: "DEVICE_RECOVERY_AUDIT_VERIFICATION_FAILED" }, 500);
+  }
+  return json({
+    principal: { principalId: principal.principal_id, username, role: "ADMIN", storeIds },
+    session: { accessToken: token, tokenType: "Bearer", expiresAt: now + SESSION_TTL_SECONDS },
+  }, 200);
+}
+
 async function recordLoginFailure(env:AuthEnv,key:string,now:number):Promise<void>{
   await env.DB.prepare(`INSERT INTO auth_login_throttles(throttle_key_sha256,failed_attempts,window_started_at,locked_until,updated_at)
     VALUES(?1,1,?2,NULL,?2) ON CONFLICT(throttle_key_sha256) DO UPDATE SET

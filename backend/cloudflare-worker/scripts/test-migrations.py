@@ -17,9 +17,10 @@ EXPECTED_MIGRATIONS = [
     "0007_auth_password_hash_iterations.sql",
     "0008_customer_store_accounts.sql",
     "0009_sync_mutation_store_scope.sql",
+    "0010_admin_device_recovery.sql",
 ]
 assert [migration.name for migration in MIGRATIONS] == EXPECTED_MIGRATIONS, (
-    "Expected the exact reviewed D1 migration set 0001-0009"
+    "Expected the exact reviewed D1 migration set 0001-0010"
 )
 
 db = sqlite3.connect(":memory:")
@@ -40,7 +41,7 @@ required = {
     "business_sales", "business_sale_lines", "business_customer_ledger",
     "business_debt_payments", "business_transfers",
     "business_stock_movements", "business_customer_balances", "business_customer_store_accounts", "business_customer_store_balances",
-    "security_audit_head", "security_audit_events",
+    "security_audit_head", "security_audit_events", "admin_device_recovery_challenges",
 }
 assert required <= tables, f"Missing tables/views: {required - tables}"
 
@@ -56,11 +57,21 @@ assert "idx_auth_sessions_active_expiry" in indexes
 columns = {row[1]: row for row in db.execute("PRAGMA table_info(auth_principals)")}
 assert "password_hash_iterations" in columns
 assert columns["password_hash_iterations"][4] == "310000"
+
+def must_reject(sql, params=()):
+    try:
+        db.execute(sql, params)
+    except sqlite3.IntegrityError:
+        return
+    raise AssertionError(f"Constraint unexpectedly accepted: {sql}")
+
 assert "idx_customer_ledger_sale_once" in indexes
 assert "idx_customer_ledger_payment_once" in indexes
 assert "idx_customer_store_accounts_store_status" in indexes
 assert "idx_security_audit_actor_time" in indexes
 assert "idx_security_audit_target_time" in indexes
+assert "idx_admin_device_recovery_single_issued" in indexes
+assert "idx_admin_device_recovery_target" in indexes
 
 db.execute(
     """INSERT INTO device_registry
@@ -82,6 +93,33 @@ db.execute(
                'boot_test', 'ADMIN', 'Owner', 'AAAAAAAAAAAAAAAAAAAAAA', 100000)"""
 )
 assert db.execute("SELECT password_hash_iterations FROM auth_principals WHERE principal_id='admin_test'").fetchone()[0] == 100000
+
+# ADMIN device recovery is a separate, single-use challenge bound to an
+# existing principal and exact device; it never creates a principal.
+db.execute(
+    """INSERT INTO admin_device_recovery_challenges
+       (recovery_id,code_sha256_hex,principal_id,device_id,status,issued_at,expires_at,failed_attempts)
+       VALUES ('recovery_test', ?, 'admin_test', 'dev_test', 'ISSUED', 100, 1000, 0)""",
+    ("d" * 64,),
+)
+must_reject(
+    """INSERT INTO admin_device_recovery_challenges
+       (recovery_id,code_sha256_hex,principal_id,device_id,status,issued_at,expires_at,failed_attempts)
+       VALUES ('recovery_second', ?, 'admin_test', 'dev_test', 'ISSUED', 101, 1001, 0)""",
+    ("e" * 64,),
+)
+must_reject(
+    """INSERT INTO admin_device_recovery_challenges
+       (recovery_id,code_sha256_hex,principal_id,device_id,status,issued_at,expires_at,failed_attempts)
+       VALUES ('recovery_bad_ttl', ?, 'admin_test', 'dev_test', 'ISSUED', 102, 1003, 0)""",
+    ("f" * 64,),
+)
+db.execute(
+    "UPDATE admin_device_recovery_challenges SET status='CONSUMED',consumed_at=101 WHERE recovery_id='recovery_test'"
+)
+assert db.execute(
+    "SELECT status,consumed_at FROM admin_device_recovery_challenges WHERE recovery_id='recovery_test'"
+).fetchone() == ("CONSUMED", 101)
 
 db.execute(
     """INSERT INTO auth_principals

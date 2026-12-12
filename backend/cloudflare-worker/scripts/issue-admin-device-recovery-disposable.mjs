@@ -1,0 +1,97 @@
+#!/usr/bin/env node
+import { createHash, randomBytes } from "node:crypto";
+import { createInterface } from "node:readline/promises";
+import { stdin, stdout } from "node:process";
+import { pathToFileURL } from "node:url";
+
+export const EXPECTED_DISPOSABLE_D1_ID = "60017657-0fd2-43c7-89d4-cad3be6ebaec";
+export const EXPECTED_DISPOSABLE_D1_NAME = "faneva-v2-disposable-47779880941-1";
+export const EXPECTED_DISPOSABLE_WORKER_NAME = "faneva-v2-disposable-sync-preview";
+export const RECOVERY_TTL_SECONDS = 900;
+
+const API_ROOT = "https://api.cloudflare.com/client/v4";
+export function generateRecoveryCode() { return randomBytes(32).toString("base64url"); }
+export function hashRecoveryCode(code) {
+  if (!/^[A-Za-z0-9_-]{43}$/.test(code)) throw new Error("RECOVERY_CODE_INVALID");
+  return createHash("sha256").update(code, "utf8").digest("hex");
+}
+function safeId() { return "recovery_" + randomBytes(16).toString("hex"); }
+async function cfJson(fetchImpl, url, token, init = {}) {
+  let response;
+  try { response = await fetchImpl(url, { ...init, headers: { Authorization: `Bearer ${token}`, ...(init.headers ?? {}) } }); }
+  catch { throw new Error("CLOUDFLARE_API_UNREACHABLE"); }
+  let payload;
+  try { payload = await response.json(); } catch { throw new Error("CLOUDFLARE_API_RESPONSE_INVALID"); }
+  if (!response.ok || payload.success !== true) throw new Error("CLOUDFLARE_API_REQUEST_FAILED");
+  return payload;
+}
+async function d1Query(fetchImpl, accountId, token, sql, params = []) {
+  const payload = await cfJson(fetchImpl,
+    `${API_ROOT}/accounts/${accountId}/d1/database/${EXPECTED_DISPOSABLE_D1_ID}/query`,
+    token, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ sql, params }) });
+  const result = payload.result?.[0];
+  if (!result || result.success !== true) throw new Error("D1_QUERY_FAILED");
+  return result;
+}
+export async function issueAdminDeviceRecovery({
+  d1Token, workerReadToken, accountId, databaseId, targetDeviceId, adminUsername,
+  fetchImpl = fetch, now = Math.floor(Date.now() / 1000),
+}) {
+  if (!d1Token || !workerReadToken || !/^[a-f0-9]{32}$/i.test(accountId ?? "")) throw new Error("CLOUDFLARE_CREDENTIALS_INVALID");
+  if (databaseId !== EXPECTED_DISPOSABLE_D1_ID) throw new Error("DISPOSABLE_D1_ID_MISMATCH");
+  if (!/^dev_[a-f0-9]{64}$/.test(targetDeviceId ?? "")) throw new Error("TARGET_DEVICE_ID_INVALID");
+  if (!/^[a-zA-Z0-9._-]{3,64}$/.test(adminUsername ?? "")) throw new Error("ADMIN_USERNAME_INVALID");
+  if (!Number.isSafeInteger(now) || now <= 0) throw new Error("ISSUED_AT_INVALID");
+
+  const root = `${API_ROOT}/accounts/${accountId}`;
+  const database = await cfJson(fetchImpl, `${root}/d1/database/${EXPECTED_DISPOSABLE_D1_ID}`, d1Token);
+  if (database.result?.uuid !== EXPECTED_DISPOSABLE_D1_ID || database.result?.name !== EXPECTED_DISPOSABLE_D1_NAME)
+    throw new Error("DISPOSABLE_D1_IDENTITY_MISMATCH");
+  const worker = await cfJson(fetchImpl, `${root}/workers/scripts/${EXPECTED_DISPOSABLE_WORKER_NAME}/settings`, workerReadToken);
+  if (!(worker.result?.bindings ?? []).some(b => b.type === "d1" && b.name === "DB" && b.id === EXPECTED_DISPOSABLE_D1_ID))
+    throw new Error("DISPOSABLE_WORKER_D1_BINDING_MISMATCH");
+
+  const admins = await d1Query(fetchImpl, accountId, d1Token,
+    "SELECT principal_id,username_normalized FROM auth_principals WHERE role='ADMIN' AND status='ACTIVE'");
+  if ((admins.results ?? []).length !== 1) throw new Error("EXACTLY_ONE_ACTIVE_ADMIN_REQUIRED");
+  const admin = admins.results[0];
+  if (admin.username_normalized !== adminUsername.toLowerCase()) throw new Error("ACTIVE_ADMIN_USERNAME_MISMATCH");
+  const device = await d1Query(fetchImpl, accountId, d1Token,
+    "SELECT device_id,status FROM device_registry WHERE device_id=?1", [targetDeviceId]);
+  if (device.results?.length !== 1 || device.results[0].status !== "PENDING") throw new Error("TARGET_DEVICE_NOT_PENDING");
+
+  // Expire any previous challenge before inserting the new single outstanding challenge.
+  await d1Query(fetchImpl, accountId, d1Token,
+    "UPDATE admin_device_recovery_challenges SET status='LOCKED',failed_attempts=5 WHERE status='ISSUED' AND expires_at<=?1",
+    [String(now)]);
+  const code = generateRecoveryCode();
+  const recoveryId = safeId();
+  const inserted = await d1Query(fetchImpl, accountId, d1Token,
+    "INSERT INTO admin_device_recovery_challenges(recovery_id,code_sha256_hex,principal_id,device_id,status,issued_at,expires_at,failed_attempts) SELECT ?1,?2,?3,?4,'ISSUED',?5,?6,0 WHERE EXISTS(SELECT 1 FROM auth_principals WHERE principal_id=?3 AND role='ADMIN' AND status='ACTIVE') AND EXISTS(SELECT 1 FROM device_registry WHERE device_id=?4 AND status='PENDING') AND NOT EXISTS(SELECT 1 FROM admin_device_recovery_challenges WHERE status='ISSUED')",
+    [recoveryId, hashRecoveryCode(code), admin.principal_id, targetDeviceId, String(now), String(now + RECOVERY_TTL_SECONDS)]);
+  if ((inserted.meta?.changes ?? 0) !== 1) throw new Error("RECOVERY_CHALLENGE_INSERT_FAILED");
+  return { code, expiresAt: now + RECOVERY_TTL_SECONDS };
+}
+async function main() {
+  if (!stdin.isTTY || !stdout.isTTY || process.env.CI === "true")
+    throw new Error("INTERACTIVE_TERMINAL_REQUIRED_REFUSING_TO_PRINT_RECOVERY_CODE");
+  const d1Token = process.env.CLOUDFLARE_DISPOSABLE_D1_TOKEN ?? "";
+  const workerReadToken = process.env.CLOUDFLARE_WORKER_READ_TOKEN ?? "";
+  const accountId = process.env.CLOUDFLARE_ACCOUNT_ID ?? "";
+  const databaseId = process.env.FANEVA_V2_DISPOSABLE_D1_ID ?? "";
+  if (!d1Token || !workerReadToken || !accountId || !databaseId) throw new Error("REQUIRED_ENVIRONMENT_VARIABLE_MISSING");
+  const rl = createInterface({ input: stdin, output: stdout });
+  try {
+    stdout.write(`TARGET: DISPOSABLE ONLY — ${EXPECTED_DISPOSABLE_D1_NAME} (${EXPECTED_DISPOSABLE_D1_ID})\n`);
+    const adminUsername = (await rl.question("Existing ACTIVE ADMIN username: ")).trim();
+    const targetDeviceId = (await rl.question("Exact PENDING device ID: ")).trim();
+    const result = await issueAdminDeviceRecovery({ d1Token, workerReadToken, accountId, databaseId, targetDeviceId, adminUsername });
+    stdout.write("\nONE-TIME ADMIN DEVICE RECOVERY CODE (show once; keep private):\n");
+    stdout.write(result.code + "\n");
+    stdout.write(`Expires at Unix time: ${result.expiresAt}\n`);
+    stdout.write("Do not paste this code into chat, GitHub, CI logs, or screenshots.\n");
+  } finally { rl.close(); }
+}
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  main().catch(error => { console.error(error instanceof Error ? error.message : "RECOVERY_ISSUER_FAILED"); process.exitCode = 1; });
+}

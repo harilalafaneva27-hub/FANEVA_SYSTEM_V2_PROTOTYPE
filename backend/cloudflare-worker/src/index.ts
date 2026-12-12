@@ -1,5 +1,5 @@
 import { canonicalRequest, decodeBase64Url, sha256Hex, verifyP256Signature } from "./crypto";
-import { approveDevice, login, logout, ownerBootstrap, revokeDevice, validateSession } from "./auth";
+import { approveDevice, login, logout, ownerBootstrap, recoverAdminDevice, revokeDevice, validateSession } from "./auth";
 import { syncBootstrap, syncMutationReadback, syncPull, syncPush } from "./sync";
 
 interface Env {
@@ -47,6 +47,7 @@ export default {
           "0007_auth_password_hash_iterations",
           "0008_customer_store_accounts",
           "0009_sync_mutation_store_scope",
+          "0010_admin_device_recovery",
         ] as const;
         // Wrangler/D1 versions may persist migration names with or without ".sql".
         // Normalize the suffix so readiness matches the read-only deployment preflight.
@@ -67,6 +68,7 @@ export default {
     }
     if (request.method === "POST" && url.pathname === "/v1/auth/bootstrap") return ownerBootstrap(request, env);
     if (request.method === "POST" && url.pathname === "/v1/auth/login") return login(request, env);
+    if (request.method === "POST" && url.pathname === "/v1/auth/device-recovery") return recoverAdminDevice(request, env);
     if (request.method === "GET" && url.pathname === "/v1/auth/session") return validateSession(request, env);
     if (request.method === "POST" && url.pathname === "/v1/auth/logout") return logout(request, env);
     if (request.method === "POST" && url.pathname === "/v1/devices/approve") return approveDevice(request, env);

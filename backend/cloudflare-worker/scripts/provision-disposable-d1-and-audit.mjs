@@ -15,6 +15,7 @@ const MIGRATIONS = [
   "0007_auth_password_hash_iterations.sql",
   "0008_customer_store_accounts.sql",
   "0009_sync_mutation_store_scope.sql",
+  "0010_admin_device_recovery.sql",
 ];
 
 function required(name) {
@@ -62,7 +63,7 @@ function expectedSchemaDefinitions() {
   });
   if (result.error) throw result.error;
   assert.equal(result.status, 0,
-    "Could not build expected schema from the nine reviewed migrations: " + (result.stderr ?? ""));
+    "Could not build expected schema from the ten reviewed migrations: " + (result.stderr ?? ""));
   return JSON.parse(result.stdout);
 }
 
@@ -180,7 +181,7 @@ async function main() {
   const history = await d1Select(accountId, databaseId,
     "SELECT name FROM d1_migrations ORDER BY id");
   assert.deepEqual(history.map(row => row.name), MIGRATIONS,
-    "Applied migration history must match all nine reviewed files in order");
+    "Applied migration history must match all ten reviewed files in order");
 
   const actual = await d1Select(accountId, databaseId,
     "SELECT type,name,tbl_name,sql FROM sqlite_master WHERE name NOT LIKE 'sqlite_%' AND name NOT LIKE '_cf_%' AND name <> 'd1_migrations' ORDER BY type,name,tbl_name");
