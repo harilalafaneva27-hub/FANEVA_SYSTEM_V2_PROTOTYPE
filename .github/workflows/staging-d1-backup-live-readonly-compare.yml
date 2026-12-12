@@ -68,7 +68,7 @@ jobs:
       - name: Validate exact-content comparator and regression tests
         run: |
           python3 -m py_compile scripts/compare_d1_exports.py
-          python3 -m unittest -v scripts/test_compare_d1_exports.py
+          python3 -m unittest discover -s scripts -p 'test_compare_d1_exports.py' -v
 
       - name: Verify selected backup run and artifact
         shell: bash
