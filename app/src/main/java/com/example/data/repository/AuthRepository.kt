@@ -48,6 +48,18 @@ class AuthRepository(
                 AuthResult.Failure(WORKER_ORIGIN_REQUIRED)
             }
 
+    suspend fun recoverAdminDevice(
+        recoveryCode: CharArray,
+        username: String,
+        password: CharArray,
+    ): AuthResult =
+        workerAuth?.recoverAdminDevice(recoveryCode, username, password)
+            ?: run {
+                recoveryCode.fill('\u0000')
+                password.fill('\u0000')
+                AuthResult.Failure(WORKER_ORIGIN_REQUIRED)
+            }
+
     suspend fun logoutWorker(): Result<Unit> =
         workerAuth?.logout()
             ?: Result.failure(IllegalStateException(WORKER_ORIGIN_REQUIRED))

@@ -12,11 +12,13 @@ class WorkerBackedAuthRepositoryTest {
             """{"enrollmentStatus":"PENDING_OWNER_VERIFICATION","deviceId":"dev_${"a".repeat(64)}"}"""
         )
         var bootstrapResult = WorkerAuthTransport.HttpResult(201, LOGIN_JSON)
+        var recoveryResult = WorkerAuthTransport.HttpResult(200, LOGIN_JSON)
         var loginResult = WorkerAuthTransport.HttpResult(200, LOGIN_JSON)
         var validateResult = WorkerAuthTransport.HttpResult(200, VALIDATION_JSON)
         var logoutResult = WorkerAuthTransport.HttpResult(200, """{"loggedOut":true}""")
         var enrollCalls = 0
         var bootstrapCalls = 0
+        var recoveryCalls = 0
         var loginCalls = 0
         var validateCalls = 0
         var logoutCalls = 0
@@ -34,6 +36,15 @@ class WorkerBackedAuthRepositoryTest {
             assertTrue(jsonBody.contains("secret-password"))
             assertTrue(jsonBody.contains("Admin User"))
             return bootstrapResult
+        }
+
+        override suspend fun recoverAdminDevice(jsonBody: String): WorkerAuthTransport.HttpResult {
+            recoveryCalls++
+            assertTrue(jsonBody.contains("recoveryCode"))
+            assertTrue(jsonBody.contains("B".repeat(43)))
+            assertTrue(jsonBody.contains("admin.user"))
+            assertTrue(jsonBody.contains("secret-password"))
+            return recoveryResult
         }
 
         override suspend fun login(jsonBody: String): WorkerAuthTransport.HttpResult {
@@ -187,6 +198,50 @@ class WorkerBackedAuthRepositoryTest {
         assertEquals(1, gateway.enrollCalls)
         assertEquals(1, gateway.bootstrapCalls)
         assertEquals(TOKEN, credentials.stored?.accessToken)
+    }
+
+    @Test fun adminDeviceRecoveryCannotRunBeforeExplicitEnrollment() = runTest {
+        val gateway = FakeGateway()
+        val repository = WorkerBackedAuthRepository(gateway, FakeCredentials())
+        val code = "B".repeat(43).toCharArray()
+        val password = "secret-password".toCharArray()
+        val result = repository.recoverAdminDevice(code, "admin.user", password)
+        assertTrue(result is AuthResult.Failure)
+        assertEquals(0, gateway.recoveryCalls)
+        assertTrue(code.all { it == '\u0000' })
+        assertTrue(password.all { it == '\u0000' })
+    }
+
+    @Test fun adminDeviceRecoveryRequiresEnrollmentAndPersistsOnlyValidatedServerSession() = runTest {
+        val gateway = FakeGateway()
+        val credentials = FakeCredentials()
+        val repository = WorkerBackedAuthRepository(gateway, credentials)
+        assertTrue(repository.enrollDevice().isSuccess)
+        val code = "B".repeat(43).toCharArray()
+        val password = "secret-password".toCharArray()
+        val result = repository.recoverAdminDevice(code, "admin.user", password)
+        assertTrue(result is AuthResult.Success)
+        assertEquals(1, gateway.enrollCalls)
+        assertEquals(1, gateway.recoveryCalls)
+        assertEquals(0, gateway.bootstrapCalls)
+        assertEquals(TOKEN, credentials.stored?.accessToken)
+        assertTrue(code.all { it == '\u0000' })
+        assertTrue(password.all { it == '\u0000' })
+    }
+
+    @Test fun rejectedAdminDeviceRecoveryDoesNotPersistSession() = runTest {
+        val gateway = FakeGateway().apply {
+            recoveryResult = WorkerAuthTransport.HttpResult(401, """{"error":"RECOVERY_CHALLENGE_INVALID"}""")
+        }
+        val credentials = FakeCredentials()
+        val repository = WorkerBackedAuthRepository(gateway, credentials)
+        assertTrue(repository.enrollDevice().isSuccess)
+        val result = repository.recoverAdminDevice(
+            "B".repeat(43).toCharArray(), "admin.user", "secret-password".toCharArray()
+        )
+        assertTrue(result is AuthResult.Failure)
+        assertNull(credentials.stored)
+        assertEquals(0, gateway.bootstrapCalls)
     }
 
     @Test fun invalidEnrollmentResponseBlocksOwnerBootstrap() = runTest {

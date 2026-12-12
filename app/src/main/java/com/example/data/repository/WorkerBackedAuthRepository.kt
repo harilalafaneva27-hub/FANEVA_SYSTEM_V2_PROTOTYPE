@@ -11,6 +11,8 @@ interface WorkerAuthGateway {
         error("WORKER_ENROLLMENT_NOT_CONFIGURED")
     suspend fun bootstrap(jsonBody: String): WorkerAuthTransport.HttpResult =
         error("WORKER_BOOTSTRAP_NOT_CONFIGURED")
+    suspend fun recoverAdminDevice(jsonBody: String): WorkerAuthTransport.HttpResult =
+        error("WORKER_DEVICE_RECOVERY_NOT_CONFIGURED")
     suspend fun login(jsonBody: String): WorkerAuthTransport.HttpResult
     suspend fun validateSession(accessToken: String): WorkerAuthTransport.HttpResult
     suspend fun logout(accessToken: String): WorkerAuthTransport.HttpResult
@@ -21,6 +23,7 @@ class SignedWorkerAuthGateway(
 ) : WorkerAuthGateway {
     override suspend fun enroll() = transport.enroll()
     override suspend fun bootstrap(jsonBody: String) = transport.bootstrap(jsonBody)
+    override suspend fun recoverAdminDevice(jsonBody: String) = transport.recoverAdminDevice(jsonBody)
     override suspend fun login(jsonBody: String) = transport.login(jsonBody)
     override suspend fun validateSession(accessToken: String) = transport.validateSession(accessToken)
     override suspend fun logout(accessToken: String) = transport.logout(accessToken)
@@ -54,6 +57,13 @@ internal data class WorkerBootstrapRequestDto(
     val username: String,
     val password: String,
     val displayName: String,
+)
+
+@JsonClass(generateAdapter = true)
+internal data class WorkerAdminDeviceRecoveryRequestDto(
+    val recoveryCode: String,
+    val username: String,
+    val password: String,
 )
 
 /**
@@ -134,6 +144,56 @@ class WorkerBackedAuthRepository(
             AuthResult.Failure("Initialisation impossible : réponse serveur invalide ou erreur réseau.")
         } finally {
             bootstrapCode.fill('\u0000')
+            password.fill('\u0000')
+        }
+    }
+
+    /**
+     * Recovers an existing ADMIN only after this install explicitly enrolled
+     * its device and the server issued a one-time code bound to that PENDING device.
+     * This is deliberately separate from first-owner bootstrap.
+     */
+    suspend fun recoverAdminDevice(
+        recoveryCode: CharArray,
+        username: String,
+        password: CharArray,
+    ): AuthResult {
+        if (pendingEnrollmentDeviceId == null) {
+            recoveryCode.fill('\u0000')
+            password.fill('\u0000')
+            return AuthResult.Failure("Enrôlez explicitement cet appareil avant la récupération ADMIN.")
+        }
+        val normalizedUsername = username.trim()
+        if (!recoveryCode.concatToString().matches(Regex("[A-Za-z0-9_-]{43}")) ||
+            !normalizedUsername.matches(Regex("[a-z0-9._-]{3,64}")) ||
+            password.size !in 12..128
+        ) {
+            recoveryCode.fill('\u0000')
+            password.fill('\u0000')
+            return AuthResult.Failure("Code de récupération, identifiant ou mot de passe invalide.")
+        }
+        return try {
+            val body = moshi.adapter(WorkerAdminDeviceRecoveryRequestDto::class.java).toJson(
+                WorkerAdminDeviceRecoveryRequestDto(
+                    recoveryCode = String(recoveryCode),
+                    username = normalizedUsername,
+                    password = String(password),
+                )
+            )
+            val response = gateway.recoverAdminDevice(body)
+            if (response.statusCode != 200) {
+                return AuthResult.Failure(
+                    "Récupération ADMIN refusée par le serveur (HTTP ${response.statusCode})."
+                )
+            }
+            val session = parser.parseLogin(response.body)
+            credentials.save(session.accessToken, session.expiresAt)
+            pendingEnrollmentDeviceId = null
+            AuthResult.Success(session.userSession)
+        } catch (_: Exception) {
+            AuthResult.Failure("Récupération ADMIN impossible : réponse serveur invalide ou erreur réseau.")
+        } finally {
+            recoveryCode.fill('\u0000')
             password.fill('\u0000')
         }
     }

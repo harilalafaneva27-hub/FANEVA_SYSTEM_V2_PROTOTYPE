@@ -260,6 +260,35 @@ class FanevaViewModel(
         }
     }
 
+    /** Explicit second-factor recovery for an already existing ADMIN principal. */
+    fun recoverAdminDevice(
+        recoveryCode: String,
+        username: String,
+        password: String,
+        onResult: (String?) -> Unit,
+    ) {
+        if (_enrolledDeviceId.value == null) {
+            onResult("Enrôlez explicitement cet appareil avant la récupération ADMIN.")
+            return
+        }
+        viewModelScope.launch {
+            _authMessage.value = null
+            when (val result = authRepository.recoverAdminDevice(
+                recoveryCode.toCharArray(), username, password.toCharArray()
+            )) {
+                is AuthResult.Success -> {
+                    _enrolledDeviceId.value = null
+                    applySession(result.session)
+                    onResult(null)
+                }
+                is AuthResult.Failure -> {
+                    _authMessage.value = result.message
+                    onResult(result.message)
+                }
+            }
+        }
+    }
+
     fun logout() {
         viewModelScope.launch {
             val result = authRepository.logoutWorker()
