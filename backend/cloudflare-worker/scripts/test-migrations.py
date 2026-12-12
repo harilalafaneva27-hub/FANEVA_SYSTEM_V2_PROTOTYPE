@@ -65,32 +65,6 @@ def must_reject(sql, params=()):
         return
     raise AssertionError(f"Constraint unexpectedly accepted: {sql}")
 
-# ADMIN device recovery is a separate, single-use challenge bound to an
-# existing principal and exact device; it never creates a principal.
-db.execute(
-    """INSERT INTO admin_device_recovery_challenges
-       (recovery_id,code_sha256_hex,principal_id,device_id,status,issued_at,expires_at,failed_attempts)
-       VALUES ('recovery_test', ?, 'admin_test', 'dev_test', 'ISSUED', 100, 1000, 0)""",
-    ("d" * 64,),
-)
-must_reject(
-    """INSERT INTO admin_device_recovery_challenges
-       (recovery_id,code_sha256_hex,principal_id,device_id,status,issued_at,expires_at,failed_attempts)
-       VALUES ('recovery_second', ?, 'admin_test', 'dev_test', 'ISSUED', 101, 1001, 0)""",
-    ("e" * 64,),
-)
-must_reject(
-    """INSERT INTO admin_device_recovery_challenges
-       (recovery_id,code_sha256_hex,principal_id,device_id,status,issued_at,expires_at,failed_attempts)
-       VALUES ('recovery_bad_ttl', ?, 'admin_test', 'dev_test', 'ISSUED', 102, 1003, 0)""",
-    ("f" * 64,),
-)
-db.execute(
-    "UPDATE admin_device_recovery_challenges SET status='CONSUMED',consumed_at=101 WHERE recovery_id='recovery_test'"
-)
-assert db.execute(
-    "SELECT status,consumed_at FROM admin_device_recovery_challenges WHERE recovery_id='recovery_test'"
-).fetchone() == ("CONSUMED", 101)
 assert "idx_customer_ledger_sale_once" in indexes
 assert "idx_customer_ledger_payment_once" in indexes
 assert "idx_customer_store_accounts_store_status" in indexes
@@ -119,6 +93,33 @@ db.execute(
                'boot_test', 'ADMIN', 'Owner', 'AAAAAAAAAAAAAAAAAAAAAA', 100000)"""
 )
 assert db.execute("SELECT password_hash_iterations FROM auth_principals WHERE principal_id='admin_test'").fetchone()[0] == 100000
+
+# ADMIN device recovery is a separate, single-use challenge bound to an
+# existing principal and exact device; it never creates a principal.
+db.execute(
+    """INSERT INTO admin_device_recovery_challenges
+       (recovery_id,code_sha256_hex,principal_id,device_id,status,issued_at,expires_at,failed_attempts)
+       VALUES ('recovery_test', ?, 'admin_test', 'dev_test', 'ISSUED', 100, 1000, 0)""",
+    ("d" * 64,),
+)
+must_reject(
+    """INSERT INTO admin_device_recovery_challenges
+       (recovery_id,code_sha256_hex,principal_id,device_id,status,issued_at,expires_at,failed_attempts)
+       VALUES ('recovery_second', ?, 'admin_test', 'dev_test', 'ISSUED', 101, 1001, 0)""",
+    ("e" * 64,),
+)
+must_reject(
+    """INSERT INTO admin_device_recovery_challenges
+       (recovery_id,code_sha256_hex,principal_id,device_id,status,issued_at,expires_at,failed_attempts)
+       VALUES ('recovery_bad_ttl', ?, 'admin_test', 'dev_test', 'ISSUED', 102, 1003, 0)""",
+    ("f" * 64,),
+)
+db.execute(
+    "UPDATE admin_device_recovery_challenges SET status='CONSUMED',consumed_at=101 WHERE recovery_id='recovery_test'"
+)
+assert db.execute(
+    "SELECT status,consumed_at FROM admin_device_recovery_challenges WHERE recovery_id='recovery_test'"
+).fetchone() == ("CONSUMED", 101)
 
 db.execute(
     """INSERT INTO auth_principals
