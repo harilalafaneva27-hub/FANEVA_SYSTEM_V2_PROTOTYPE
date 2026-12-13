@@ -464,7 +464,9 @@ async function waitForWorker(child) {
   throw new Error("Wrangler local preview health check timed out");
 }
 
-export function makeTemporaryWranglerConfig(original, databaseName, databaseId, runId, previewWorkerName = null, previewEntrypoint = "src/index.ts") {
+export function makeTemporaryWranglerConfig(original, databaseName, databaseId, runId, previewWorkerName = null, previewEntrypoint = "src/index.ts", quarantineToken) {
+  assert.ok(typeof quarantineToken === "string" && /^[A-Za-z0-9_-]{43}$/.test(quarantineToken),
+    "A fresh 32-byte disposable quarantine token is required for the isolated preview");
   const mainDatabaseName = "faneva-v2-staging-db";
   const mainDatabaseId = "db0a27e3-898c-4116-8730-7bd1da0a1a10";
   const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
@@ -505,12 +507,18 @@ export function makeTemporaryWranglerConfig(original, databaseName, databaseId, 
       "Source Wrangler config must already identify the approved existing staging Worker");
   }
   const selectedPreviewName = previewWorkerName ?? generatedPreviewName;
-  const rewritten = original
+  const rewrittenBase = original
     .replace(mainPattern, `main = "${previewEntrypoint}"`)
     .replace(namePattern, `name = "${selectedPreviewName}"`)
     .replace(dbNamePattern, `database_name = "${databaseName}"`)
     .replace(dbIdPattern, `database_id = "${databaseId}"`)
     .replace(bindingPattern, "$&\nremote = true");
+  const rewritten = rewrittenBase.replace(
+    /^FANEVA_ENVIRONMENT = "staging"$/m,
+    `  const outputMain = rewritten.match\nFANEVA_DISPOSABLE_ADMIN_QUARANTINE_TOKEN = "${quarantineToken}"`,
+  );
+  assert.equal((rewritten.match(/^FANEVA_DISPOSABLE_ADMIN_QUARANTINE_TOKEN = /gm) ?? []).length, 1,
+    "Temporary Wrangler config must expose exactly one scoped quarantine token binding");
   const outputMain = rewritten.match(/^main\s*=\s*"[^"]+"\s*$/gm) ?? [];
   const outputWorkerNames = rewritten.match(/^name\s*=\s*"[^"]+"\s*$/gm) ?? [];
   const outputNames = rewritten.match(/^\s*database_name\s*=\s*"[^"]+"\s*$/gm) ?? [];
@@ -692,7 +700,7 @@ async function main() {
     const originalConfig = await readFile("wrangler.toml", "utf8");
     await writeFile(configPath, makeTemporaryWranglerConfig(
       originalConfig, identity.databaseName, identity.databaseId, runId, PREVIEW_WORKER_NAME,
-      "scripts/disposable-staging-roundtrip-preview-worker.ts",
+      "scripts/disposable-staging-roundtrip-preview-worker.ts", quarantineToken,
     ), { mode: 0o600 });
     const expectedMigrationNames = await readExpectedMigrationNames();
 
