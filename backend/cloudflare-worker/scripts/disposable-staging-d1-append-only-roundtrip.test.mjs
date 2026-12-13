@@ -203,7 +203,8 @@ test("ADMIN quarantine exists only in the isolated preview wrapper and is append
   assert.match(wrapper, /UPDATE auth_sessions SET revoked_at=/);
   assert.match(wrapper, /ADMIN_TEST_PRINCIPAL_DISABLED/);
   assert.match(wrapper, /targetPrincipalHasNoActiveSessions: true/);
-  assert.doesNotMatch(wrapper, /DELETE\s+FROM/i);
+  assert.match(wrapper, /DELETE FROM auth_store_grants WHERE principal_id=\?1/);
+  assert.doesNotMatch(wrapper, /DELETE\s+FROM\s+(auth_principals|device_registry|security_audit_events)/i);
   assert.doesNotMatch(wrapper, /d1\s+migrations\s+apply/i);
   assert.doesNotMatch(wrapper, /DROP\s+(TABLE|INDEX)/i);
   const runner = await readFile(new URL("./disposable-staging-d1-append-only-roundtrip.mjs", import.meta.url), "utf8");
@@ -218,6 +219,8 @@ test("ADMIN quarantine exists only in the isolated preview wrapper and is append
   assert.doesNotMatch(runner, /\/v1\/auth\/bootstrap/);
   assert.match(runner, /GERANT_CROSS_STORE_TRANSFER_DENIED/);
   assert.match(runner, /GERANT_ADMIN_ONLY_DEBT_PAYMENT_DENIED/);
+  assert.ok(runner.indexOf("/__internal/disposable/gerant-cleanup") < runner.indexOf("cleanupDisposableFixtures(accountId, identity.databaseId, manifest)"),
+    "GERANT access must be revoked before business fixture cleanup begins");
   assert.doesNotMatch(runner, /UPDATE\s+auth_principals/i);
   assert.doesNotMatch(runner, /UPDATE\s+auth_sessions/i);
 });
