@@ -542,10 +542,6 @@ export function decideAdminQuarantine({ principals, unrevokedSessionCount, audit
 
   const activePrincipals = principals.filter(principal => principal.status === "ACTIVE");
   const disabledPrincipals = principals.filter(principal => principal.status === "DISABLED");
-  for (const principal of disabledPrincipals) {
-    assert.ok(quarantinedPrincipalIds.has(principal.principal_id),
-      "Disabled ADMIN has no matching successful quarantine audit event");
-  }
 
   if (activePrincipals.length > 0) {
     assert.equal(activePrincipals.length, 1,
@@ -557,6 +553,10 @@ export function decideAdminQuarantine({ principals, unrevokedSessionCount, audit
       try { return JSON.parse(event.metadata_json)?.targetStatus === "ACTIVE"; } catch { return false; }
     });
     if (recovered) {
+      for (const principal of disabledPrincipals) {
+        assert.ok(quarantinedPrincipalIds.has(principal.principal_id),
+          "Disabled ADMIN has no matching successful quarantine audit event");
+      }
       return Object.freeze({ action: "SKIP_PRESERVE_RECOVERED_ADMIN", principalId: active.principal_id });
     }
     assert.equal(principals.length, 1,
@@ -566,8 +566,13 @@ export function decideAdminQuarantine({ principals, unrevokedSessionCount, audit
 
   assert.ok(Number.isSafeInteger(Number(unrevokedSessionCount)) && Number(unrevokedSessionCount) === 0,
     "Disabled ADMIN still has unrevoked sessions");
-  return Object.freeze({ action: "SKIP_ALREADY_QUARANTINED",
-    principalIds: principals.map(principal => principal.principal_id) });
+  for (const principal of disabledPrincipals) {
+    assert.ok(quarantinedPrincipalIds.has(principal.principal_id),
+      "Disabled ADMIN has no matching successful quarantine audit event");
+  }
+  return Object.freeze(principals.length === 1
+    ? { action: "SKIP_ALREADY_QUARANTINED", principalId: principals[0].principal_id }
+    : { action: "SKIP_ALREADY_QUARANTINED", principalIds: principals.map(principal => principal.principal_id) });
 }
 
 export function verifyAppendOnlyBaseline({
