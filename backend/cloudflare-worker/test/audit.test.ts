@@ -62,11 +62,47 @@ describe("security audit principal guards", () => {
     });
 
     expect(statements).toHaveLength(1);
-    expect(statements[0].sql).toContain("role='ADMIN' AND status=?");
+    expect(statements[0].sql).toContain("role=? AND status=?");
+    expect(statements[0].values).toContain("ADMIN");
     expect(statements[0].sql).toContain("NOT EXISTS (SELECT 1 FROM auth_sessions");
     expect(statements[0].sql).toContain("revoked_at IS NULL");
     expect(statements[0].values).toContain("usr_0123456789abcdef0123456789abcdef");
     expect(statements[0].values).toContain("DISABLED");
+  });
+
+
+  it("supports an explicit GERANT role guard without widening the default ADMIN guard", async () => {
+    const statements: Array<{ sql: string; values: unknown[] }> = [];
+    const DB = {
+      prepare(sql: string) {
+        return {
+          first: async () => ({ last_event_hash: "0".repeat(64), last_sequence: 0 }),
+          bind(...values: unknown[]) {
+            statements.push({ sql, values });
+            return { sql, values };
+          },
+        };
+      },
+    } as unknown as D1Database;
+
+    await prepareSecurityAuditEvent({ DB }, {
+      eventId: "evt_1123456789abcdef0123456789abcdef",
+      eventType: "GERANT_TEST_PRINCIPAL_DISABLED",
+      occurredAt: 101,
+      outcome: "SUCCESS",
+      metadata: { targetPrincipalId: "usr_1123456789abcdef0123456789abcdef" },
+    }, {
+      targetPrincipalId: "usr_1123456789abcdef0123456789abcdef",
+      targetPrincipalRole: "GERANT",
+      targetPrincipalStatus: "DISABLED",
+      targetPrincipalHasNoActiveSessions: true,
+    });
+
+    expect(statements).toHaveLength(1);
+    expect(statements[0].sql).toContain("role=? AND status=?");
+    expect(statements[0].values).toContain("GERANT");
+    expect(statements[0].values).toContain("DISABLED");
+    expect(statements[0].sql).toContain("NOT EXISTS (SELECT 1 FROM auth_sessions");
   });
 
   it("rejects principal-state guards without an explicit principal ID", async () => {
