@@ -211,6 +211,7 @@ test("ADMIN quarantine exists only in the isolated preview wrapper and is append
   assert.match(wrapper, /UPDATE auth_sessions SET revoked_at=/);
   assert.match(wrapper, /ADMIN_TEST_PRINCIPAL_DISABLED/);
   assert.match(wrapper, /targetPrincipalHasNoActiveSessions: true/);
+  assert.match(wrapper, /targetDeviceStatus: "REVOKED", targetPrincipalId: input\.principalId, targetPrincipalHasNoActiveSessions: true/);
   assert.match(wrapper, /DELETE FROM auth_store_grants WHERE principal_id=\?1/);
   assert.doesNotMatch(wrapper, /DELETE\s+FROM\s+(auth_principals|device_registry|security_audit_events)/i);
   assert.doesNotMatch(wrapper, /d1\s+migrations\s+apply/i);
