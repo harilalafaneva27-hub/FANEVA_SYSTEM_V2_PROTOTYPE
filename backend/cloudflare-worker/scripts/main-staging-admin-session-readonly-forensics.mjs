@@ -80,6 +80,14 @@ async function main() {
       deviceIds);
   }
   const deviceMap = new Map(devices.map(row => [row.device_id, row]));
+  const relatedDeviceStatusCounts = Object.fromEntries(["ACTIVE", "PENDING", "REVOKED"].map(
+    status => [status, devices.filter(row => row.status === status).length]));
+  const deviceRegistryStatusRows = await select(
+    "SELECT status,COUNT(*) AS total FROM device_registry GROUP BY status ORDER BY status");
+  const deviceRegistryStatusCounts = Object.fromEntries(
+    ["ACTIVE", "PENDING", "REVOKED"].map(status => [
+      status, Number(deviceRegistryStatusRows.find(row => row.status === status)?.total ?? 0),
+    ]));
   const now = Math.floor(Date.now() / 1000);
   const sessionStates = sessions.map(row => classifySession(row, deviceMap.get(row.device_id), now));
   const sessionCounts = Object.fromEntries(
@@ -107,6 +115,8 @@ async function main() {
     activeAdminCount: admins.length,
     session: { total: sessions.length, states: sessionCounts },
     relatedDeviceRecords: devices.length,
+    adminSessionLinkedDeviceStatusCounts: relatedDeviceStatusCounts,
+    allDeviceRegistryStatusCounts: deviceRegistryStatusCounts,
     recoveryChallenges: challengeSummary,
     recoveryAndDeviceAuditEvents: events.map(row => ({
       eventType: row.event_type, outcome: row.outcome, count: Number(row.total),
