@@ -180,16 +180,24 @@ test("temporary Wrangler config pins the disposable DB and isolated preview entr
     "12345678-1234-4123-8123-123456789abc",
     "faneva-v2-staging-api",
     "scripts/disposable-staging-roundtrip-preview-worker.ts",
+    "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
   );
   assert.match(config, /^main = "scripts\/disposable-staging-roundtrip-preview-worker\.ts"$/m);
   assert.match(config, /database_name = "faneva-v2-disposable-46154399479-1"/);
   assert.match(config, /database_id = "6ea4e62c-d611-4217-a198-bb88d276b1e9"/);
+  assert.match(config, /^FANEVA_DISPOSABLE_ADMIN_QUARANTINE_TOKEN = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"$/m);
+  assert.throws(() => makeTemporaryWranglerConfig(
+    original, "faneva-v2-disposable-46154399479-1",
+    "6ea4e62c-d611-4217-a198-bb88d276b1e9",
+    "12345678-1234-4123-8123-123456789abc",
+    "faneva-v2-staging-api", "scripts/disposable-staging-roundtrip-preview-worker.ts", "invalid-token",
+  ), /fresh 32-byte disposable quarantine token/);
   assert.doesNotMatch(config, /faneva-v2-staging-db|db0a27e3-898c-4116-8730-7bd1da0a1a10/);
   assert.throws(() => makeTemporaryWranglerConfig(
     original, "faneva-v2-disposable-46154399479-1",
     "6ea4e62c-d611-4217-a198-bb88d276b1e9",
     "12345678-1234-4123-8123-123456789abc",
-    "faneva-v2-staging-api", "src/unapproved.ts",
+    "faneva-v2-staging-api", "src/unapproved.ts", "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
   ), /Unapproved Wrangler preview entrypoint/);
 });
 
