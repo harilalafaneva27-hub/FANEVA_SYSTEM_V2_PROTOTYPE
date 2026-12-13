@@ -377,7 +377,7 @@ async function resolveFixturePrincipal(accountId, databaseId, manifest) {
     : manifest;
 }
 
-async function verifyCleanupAnchorsAndIntegrity(accountId, databaseId, manifest) {
+async function verifyCleanupAnchorsAndIntegrity(accountId, databaseId, manifest, fixtureCreated) {
   const [principal, device, principalState, deviceState, events, heads, fk] = await Promise.all([
     d1Query(accountId, databaseId,
       "SELECT COUNT(*) AS count FROM auth_principals WHERE principal_id=?", [manifest.principalId]),
@@ -393,12 +393,17 @@ async function verifyCleanupAnchorsAndIntegrity(accountId, databaseId, manifest)
       "SELECT last_event_hash,last_sequence FROM security_audit_head WHERE singleton_id=1"),
     d1Query(accountId, databaseId, "PRAGMA foreign_key_check"),
   ]);
-  assert.equal(Number(principal.results?.[0]?.count ?? -1), 1, "GERANT principal audit anchor must be retained");
-  assert.equal(Number(device.results?.[0]?.count ?? -1), 1, "GERANT device audit anchor must be retained");
-  assert.equal(principalState.results?.[0]?.role, "GERANT");
-  assert.equal(principalState.results?.[0]?.status, "DISABLED");
-  assert.equal(deviceState.results?.[0]?.status, "REVOKED");
-  assert.ok(Number(deviceState.results?.[0]?.revoked_at) > 0);
+  const expectedAnchorCount = fixtureCreated ? 1 : 0;
+  assert.equal(Number(principal.results?.[0]?.count ?? -1), expectedAnchorCount,
+    "GERANT principal audit-anchor cardinality is unexpected");
+  assert.equal(Number(device.results?.[0]?.count ?? -1), expectedAnchorCount,
+    "GERANT device audit-anchor cardinality is unexpected");
+  if (fixtureCreated) {
+    assert.equal(principalState.results?.[0]?.role, "GERANT");
+    assert.equal(principalState.results?.[0]?.status, "DISABLED");
+    assert.equal(deviceState.results?.[0]?.status, "REVOKED");
+    assert.ok(Number(deviceState.results?.[0]?.revoked_at) > 0);
+  }
   verifySecurityAuditChain(events.results, heads.results);
   assert.equal(fk.results?.length ?? 0, 0, "Foreign-key violations exist after fixture cleanup");
   return Object.freeze({ auditEvents: events.results.length, foreignKeyViolations: 0 });
@@ -1042,7 +1047,7 @@ async function main() {
           const cleanup = await cleanupDisposableFixtures(accountId, identity.databaseId, manifest);
           assert.equal(cleanup.status, "CLEANUP_VERIFIED");
           assert.equal(cleanup.residualRows, 0);
-          const integrity = await verifyCleanupAnchorsAndIntegrity(accountId, identity.databaseId, manifest);
+          const integrity = await verifyCleanupAnchorsAndIntegrity(accountId, identity.databaseId, manifest, gerantFixtureCreated);
           console.log("DISPOSABLE_D1_FIXTURE_CLEANUP=VERIFIED");
           console.log("DISPOSABLE_D1_IMMUTABLE_AUDIT_ANCHORS=PRESERVED");
           console.log("DISPOSABLE_D1_POST_CLEANUP_AUDIT_AND_FK=PASS");
