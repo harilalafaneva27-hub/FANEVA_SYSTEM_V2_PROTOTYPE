@@ -36,7 +36,7 @@ export function assertDisposableStagingTarget(target) {
   });
 }
 
-export async function createFixtureManifest(runId, { deviceId, username = "roundtrip_admin", requestNonceCount = 8 } = {}) {
+export async function createFixtureManifest(runId, { deviceId, username = "roundtrip_gerant", requestNonceCount = 8 } = {}) {
   if (!UUID_RE.test(runId ?? "")) throw new TypeError("runId must be a UUID");
   if (!/^dev_[a-f0-9]{64}$/.test(deviceId ?? "")) {
     throw new TypeError("deviceId must be the generated dev_ + 64-hex SPKI fingerprint");
@@ -60,7 +60,7 @@ export async function createFixtureManifest(runId, { deviceId, username = "round
     [...crypto.getRandomValues(new Uint8Array(16))].map(byte => byte.toString(16).padStart(2, "0")).join("")));
   return Object.freeze({
     runId,
-    principalId: id("usr", "admin"),
+    principalId: id("usr", "gerant"),
     // The caller supplies the actual SHA-256 SPKI fingerprint from the generated key pair.
     deviceId,
     username: username.toLowerCase(),
