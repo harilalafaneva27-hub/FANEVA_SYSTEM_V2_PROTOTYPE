@@ -210,7 +210,7 @@ async function cleanupGerantFixture(request: Request, env: Env): Promise<Respons
       actorPrincipalId: input.principalId, targetDeviceId: input.deviceId,
       requestId: "disposable-gerant-fixture-cleanup", outcome: "SUCCESS",
       metadata: { principalStatus: "DISABLED", deviceStatus: "REVOKED", scope: "DISPOSABLE_ONLY" },
-    }, { targetDeviceStatus: "REVOKED", targetPrincipalHasNoActiveSessions: true });
+    }, { targetDeviceStatus: "REVOKED", targetPrincipalId: input.principalId, targetPrincipalHasNoActiveSessions: true });
     const results = await env.DB.batch([
       env.DB.prepare("UPDATE auth_sessions SET revoked_at=?1 WHERE principal_id=?2 AND revoked_at IS NULL")
         .bind(now, input.principalId),
