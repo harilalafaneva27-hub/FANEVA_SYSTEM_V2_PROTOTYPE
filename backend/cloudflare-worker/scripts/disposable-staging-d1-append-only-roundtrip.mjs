@@ -1040,23 +1040,6 @@ async function main() {
   } catch (error) {
     testFailure = error;
   } finally {
-    if (preview) {
-      const child = preview;
-      const signalTree = signal => {
-        try {
-          if (process.platform !== "win32" && child.pid) process.kill(-child.pid, signal);
-          else child.kill(signal);
-        } catch {}
-      };
-      await new Promise(resolve => {
-        let settled = false;
-        const finish = () => { if (!settled) { settled = true; clearTimeout(timeout); resolve(); } };
-        const timeout = setTimeout(() => { signalTree("SIGKILL"); finish(); }, 5000);
-        child.once("exit", finish);
-        signalTree("SIGTERM");
-      });
-      preview = null;
-    }
     if (shouldVerifyDisposableD1AfterFixture({ migrationsApplied, fixtureStarted })) {
       let auditFailure = null;
       let auditVerified = false;
@@ -1119,10 +1102,38 @@ async function main() {
         }
       }
     }
+    if (preview) {
+      const child = preview;
+      const signalTree = signal => {
+        try {
+          if (process.platform !== "win32" && child.pid) process.kill(-child.pid, signal);
+          else child.kill(signal);
+        } catch {}
+      };
+      await new Promise(resolve => {
+        let settled = false;
+        const finish = () => { if (!settled) { settled = true; clearTimeout(timeout); resolve(); } };
+        const timeout = setTimeout(() => { signalTree("SIGKILL"); finish(); }, 5000);
+        child.once("exit", finish);
+        signalTree("SIGTERM");
+      });
+      preview = null;
+    }
     await rm(tempDir, { recursive: true, force: true });
     await rm(configPath, { force: true });
   }
 
+  const safeFailure = error => redactWranglerPreviewOutput(
+    error instanceof Error ? (error.stack || error.message) : String(error),
+    [process.env.CLOUDFLARE_API_TOKEN, process.env.CLOUDFLARE_REMOTE_PREVIEW_TOKEN,
+      process.env.CLOUDFLARE_WORKER_DEPLOY_TOKEN, process.env.CLOUDFLARE_ACCOUNT_ID, quarantineToken],
+  );
+  if (testFailure || cleanupFailure) {
+    console.error("DISPOSABLE_D1_FAILURE_DIAGNOSTICS=" + JSON.stringify({
+      testFailure: testFailure ? safeFailure(testFailure) : null,
+      cleanupFailure: cleanupFailure ? safeFailure(cleanupFailure) : null,
+    }));
+  }
   if (testFailure && cleanupFailure) throw new AggregateError([testFailure, cleanupFailure],
     "Authenticated round-trip failed and cleanup was not verified");
   if (cleanupFailure) throw cleanupFailure;
