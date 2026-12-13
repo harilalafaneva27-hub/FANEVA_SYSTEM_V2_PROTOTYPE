@@ -45,7 +45,7 @@ on:
         default: "NO"
         options: ["NO", "YES"]
       allow_disposable_gerant_fixture:
-        description: "Separately authorize a temporary GERANT fixture with A1-only access in the approved disposable D1"
+        description: "Separately authorize one temporary GERANT fixture with A1-only access in the approved disposable D1"
         required: true
         type: choice
         default: "NO"
@@ -130,7 +130,7 @@ jobs:
           test -n "$CLOUDFLARE_REMOTE_PREVIEW_TOKEN"
           test -n "$CLOUDFLARE_ACCOUNT_ID"
           echo "Pinned append-only runner and protected credentials verified; secrets are not displayed."
-      - name: Preserve recovered ADMIN and quarantine only pinned disposable test ADMIN
+      - name: Run guarded ADMIN quarantine
         run: node scripts/disposable-admin-disable-preview.mjs
       - name: Run authenticated business and sync roundtrip with fixture cleanup
         run: node scripts/disposable-staging-d1-append-only-roundtrip.mjs
