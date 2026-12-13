@@ -22,7 +22,7 @@ async function api(path, token) {
 }
 
 async function select(sql, params = []) {
-  assert.match(sql, /^SELECT\\b/i, "Only SELECT statements are permitted");
+  assert.match(sql, /^SELECT\b/i, "Only SELECT statements are permitted");
   assert.ok(!sql.includes(";"), "Multiple SQL statements are forbidden");
   const response = await fetch(`${API}/accounts/${ACCOUNT_ID}/d1/database/${DB_ID}/query`, {
     method: "POST",
@@ -45,8 +45,6 @@ export function classifySession(session, device, now) {
   if (!device) return "DEVICE_RECORD_MISSING";
   if (device.status !== "ACTIVE" || device.enrolled_at == null || device.revoked_at != null)
     return "DEVICE_NOT_ACTIVE";
-  if (Number(session.device_key_version) !== Number(device.key_version))
-    return "KEY_VERSION_MISMATCH";
   return "ACTIVE";
 }
 
