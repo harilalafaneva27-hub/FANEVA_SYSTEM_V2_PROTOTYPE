@@ -214,6 +214,8 @@ async function cleanupGerantFixture(request: Request, env: Env): Promise<Respons
     const results = await env.DB.batch([
       env.DB.prepare("UPDATE auth_sessions SET revoked_at=?1 WHERE principal_id=?2 AND revoked_at IS NULL")
         .bind(now, input.principalId),
+      env.DB.prepare("DELETE FROM auth_store_grants WHERE principal_id=?1")
+        .bind(input.principalId),
       env.DB.prepare("UPDATE auth_principals SET status='DISABLED' WHERE principal_id=?1 AND role='GERANT' AND status='ACTIVE'")
         .bind(input.principalId),
       env.DB.prepare("UPDATE device_registry SET status='REVOKED',revoked_at=?1 WHERE device_id=?2 AND status='ACTIVE'")
