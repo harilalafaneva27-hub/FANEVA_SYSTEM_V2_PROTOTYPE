@@ -1004,23 +1004,6 @@ async function main() {
   } catch (error) {
     testFailure = error;
   } finally {
-    if (preview) {
-      const child = preview;
-      const signalTree = signal => {
-        try {
-          if (process.platform !== "win32" && child.pid) process.kill(-child.pid, signal);
-          else child.kill(signal);
-        } catch {}
-      };
-      await new Promise(resolve => {
-        let settled = false;
-        const finish = () => { if (!settled) { settled = true; clearTimeout(timeout); resolve(); } };
-        const timeout = setTimeout(() => { signalTree("SIGKILL"); finish(); }, 5000);
-        child.once("exit", finish);
-        signalTree("SIGTERM");
-      });
-      preview = null;
-    }
     if (shouldVerifyDisposableD1AfterFixture({ migrationsApplied, fixtureStarted })) {
       let auditFailure = null;
       let auditVerified = false;
@@ -1066,6 +1049,23 @@ async function main() {
           console.log("DISPOSABLE_D1_POST_CLEANUP_COUNTS=" + JSON.stringify(integrity));
         } catch (error) { cleanupFailure = error; }
       }
+    }
+    if (preview) {
+      const child = preview;
+      const signalTree = signal => {
+        try {
+          if (process.platform !== "win32" && child.pid) process.kill(-child.pid, signal);
+          else child.kill(signal);
+        } catch {}
+      };
+      await new Promise(resolve => {
+        let settled = false;
+        const finish = () => { if (!settled) { settled = true; clearTimeout(timeout); resolve(); } };
+        const timeout = setTimeout(() => { signalTree("SIGKILL"); finish(); }, 5000);
+        child.once("exit", finish);
+        signalTree("SIGTERM");
+      });
+      preview = null;
     }
     await rm(tempDir, { recursive: true, force: true });
     await rm(configPath, { force: true });
