@@ -71,7 +71,7 @@ async function main() {
   const admin = admins[0];
 
   const sessions = await select(
-    "SELECT session_id,device_id,created_at,expires_at,revoked_at,last_seen_at,device_key_version FROM auth_sessions WHERE principal_id=? ORDER BY created_at",
+    "SELECT session_id,device_id,created_at,expires_at,revoked_at FROM auth_sessions WHERE principal_id=? ORDER BY created_at",
     [admin.principal_id]);
   const deviceIds = [...new Set(sessions.map(row => row.device_id))];
   let devices = [];
@@ -85,7 +85,7 @@ async function main() {
   const now = Math.floor(Date.now() / 1000);
   const sessionStates = sessions.map(row => classifySession(row, deviceMap.get(row.device_id), now));
   const sessionCounts = Object.fromEntries(
-    [...new Set(["ACTIVE","EXPIRED","REVOKED","DEVICE_NOT_ACTIVE","DEVICE_RECORD_MISSING","KEY_VERSION_MISMATCH"])].map(
+    [...new Set(["ACTIVE","EXPIRED","REVOKED","DEVICE_NOT_ACTIVE","DEVICE_RECORD_MISSING"])].map(
       state => [state, sessionStates.filter(value => value === state).length]));
 
   const challenges = await select(
