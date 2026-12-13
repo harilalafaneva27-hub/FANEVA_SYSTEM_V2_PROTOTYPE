@@ -515,7 +515,7 @@ export function makeTemporaryWranglerConfig(original, databaseName, databaseId, 
     .replace(bindingPattern, "$&\nremote = true");
   const rewritten = rewrittenBase.replace(
     /^FANEVA_ENVIRONMENT = "staging"$/m,
-    `  const outputMain = rewritten.match\nFANEVA_DISPOSABLE_ADMIN_QUARANTINE_TOKEN = "${quarantineToken}"`,
+    () => `FANEVA_ENVIRONMENT = "staging"\nFANEVA_DISPOSABLE_ADMIN_QUARANTINE_TOKEN = "${quarantineToken}"`,
   );
   assert.equal((rewritten.match(/^FANEVA_DISPOSABLE_ADMIN_QUARANTINE_TOKEN = /gm) ?? []).length, 1,
     "Temporary Wrangler config must expose exactly one scoped quarantine token binding");
