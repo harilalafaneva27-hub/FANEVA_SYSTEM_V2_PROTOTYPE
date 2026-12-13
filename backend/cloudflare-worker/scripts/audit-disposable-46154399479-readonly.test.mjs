@@ -43,3 +43,11 @@ test("audit SQL gate permits only SELECT and foreign_key_check PRAGMA", () => {
   assert.match(script, /Read-only audit rejected a non-SELECT statement/);
   assert.match(script, /Read-only audit rejected multiple SQL statements/);
 });
+
+
+test("audit is pinned to the currently approved disposable D1 identity", () => {
+  assert.ok(script.includes('const DATABASE_NAME = "faneva-v2-disposable-47779880941-1";'));
+  assert.ok(script.includes('const DATABASE_ID = "60017657-0fd2-43c7-89d4-cad3be6ebaec";'));
+  assert.ok(!script.includes('faneva-v2-disposable-46154399479-1'));
+  assert.ok(!script.includes('6ea4e62c-d611-4217-a198-bb88d276b1e9'));
+});
