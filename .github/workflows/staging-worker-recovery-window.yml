@@ -1,0 +1,123 @@
+name: FANEVA V2 Open Main Staging ADMIN Recovery Window (Protected)
+
+on:
+  workflow_dispatch:
+    inputs:
+      confirmation:
+        description: "Type OPEN_FANEVA_V2_STAGING_ADMIN_RECOVERY_WINDOW exactly"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: faneva-v2-staging-worker-maintenance
+  cancel-in-progress: false
+
+jobs:
+  open-recovery-window:
+    name: Deploy Main Staging Worker with maintenance OFF and verify exact target
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    environment: faneva-v2-staging
+    defaults:
+      run:
+        working-directory: backend/cloudflare-worker
+    env:
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_WORKER_DEPLOY_TOKEN }}
+      CLOUDFLARE_ACCOUNT_ID: ${{ vars.FANEVA_V2_STAGING_ACCOUNT_ID }}
+      FANEVA_V2_STAGING_D1_ID: ${{ vars.FANEVA_V2_STAGING_D1_ID }}
+      CONFIRMATION: ${{ inputs.confirmation }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Verify exact branch, source SHA, target D1 and typed authorization
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_REF_NAME" == "feature/product-edit-delete" ]] || { echo "Recovery window is restricted to feature/product-edit-delete." >&2; exit 25; }
+          [[ "$(git rev-parse HEAD)" == "$GITHUB_SHA" ]] || { echo "Checked-out source SHA mismatch." >&2; exit 26; }
+          [[ "$CONFIRMATION" == "OPEN_FANEVA_V2_STAGING_ADMIN_RECOVERY_WINDOW" ]] || { echo "Recovery-window confirmation mismatch." >&2; exit 27; }
+          [[ "$FANEVA_V2_STAGING_D1_ID" == "db0a27e3-898c-4116-8730-7bd1da0a1a10" ]] || { echo "Main Staging D1 UUID mismatch." >&2; exit 28; }
+          : "${CLOUDFLARE_ACCOUNT_ID:?Missing Main Staging account ID}"
+          : "${CLOUDFLARE_API_TOKEN:?Missing Main Staging Worker deploy token}"
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "22.21.1"
+          cache: npm
+          cache-dependency-path: backend/cloudflare-worker/package-lock.json
+      - name: Install exact locked Worker dependencies
+        run: npm ci --legacy-peer-deps --no-audit --no-fund
+      - name: Verify exact Main Staging D1 identity and live Worker binding
+        env:
+          CLOUDFLARE_D1_READ_TOKEN: ${{ secrets.CLOUDFLARE_D1_READ_TOKEN }}
+          CLOUDFLARE_WORKER_READ_TOKEN: ${{ secrets.CLOUDFLARE_WORKER_READ_TOKEN }}
+        run: bash scripts/staging-d1-readonly-preflight.sh
+      - name: Verify Main Staging migrations 0001 through 0010 are already applied
+        env:
+          CLOUDFLARE_D1_READ_TOKEN: ${{ secrets.CLOUDFLARE_D1_READ_TOKEN }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          api="https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID"
+          curl --fail --silent --show-error \
+            -H "Authorization: Bearer $CLOUDFLARE_D1_READ_TOKEN" \
+            -H "Content-Type: application/json" \
+            "$api/d1/database/$FANEVA_V2_STAGING_D1_ID/query" \
+            --data '{"sql":"SELECT name FROM d1_migrations ORDER BY name"}' \
+            -o "$RUNNER_TEMP/migrations.json"
+          jq -e '
+            .success == true and .result[0].success == true and
+            ([.result[0].results[].name | sub("\\.sql$"; "")] | sort) ==
+            ["0001_device_registry","0002_owner_bootstrap_sessions","0003_authoritative_business_ledger","0004_auth_credential_hardening","0005_store_attributed_customer_ledger","0006_security_audit_chain","0007_auth_password_hash_iterations","0008_customer_store_accounts","0009_sync_mutation_store_scope","0010_admin_device_recovery"]
+          ' "$RUNNER_TEMP/migrations.json" >/dev/null
+          echo "ALL_TEN_MAIN_STAGING_MIGRATIONS_VERIFIED"
+      - name: Render exact Main Staging Wrangler config with maintenance OFF
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - wrangler.toml wrangler.staging.recovery-window.toml "$FANEVA_V2_STAGING_D1_ID" <<'PY'
+          import pathlib, sys, uuid
+          source, target, database_id = sys.argv[1:]
+          if str(uuid.UUID(database_id)) != database_id:
+              raise SystemExit("Main Staging D1 UUID is not canonical.")
+          content = pathlib.Path(source).read_text(encoding="utf-8")
+          placeholder = 'database_id = "REPLACE_WITH_VERIFIED_STAGING_DATABASE_ID"'
+          maintenance_off = 'FANEVA_STAGING_MAINTENANCE_MODE = "false"'
+          if content.count(placeholder) != 1 or content.count(maintenance_off) != 1:
+              raise SystemExit("Wrangler config does not match the reviewed staging template.")
+          content = content.replace(placeholder, f'database_id = "{database_id}"')
+          if content.count(maintenance_off) != 1 or "REPLACE_WITH_VERIFIED_STAGING_DATABASE_ID" in content:
+              raise SystemExit("Recovery-window config is invalid.")
+          pathlib.Path(target).write_text(content, encoding="utf-8")
+          print("TARGET=MAIN_STAGING_ONLY")
+          print("MAINTENANCE_MODE=OFF")
+          PY
+          grep -Fq "database_id = \"$FANEVA_V2_STAGING_D1_ID\"" wrangler.staging.recovery-window.toml
+          grep -Fq 'FANEVA_STAGING_MAINTENANCE_MODE = "false"' wrangler.staging.recovery-window.toml
+      - name: Deploy only Main Staging Worker with the recovery window open
+        run: ./node_modules/.bin/wrangler deploy --config wrangler.staging.recovery-window.toml
+      - name: Verify health, readiness and that the enrollment route is no longer maintenance-blocked
+        shell: bash
+        run: |
+          set -euo pipefail
+          base="https://faneva-v2-staging-api.fanyaina29.workers.dev"
+          for attempt in 1 2 3 4 5 6; do
+            if curl --fail --silent --show-error "$base/health" -o "$RUNNER_TEMP/health.json" &&
+              jq -e '.ok == true and .service == "faneva-v2-staging" and .environment == "staging" and .maintenanceMode == false' "$RUNNER_TEMP/health.json" >/dev/null; then break; fi
+            sleep 5
+          done
+          jq -e '.ok == true and .service == "faneva-v2-staging" and .environment == "staging" and .maintenanceMode == false' "$RUNNER_TEMP/health.json" >/dev/null
+          curl --fail --silent --show-error "$base/ready" -o "$RUNNER_TEMP/ready.json"
+          jq -e '.ok == true and .database == "ready" and .migrations == "verified" and .maintenanceMode == false' "$RUNNER_TEMP/ready.json" >/dev/null
+          status="$(curl --silent --show-error -o "$RUNNER_TEMP/enroll.json" -w '%{http_code}' -H 'content-type: application/json' -X POST --data '{}' "$base/v1/devices/enroll")"
+          [[ "$status" == "401" ]] || { echo "Enrollment route did not return expected pre-auth rejection." >&2; exit 31; }
+          jq -e '.error == "AUTH_HEADERS_INVALID"' "$RUNNER_TEMP/enroll.json" >/dev/null
+          echo "MAIN_STAGING_ADMIN_RECOVERY_WINDOW_OPEN=VERIFIED"
+          echo "IMPORTANT: After recovery, run the protected Enable Staging Worker Maintenance Mode workflow immediately."
+      - name: Cleanup temporary Wrangler config
+        if: always()
+        run: rm -f wrangler.staging.recovery-window.toml
