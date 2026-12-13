@@ -16,8 +16,12 @@ test("ADMIN quarantine uses one atomic D1 batch and authoritative SELECT readbac
   assert.match(worker, /const ADMIN_USERNAME = "rt_admin_fc45ef282054"/);
   assert.match(runner, /const ADMIN_PRINCIPAL_ID_PIN = "usr_11b31593b8034784bd5ab330d91067a4"/);
   assert.match(runner, /const ADMIN_USERNAME_PIN = "rt_admin_fc45ef282054"/);
-  assert.match(runner, /assert\.equal\(activeAdmins\[0\]\.principal_id, ADMIN_PRINCIPAL_ID_PIN/);
-  assert.match(runner, /assert\.equal\(username, ADMIN_USERNAME_PIN/);
+  assert.match(runner, /active\.principal_id === ADMIN_PRINCIPAL_ID_PIN/);
+  assert.match(runner, /username === ADMIN_USERNAME_PIN/);
+  assert.match(runner, /ADMIN_DEVICE_RECOVERY_COMPLETED/);
+  assert.match(runner, /ADMIN_QUARANTINE_VERIFIED_RECOVERY_PRESERVED=PASS/);
+  assert.match(runner, /preservedActiveAdminId/);
+  assert.match(runner, /preservedSessionCount/);
   assert.match(worker, /changes\(\)=1/);
   assert.match(worker, /CASE WHEN changes\(\)=\?6/);
   assert.match(worker, /SECURITY-AUDIT/);
