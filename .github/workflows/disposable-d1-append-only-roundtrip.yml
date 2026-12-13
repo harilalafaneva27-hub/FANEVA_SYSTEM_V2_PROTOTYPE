@@ -44,8 +44,8 @@ on:
         type: choice
         default: "NO"
         options: ["NO", "YES"]
-      allow_disposable_admin_bootstrap:
-        description: "Separately authorize a temporary ADMIN bootstrap in the approved disposable D1"
+      allow_disposable_gerant_fixture:
+        description: "Separately authorize one temporary GERANT fixture with A1-only access in the approved disposable D1"
         required: true
         type: choice
         default: "NO"
@@ -88,7 +88,7 @@ jobs:
           node --test scripts/disposable-admin-disable-preview.test.mjs
 
   authenticated-roundtrip:
-    if: github.event_name == 'workflow_dispatch' && inputs.environment == 'staging' && inputs.allow_live_writes == 'YES' && inputs.allow_disposable_admin_bootstrap == 'YES' && github.ref_name == 'feature/product-edit-delete'
+    if: github.event_name == 'workflow_dispatch' && inputs.environment == 'staging' && inputs.allow_live_writes == 'YES' && inputs.allow_disposable_gerant_fixture == 'YES' && github.ref_name == 'feature/product-edit-delete'
     needs: validate
     name: Verify isolated disposable D1 end-to-end and clean run fixtures
     runs-on: ubuntu-latest
