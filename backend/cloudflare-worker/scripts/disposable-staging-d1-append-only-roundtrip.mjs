@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { createHash, generateKeyPairSync, randomBytes, sign, pbkdf2Sync } from "node:crypto";
+import { createHash, generateKeyPairSync, randomBytes, sign } from "node:crypto";
 import { spawn } from "node:child_process";
 import { mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -368,36 +368,59 @@ async function cleanupDisposableFixtures(accountId, databaseId, manifest) {
 
 async function resolveFixturePrincipal(accountId, databaseId, manifest) {
   const result = await d1Query(accountId, databaseId,
-    "SELECT principal_id FROM auth_principals WHERE created_by_bootstrap_id=?",
-    [manifest.bootstrapId]);
+    "SELECT principal_id,username_normalized,role FROM auth_principals WHERE principal_id=?",
+    [manifest.principalId]);
   assert.ok(result.results.length <= 1,
-    "More than one principal references this run's bootstrap; cleanup is blocked for manual review");
-  return result.results.length === 1
-    ? { ...manifest, principalId: result.results[0].principal_id }
-    : manifest;
+    "More than one principal references this run's GERANT fixture ID; cleanup is blocked for manual review");
+  if (result.results.length === 1) {
+    assert.equal(result.results[0].username_normalized, manifest.username,
+      "Fixture principal username does not match this run manifest");
+    assert.equal(result.results[0].role, "GERANT",
+      "Fixture principal role is not GERANT; refusing cleanup");
+  }
+  return manifest;
 }
 
 async function verifyCleanupAnchorsAndIntegrity(accountId, databaseId, manifest) {
-  const [principal, device, bootstrap, events, heads, fk] = await Promise.all([
+  const [principal, device, bootstrap, grants, sessions, events, heads, fk] = await Promise.all([
     d1Query(accountId, databaseId,
-      "SELECT COUNT(*) AS count FROM auth_principals WHERE principal_id=?", [manifest.principalId]),
+      "SELECT status,role,username_normalized FROM auth_principals WHERE principal_id=?", [manifest.principalId]),
     d1Query(accountId, databaseId,
-      "SELECT COUNT(*) AS count FROM device_registry WHERE device_id=?", [manifest.deviceId]),
+      "SELECT status FROM device_registry WHERE device_id=?", [manifest.deviceId]),
     d1Query(accountId, databaseId,
       "SELECT COUNT(*) AS count FROM owner_bootstrap WHERE bootstrap_id=?", [manifest.bootstrapId]),
+    d1Query(accountId, databaseId,
+      "SELECT COUNT(*) AS count FROM auth_store_grants WHERE principal_id=?", [manifest.principalId]),
+    d1Query(accountId, databaseId,
+      "SELECT COUNT(*) AS count FROM auth_sessions WHERE principal_id=? AND revoked_at IS NULL", [manifest.principalId]),
     d1Query(accountId, databaseId,
       "SELECT sequence,event_id,event_type,occurred_at,actor_principal_id,actor_device_id,target_device_id,request_id,outcome,metadata_json,previous_hash,event_hash FROM security_audit_events ORDER BY sequence"),
     d1Query(accountId, databaseId,
       "SELECT last_event_hash,last_sequence FROM security_audit_head WHERE singleton_id=1"),
     d1Query(accountId, databaseId, "PRAGMA foreign_key_check"),
   ]);
-  for (const [label, response] of [["principal", principal], ["device", device], ["bootstrap", bootstrap]]) {
-    const count = Number(response.results?.[0]?.count ?? -1);
-    assert.ok(count === 0 || count === 1, `Unexpected ${label} anchor cardinality after cleanup`);
+  assert.ok(principal.results.length <= 1 && device.results.length <= 1,
+    "Unexpected GERANT fixture anchor cardinality after cleanup");
+  if (principal.results.length === 1 || device.results.length === 1) {
+    assert.equal(principal.results.length, 1, "GERANT principal anchor is missing");
+    assert.equal(device.results.length, 1, "GERANT device anchor is missing");
+    assert.equal(principal.results[0].role, "GERANT");
+    assert.equal(principal.results[0].username_normalized, manifest.username);
+    assert.equal(principal.results[0].status, "DISABLED", "GERANT principal was not disabled");
+    assert.equal(device.results[0].status, "REVOKED", "GERANT device was not revoked");
+    assert.equal(Number(grants.results?.[0]?.count ?? -1), 0, "GERANT store grants remain after cleanup");
+    assert.equal(Number(sessions.results?.[0]?.count ?? -1), 0, "GERANT sessions remain active after cleanup");
+  } else {
+    assert.equal(Number(grants.results?.[0]?.count ?? -1), 0);
+    assert.equal(Number(sessions.results?.[0]?.count ?? -1), 0);
   }
+  assert.equal(Number(bootstrap.results?.[0]?.count ?? -1), 0,
+    "Unexpected bootstrap fixture row exists for GERANT test");
   verifySecurityAuditChain(events.results, heads.results);
   assert.equal(fk.results?.length ?? 0, 0, "Foreign-key violations exist after fixture cleanup");
-  return Object.freeze({ auditEvents: events.results.length, foreignKeyViolations: 0 });
+  return Object.freeze({ auditEvents: events.results.length, gerantPrincipalStatus: principal.results[0]?.status ?? "ABSENT",
+    gerantDeviceStatus: device.results[0]?.status ?? "ABSENT", grantsRemaining: Number(grants.results?.[0]?.count ?? -1),
+    activeSessionsRemaining: Number(sessions.results?.[0]?.count ?? -1), foreignKeyViolations: 0 });
 }
 
 function makeSignedRequest(method, pathname, body, deviceId, privateKey, nonce, token) {
@@ -874,8 +897,6 @@ async function main() {
     // The recovered ACTIVE ADMIN is only the grantor; it is never modified.
     assert.equal(quarantineDecision.action, "SKIP_PRESERVE_RECOVERED_ADMIN",
       "Disposable GERANT fixture requires the verified recovered ACTIVE ADMIN to remain preserved");
-    const passwordSalt = randomBytes(16);
-    const passwordHash = pbkdf2Sync(password, passwordSalt, 100000, 32, "sha256").toString("hex");
     const fixtureResponse = await fetch(WORKER_URL + "/__internal/disposable/gerant-fixture", {
       method: "POST",
       headers: {
