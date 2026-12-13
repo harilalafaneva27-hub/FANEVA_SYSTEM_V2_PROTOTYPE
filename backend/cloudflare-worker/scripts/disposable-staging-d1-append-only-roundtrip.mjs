@@ -368,36 +368,59 @@ async function cleanupDisposableFixtures(accountId, databaseId, manifest) {
 
 async function resolveFixturePrincipal(accountId, databaseId, manifest) {
   const result = await d1Query(accountId, databaseId,
-    "SELECT principal_id FROM auth_principals WHERE created_by_bootstrap_id=?",
-    [manifest.bootstrapId]);
+    "SELECT principal_id,username_normalized,role FROM auth_principals WHERE principal_id=?",
+    [manifest.principalId]);
   assert.ok(result.results.length <= 1,
-    "More than one principal references this run's bootstrap; cleanup is blocked for manual review");
-  return result.results.length === 1
-    ? { ...manifest, principalId: result.results[0].principal_id }
-    : manifest;
+    "More than one principal references this run's GERANT fixture ID; cleanup is blocked for manual review");
+  if (result.results.length === 1) {
+    assert.equal(result.results[0].username_normalized, manifest.username,
+      "Fixture principal username does not match this run manifest");
+    assert.equal(result.results[0].role, "GERANT",
+      "Fixture principal role is not GERANT; refusing cleanup");
+  }
+  return manifest;
 }
 
 async function verifyCleanupAnchorsAndIntegrity(accountId, databaseId, manifest) {
-  const [principal, device, bootstrap, events, heads, fk] = await Promise.all([
+  const [principal, device, bootstrap, grants, sessions, events, heads, fk] = await Promise.all([
     d1Query(accountId, databaseId,
-      "SELECT COUNT(*) AS count FROM auth_principals WHERE principal_id=?", [manifest.principalId]),
+      "SELECT status,role,username_normalized FROM auth_principals WHERE principal_id=?", [manifest.principalId]),
     d1Query(accountId, databaseId,
-      "SELECT COUNT(*) AS count FROM device_registry WHERE device_id=?", [manifest.deviceId]),
+      "SELECT status FROM device_registry WHERE device_id=?", [manifest.deviceId]),
     d1Query(accountId, databaseId,
       "SELECT COUNT(*) AS count FROM owner_bootstrap WHERE bootstrap_id=?", [manifest.bootstrapId]),
+    d1Query(accountId, databaseId,
+      "SELECT COUNT(*) AS count FROM auth_store_grants WHERE principal_id=?", [manifest.principalId]),
+    d1Query(accountId, databaseId,
+      "SELECT COUNT(*) AS count FROM auth_sessions WHERE principal_id=? AND revoked_at IS NULL", [manifest.principalId]),
     d1Query(accountId, databaseId,
       "SELECT sequence,event_id,event_type,occurred_at,actor_principal_id,actor_device_id,target_device_id,request_id,outcome,metadata_json,previous_hash,event_hash FROM security_audit_events ORDER BY sequence"),
     d1Query(accountId, databaseId,
       "SELECT last_event_hash,last_sequence FROM security_audit_head WHERE singleton_id=1"),
     d1Query(accountId, databaseId, "PRAGMA foreign_key_check"),
   ]);
-  for (const [label, response] of [["principal", principal], ["device", device], ["bootstrap", bootstrap]]) {
-    const count = Number(response.results?.[0]?.count ?? -1);
-    assert.ok(count === 0 || count === 1, `Unexpected ${label} anchor cardinality after cleanup`);
+  assert.ok(principal.results.length <= 1 && device.results.length <= 1,
+    "Unexpected GERANT fixture anchor cardinality after cleanup");
+  if (principal.results.length === 1 || device.results.length === 1) {
+    assert.equal(principal.results.length, 1, "GERANT principal anchor is missing");
+    assert.equal(device.results.length, 1, "GERANT device anchor is missing");
+    assert.equal(principal.results[0].role, "GERANT");
+    assert.equal(principal.results[0].username_normalized, manifest.username);
+    assert.equal(principal.results[0].status, "DISABLED", "GERANT principal was not disabled");
+    assert.equal(device.results[0].status, "REVOKED", "GERANT device was not revoked");
+    assert.equal(Number(grants.results?.[0]?.count ?? -1), 0, "GERANT store grants remain after cleanup");
+    assert.equal(Number(sessions.results?.[0]?.count ?? -1), 0, "GERANT sessions remain active after cleanup");
+  } else {
+    assert.equal(Number(grants.results?.[0]?.count ?? -1), 0);
+    assert.equal(Number(sessions.results?.[0]?.count ?? -1), 0);
   }
+  assert.equal(Number(bootstrap.results?.[0]?.count ?? -1), 0,
+    "Unexpected bootstrap fixture row exists for GERANT test");
   verifySecurityAuditChain(events.results, heads.results);
   assert.equal(fk.results?.length ?? 0, 0, "Foreign-key violations exist after fixture cleanup");
-  return Object.freeze({ auditEvents: events.results.length, foreignKeyViolations: 0 });
+  return Object.freeze({ auditEvents: events.results.length, gerantPrincipalStatus: principal.results[0]?.status ?? "ABSENT",
+    gerantDeviceStatus: device.results[0]?.status ?? "ABSENT", grantsRemaining: Number(grants.results?.[0]?.count ?? -1),
+    activeSessionsRemaining: Number(sessions.results?.[0]?.count ?? -1), foreignKeyViolations: 0 });
 }
 
 function makeSignedRequest(method, pathname, body, deviceId, privateKey, nonce, token) {
@@ -642,13 +665,9 @@ async function main() {
   const { publicKey, privateKey } = generateKeyPairSync("ec", { namedCurve: "prime256v1" });
   const spki = publicKey.export({ format: "der", type: "spki" });
   const deviceId = `dev_${sha256Hex(spki)}`;
-  const username = `rt_admin_${runId.replaceAll("-", "").slice(0, 12)}`;
+  const username = `rt_gerant_${runId.replaceAll("-", "").slice(0, 12)}`;
   const manifestBase = await createFixtureManifest(runId, { deviceId, username, requestNonceCount: 12 });
   const password = randomBytes(24).toString("base64url");
-  const bootstrapCode = randomBytes(32).toString("base64url");
-  const bootstrapDigest = sha256Hex(Buffer.from(bootstrapCode, "utf8"));
-  const issuedAt = Math.floor(Date.now() / 1000);
-  const bootstrapId = manifestBase.bootstrapId;
   const nonces = [...manifestBase.requestNonces];
   const nextNonce = () => {
     const nonce = nonces.shift();
@@ -664,7 +683,6 @@ async function main() {
   let manifest = {
     ...manifestBase,
     username,
-    bootstrapId,
   };
   let testFailure = null;
   let cleanupFailure = null;
@@ -814,6 +832,10 @@ async function main() {
       auditEvents: quarantineAuditEvents.results,
       recoveryEvents: recoveryAuditEvents.results,
     });
+    // This GERANT test depends on the already-recovered ACTIVE ADMIN as grantor.
+    // Refuse every other decision before any ADMIN mutation can occur.
+    assert.equal(quarantineDecision.action, "SKIP_PRESERVE_RECOVERED_ADMIN",
+      "GERANT fixture requires the verified recovered ACTIVE ADMIN; no ADMIN may be quarantined");
 
     if (quarantineDecision.action === "QUARANTINE") {
       const username = String(adminPrincipals.results[0].username_normalized ?? "");
@@ -875,106 +897,52 @@ async function main() {
     }
     console.log("DISPOSABLE_D1_EXISTING_ADMIN_QUARANTINE_GATE=PASS");
 
-    // Continue with a fresh one-time bootstrap fixture.
-    const insertedBootstrap = await d1Query(accountId, identity.databaseId,
-      "INSERT INTO owner_bootstrap (bootstrap_id,code_sha256_hex,status,issued_at,expires_at,failed_attempts,max_attempts) VALUES (?,?, 'ISSUED', ?, ?, 0, 5)",
-      [bootstrapId, bootstrapDigest, issuedAt, issuedAt + 1800]);
-    assert.equal(insertedBootstrap.meta?.changes, 1, "One-time bootstrap fixture was not inserted");
-
-    manifest = { ...manifest, deviceId };
-    const enrollmentBody = JSON.stringify({ deviceId, publicKeySpkiB64Url: spki.toString("base64url") });
-    const enrollmentNonce = nextNonce();
-    const enrollment = await workerCall("POST", "/v1/devices/enroll", enrollmentBody,
-      deviceId, privateKey, enrollmentNonce);
-    const enrollmentJson = checkResult(enrollment, 202, "device enrollment");
-    assert.equal(enrollmentJson.enrollmentStatus, "PENDING_OWNER_VERIFICATION");
-    const replayEnrollment = await workerCall("POST", "/v1/devices/enroll", enrollmentBody,
-      deviceId, privateKey, enrollmentNonce);
-    assert.equal(replayEnrollment.status, 409, "Enrollment nonce replay must be rejected");
-    assert.equal(replayEnrollment.payload.error, "REPLAY_DETECTED");
-    console.log("DISPOSABLE_D1_DEVICE_ENROLLMENT_PENDING=PASS");
-
-    const bootstrapBody = JSON.stringify({
-      bootstrapCode, username, password, displayName: "Disposable Roundtrip ADMIN",
+    // Create one isolated GERANT fixture with exactly one A1 grant.
+    // The recovered ACTIVE ADMIN is only the grantor; it is never modified.
+    assert.equal(quarantineDecision.action, "SKIP_PRESERVE_RECOVERED_ADMIN",
+      "Disposable GERANT fixture requires the verified recovered ACTIVE ADMIN to remain preserved");
+    const fixtureResponse = await fetch(WORKER_URL + "/__internal/disposable/gerant-fixture", {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        authorization: "Bearer " + quarantineToken,
+      },
+      body: JSON.stringify({
+        databaseName: identity.databaseName,
+        databaseId: identity.databaseId,
+        principalId: manifest.principalId,
+        username,
+        password,
+        deviceId,
+        publicKeySpkiB64Url: spki.toString("base64url"),
+        grantedByPrincipalId: quarantineDecision.principalId,
+      }),
     });
-    const bootstrap = await workerCall("POST", "/v1/auth/bootstrap", bootstrapBody,
-      deviceId, privateKey, nextNonce());
-    if (bootstrap.status !== 201) {
-      // Read-only, redacted diagnostics: never log bootstrap code, password, token,
-      // request nonce, raw device key, or full principal identifiers.
-      const [bootstrapState, principalState, deviceState, nonceState, throttleState, auditState, sessionState, grantState, auditEventState] = await Promise.all([
-        d1Query(accountId, identity.databaseId,
-          "SELECT status,failed_attempts,expires_at,consumed_at FROM owner_bootstrap WHERE bootstrap_id=?",
-          [bootstrapId]),
-        d1Query(accountId, identity.databaseId,
-          "SELECT COUNT(*) AS count FROM auth_principals WHERE created_by_bootstrap_id=?",
-          [bootstrapId]),
-        d1Query(accountId, identity.databaseId,
-          "SELECT status,key_version,enrolled_at FROM device_registry WHERE device_id=?",
-          [deviceId]),
-        d1Query(accountId, identity.databaseId,
-          "SELECT COUNT(*) AS count FROM request_nonces WHERE device_id=?",
-          [deviceId]),
-        d1Query(accountId, identity.databaseId,
-          "SELECT failed_attempts,locked_until FROM auth_login_throttles WHERE throttle_key_sha256=?",
-          [sha256Hex(Buffer.from("owner-bootstrap:" + deviceId, "utf8"))]),
-        d1Query(accountId, identity.databaseId,
-          "SELECT last_sequence FROM security_audit_head WHERE singleton_id=1"),
-        d1Query(accountId, identity.databaseId,
-          "SELECT COUNT(*) AS count FROM auth_sessions WHERE device_id=?",
-          [deviceId]),
-        d1Query(accountId, identity.databaseId,
-          "SELECT COUNT(*) AS count FROM auth_store_grants WHERE principal_id IN (SELECT principal_id FROM auth_principals WHERE created_by_bootstrap_id=?)",
-          [bootstrapId]),
-        d1Query(accountId, identity.databaseId,
-          "SELECT COUNT(*) AS count FROM security_audit_events WHERE event_type='OWNER_BOOTSTRAP_COMPLETED' AND actor_device_id=?",
-          [deviceId]),
-      ]);
-      console.error("DISPOSABLE_D1_BOOTSTRAP_RUNTIME_DIAGNOSTIC=" + JSON.stringify(
-        classifyWranglerPreviewFailure(previewLog, [
-          process.env.CLOUDFLARE_API_TOKEN,
-          process.env.CLOUDFLARE_REMOTE_PREVIEW_TOKEN,
-          process.env.CLOUDFLARE_WORKER_DEPLOY_TOKEN,
-          process.env.CLOUDFLARE_ACCOUNT_ID,
-          bootstrapCode,
-          password,
-        ]),
-      ));
-      console.error("DISPOSABLE_D1_BOOTSTRAP_SAFE_DIAGNOSTIC=" + JSON.stringify({
-        httpStatus: bootstrap.status,
-        errorCode: typeof bootstrap.payload?.error === "string" ? bootstrap.payload.error : "UNKNOWN",
-        failedBatchSteps: Array.isArray(bootstrap.payload?.failedSteps)
-          ? bootstrap.payload.failedSteps.filter(step => typeof step === "string" && /^[a-z0-9_]+$/.test(step)).slice(0, 16)
-          : [],
-        bootstrap: bootstrapState.results?.[0] ?? null,
-        principalCount: Number(principalState.results?.[0]?.count ?? 0),
-        device: deviceState.results?.[0] ?? null,
-        nonceCount: Number(nonceState.results?.[0]?.count ?? 0),
-        throttle: throttleState.results?.[0] ?? null,
-        auditSequence: Number(auditState.results?.[0]?.last_sequence ?? -1),
-        sessionCount: Number(sessionState.results?.[0]?.count ?? -1),
-        storeGrantCount: Number(grantState.results?.[0]?.count ?? -1),
-        bootstrapAuditEventCount: Number(auditEventState.results?.[0]?.count ?? -1),
-      }));
-    }
-    const bootstrapJson = checkResult(bootstrap, 201, "owner bootstrap");
-    assert.equal(bootstrapJson.principal?.role, "ADMIN");
-    assert.equal(bootstrapJson.principal?.username, username);
-    manifest = { ...manifest, principalId: bootstrapJson.principal.principalId };
+    const fixture = await fixtureResponse.json().catch(() => ({}));
+    assert.equal(fixtureResponse.status, 200,
+      "Guarded disposable GERANT fixture creation failed: " + JSON.stringify(fixture));
+    assert.equal(fixture.result, "SUCCESS");
+    assert.equal(fixture.role, "GERANT");
+    assert.deepEqual(fixture.storeIds, ["A1"]);
+    assert.equal(fixture.deviceStatus, "ACTIVE");
+    console.log("DISPOSABLE_D1_GERANT_FIXTURE_A1_ONLY=PASS");
 
     const loginBody = JSON.stringify({ username, password });
     const login = await workerCall("POST", "/v1/auth/login", loginBody,
       deviceId, privateKey, nextNonce());
-    const loginJson = checkResult(login, 200, "ADMIN login");
+    const loginJson = checkResult(login, 200, "GERANT login");
     const accessToken = loginJson.session?.accessToken;
     assert.match(accessToken ?? "", /^[A-Za-z0-9_-]{43}$/);
-    assert.equal(loginJson.principal?.role, "ADMIN");
-    console.log("DISPOSABLE_D1_OWNER_BOOTSTRAP_AND_LOGIN=PASS");
+    assert.equal(loginJson.principal?.role, "GERANT");
+    assert.deepEqual(loginJson.principal?.storeIds, ["A1"]);
+    console.log("DISPOSABLE_D1_GERANT_LOGIN=PASS");
 
     const session = await workerCall("GET", "/v1/auth/session", "",
       deviceId, privateKey, nextNonce(), accessToken);
-    checkResult(session, 200, "authenticated session validation");
-    console.log("DISPOSABLE_D1_AUTHENTICATED_SESSION=PASS");
+    const sessionJson = checkResult(session, 200, "authenticated session validation");
+    assert.equal(sessionJson.principal?.role, "GERANT");
+    assert.deepEqual(sessionJson.principal?.storeIds, ["A1"]);
+    console.log("DISPOSABLE_D1_AUTHENTICATED_GERANT_SESSION=PASS");
 
     const now = Math.floor(Date.now() / 1000);
     await d1Query(accountId, identity.databaseId,
@@ -1018,30 +986,32 @@ async function main() {
       mutationId: manifest.mutationIds[1], idempotencyKey: manifest.idempotencyKeys[1],
       entityType: "TRANSFER", action: "CREATE", entityId: manifest.transferId, expectedVersion: 0, storeId: "A1",
       payload: { productId: manifest.productId, fromStoreId: "A1", toStoreId: "A2",
-        quantity: 3, reason: "disposable authenticated roundtrip" },
+        quantity: 3, reason: "disposable GERANT scope denial probe" },
     };
-    const transferResult = checkResult(await push(transferMutation), 200, "TRANSFER push");
-    assert.equal(transferResult.results?.[0]?.status, "APPLIED", "TRANSFER was not applied");
-    console.log("DISPOSABLE_D1_AUTHENTICATED_TRANSFER=PASS");
+    const transferResult = checkResult(await push(transferMutation), 200, "GERANT TRANSFER authorization");
+    assert.equal(transferResult.results?.[0]?.status, "REJECTED");
+    assert.equal(transferResult.results?.[0]?.error, "STORE_ACCESS_DENIED");
+    console.log("DISPOSABLE_D1_GERANT_CROSS_STORE_TRANSFER_DENIED=PASS");
 
     const paymentMutation = {
       mutationId: manifest.mutationIds[2], idempotencyKey: manifest.idempotencyKeys[2],
       entityType: "DEBT_PAYMENT", action: "CREATE", entityId: manifest.paymentId, expectedVersion: 0, storeId: "A1",
       payload: { customerId: manifest.customerId, amountMga: 500, paymentMethod: "CASH",
-        note: "disposable authenticated roundtrip" },
+        note: "disposable GERANT ADMIN-only denial probe" },
     };
-    const paymentResult = checkResult(await push(paymentMutation), 200, "DEBT_PAYMENT push");
-    assert.equal(paymentResult.results?.[0]?.status, "APPLIED", "DEBT_PAYMENT was not applied");
-    console.log("DISPOSABLE_D1_AUTHENTICATED_DEBT_PAYMENT=PASS");
+    const paymentResult = checkResult(await push(paymentMutation), 200, "GERANT debt payment authorization");
+    assert.equal(paymentResult.results?.[0]?.status, "REJECTED");
+    assert.equal(paymentResult.results?.[0]?.error, "PERMISSION_DENIED");
+    console.log("DISPOSABLE_D1_GERANT_ADMIN_ONLY_DEBT_PAYMENT_DENIED=PASS");
 
     const pullBody = JSON.stringify({ afterCursor: 0, limit: 200, storeId: "A1" });
     const pull = checkResult(await workerCall("POST", "/v1/sync/pull", pullBody,
-      deviceId, privateKey, nextNonce(), accessToken), 200, "authenticated sync pull");
+      deviceId, privateKey, nextNonce(), accessToken), 200, "authenticated GERANT sync pull");
     assert.ok(Array.isArray(pull.events));
     assert.ok(pull.events.some(event => event.entityType === "SALE" && event.entityId === manifest.saleId));
-    assert.ok(pull.events.some(event => event.entityType === "TRANSFER" && event.entityId === manifest.transferId));
-    assert.ok(pull.events.some(event => event.entityType === "DEBT_PAYMENT" && event.entityId === manifest.paymentId));
-    console.log("DISPOSABLE_D1_AUTHENTICATED_PULL=PASS");
+    assert.ok(!pull.events.some(event => event.entityType === "TRANSFER" && event.entityId === manifest.transferId));
+    assert.ok(!pull.events.some(event => event.entityType === "DEBT_PAYMENT" && event.entityId === manifest.paymentId));
+    console.log("DISPOSABLE_D1_AUTHENTICATED_GERANT_PULL_A1_SCOPE=PASS");
 
     const saleCount = await d1Query(accountId, identity.databaseId,
       "SELECT COUNT(*) AS count FROM business_sales WHERE sale_id=?", [manifest.saleId]);
@@ -1060,12 +1030,12 @@ async function main() {
     const stock = await d1Query(accountId, identity.databaseId,
       "SELECT store_id,quantity FROM business_stock WHERE product_id=? ORDER BY store_id", [manifest.productId]);
     assert.equal(saleCount.results?.[0]?.count, 1, "SALE must be persisted once");
-    assert.equal(transferCount.results?.[0]?.count, 1, "TRANSFER must be persisted once");
-    assert.equal(paymentCount.results?.[0]?.count, 1, "DEBT_PAYMENT must be persisted once");
+    assert.equal(transferCount.results?.[0]?.count, 0, "GERANT cross-store transfer must not be persisted");
+    assert.equal(paymentCount.results?.[0]?.count, 0, "GERANT ADMIN-only debt payment must not be persisted");
     assert.equal(Number(mutationCount.results?.[0]?.count), 3, "Exactly three durable idempotency records must exist");
-    assert.equal(Number(eventCount.results?.[0]?.count), 4, "SALE, two TRANSFER legs, and DEBT_PAYMENT events must exist");
-    assert.equal(Number(debt.results?.[0]?.balance), 1500, "Ledger balance after partial payment is incorrect");
-    assert.deepEqual(stock.results?.map(row => [row.store_id, Number(row.quantity)]), [["A1", 15], ["A2", 8]]);
+    assert.equal(Number(eventCount.results?.[0]?.count), 1, "Only the authorized SALE event must exist");
+    assert.equal(Number(debt.results?.[0]?.balance), 2000, "GERANT credit sale ledger balance is incorrect");
+    assert.deepEqual(stock.results?.map(row => [row.store_id, Number(row.quantity)]), [["A1", 18], ["A2", 5]]);
     console.log("DISPOSABLE_D1_BUSINESS_STATE_AND_IDEMPOTENCY_READBACK=PASS");
   } catch (error) {
     testFailure = error;
@@ -1113,6 +1083,29 @@ async function main() {
       if (auditVerified) {
         try {
           manifest = await resolveFixturePrincipal(accountId, identity.databaseId, manifest);
+          const gerantCleanupResponse = await fetch(WORKER_URL + "/__internal/disposable/gerant-cleanup", {
+            method: "POST",
+            headers: {
+              "content-type": "application/json",
+              authorization: "Bearer " + quarantineToken,
+            },
+            body: JSON.stringify({
+              databaseName: identity.databaseName,
+              databaseId: identity.databaseId,
+              principalId: manifest.principalId,
+              deviceId: manifest.deviceId,
+            }),
+          });
+          const gerantCleanup = await gerantCleanupResponse.json().catch(() => ({}));
+          assert.equal(gerantCleanupResponse.status, 200,
+            "Guarded GERANT fixture quarantine failed: " + JSON.stringify(gerantCleanup));
+          assert.ok(gerantCleanup.result === "SUCCESS" || gerantCleanup.result === "NO_FIXTURE");
+          if (gerantCleanup.result === "SUCCESS") {
+            assert.equal(gerantCleanup.principalStatus, "DISABLED");
+            assert.equal(gerantCleanup.deviceStatus, "REVOKED");
+            assert.equal(gerantCleanup.auditEventPersisted, true);
+          }
+          console.log("DISPOSABLE_D1_GERANT_FIXTURE_DISABLED_AND_DEVICE_REVOKED=PASS");
           const cleanup = await cleanupDisposableFixtures(accountId, identity.databaseId, manifest);
           assert.equal(cleanup.status, "CLEANUP_VERIFIED");
           assert.equal(cleanup.residualRows, 0);
