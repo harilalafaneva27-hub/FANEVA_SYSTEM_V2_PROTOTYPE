@@ -143,6 +143,7 @@ async function main() {
   const activeAdmins = principals.results.filter(row => row.status === "ACTIVE");
   let shouldMutate = false;
   let preservedActiveAdminId = null;
+  let preservedSessionCount = 0;
   let expectedSessionCount = 0;
   const [quarantineAudit, recoveryAudit] = await Promise.all([
     query("SELECT event_type,outcome,metadata_json FROM security_audit_events WHERE event_type='ADMIN_TEST_PRINCIPAL_DISABLED' AND outcome='SUCCESS' ORDER BY sequence"),
@@ -206,6 +207,7 @@ async function main() {
         assert.equal(Number(row.device_key_version), Number(row.current_key_version));
       }
       preservedActiveAdminId = active.principal_id;
+      preservedSessionCount = sessions.results.length;
       console.log("ADMIN_QUARANTINE_VERIFIED_RECOVERY_PRESERVED=PASS");
     }
   } else {
@@ -304,7 +306,8 @@ async function main() {
     );
     assert.equal(identityAfter.results.length, 1, "Verified recovered ADMIN was not preserved");
   }
-  assert.equal(Number(afterSessions.results[0].count), 0);
+  assert.equal(Number(afterSessions.results[0].count), preservedSessionCount,
+    "Unexpected change to unrevoked ADMIN sessions during quarantine preflight");
   assert.equal(afterEvents.results.length, expectedAuditEventCount);
   verifySecurityAuditChain(afterEvents.results, afterHead.results);
   assert.equal(afterFk.results.length, 0);
