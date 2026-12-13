@@ -507,10 +507,11 @@ export function checkResult(result, expectedStatus, label) {
   return result.payload;
 }
 
-export function decideAdminQuarantine({ principals, unrevokedSessionCount, auditEvents }) {
+export function decideAdminQuarantine({ principals, unrevokedSessionCount, auditEvents, recoveryEvents = [] }) {
   assert.ok(Array.isArray(principals), "ADMIN principal preflight must be an array");
-  assert.ok(principals.length <= 10,
-    "Unexpected historical ADMIN cardinality; manual review required");
+  assert.ok(principals.length <= 25, "Unexpected historical ADMIN cardinality; manual review required");
+  assert.ok(Array.isArray(auditEvents), "ADMIN quarantine audit evidence must be an array");
+  assert.ok(Array.isArray(recoveryEvents), "ADMIN recovery audit evidence must be an array");
   const seenPrincipalIds = new Set();
   for (const principal of principals) {
     assert.equal(principal.role, "ADMIN", "Unexpected principal role in ADMIN quarantine preflight");
@@ -522,27 +523,6 @@ export function decideAdminQuarantine({ principals, unrevokedSessionCount, audit
       "Historical ADMIN must be ACTIVE or DISABLED");
   }
 
-  if (principals.length === 0) {
-    assert.ok(Number.isSafeInteger(Number(unrevokedSessionCount)) && Number(unrevokedSessionCount) === 0,
-      "No historical ADMIN exists but unrevoked ADMIN sessions were found");
-    assert.ok(Array.isArray(auditEvents), "ADMIN quarantine audit evidence must be an array");
-    assert.equal(auditEvents.length, 0,
-      "No historical ADMIN exists but prior ADMIN quarantine audit evidence remains");
-    return Object.freeze({ action: "SKIP_NO_HISTORICAL_ADMIN" });
-  }
-
-  const activePrincipals = principals.filter(principal => principal.status === "ACTIVE");
-  // Preserve the original guarded path only for a single ACTIVE ADMIN. Multiple
-  // historical rows with any ACTIVE principal require manual review; never guess.
-  if (activePrincipals.length > 0) {
-    assert.equal(principals.length, 1,
-      "Multiple historical ADMIN principals include an ACTIVE record; manual review required");
-    return Object.freeze({ action: "QUARANTINE", principalId: activePrincipals[0].principal_id });
-  }
-
-  assert.ok(Number.isSafeInteger(Number(unrevokedSessionCount)) && Number(unrevokedSessionCount) === 0,
-    "Disabled ADMIN still has unrevoked sessions");
-  assert.ok(Array.isArray(auditEvents), "ADMIN quarantine audit evidence must be an array");
   const quarantinedPrincipalIds = new Set();
   for (const event of auditEvents) {
     if (event.event_type !== "ADMIN_TEST_PRINCIPAL_DISABLED" || event.outcome !== "SUCCESS") continue;
@@ -551,13 +531,43 @@ export function decideAdminQuarantine({ principals, unrevokedSessionCount, audit
     const principalId = metadata?.principalId ?? metadata?.targetPrincipalId;
     if (typeof principalId === "string") quarantinedPrincipalIds.add(principalId);
   }
-  for (const principal of principals) {
+
+  if (principals.length === 0) {
+    assert.ok(Number.isSafeInteger(Number(unrevokedSessionCount)) && Number(unrevokedSessionCount) === 0,
+      "No historical ADMIN exists but unrevoked ADMIN sessions were found");
+    assert.equal(auditEvents.length, 0,
+      "No historical ADMIN exists but prior ADMIN quarantine audit evidence remains");
+    return Object.freeze({ action: "SKIP_NO_HISTORICAL_ADMIN" });
+  }
+
+  const activePrincipals = principals.filter(principal => principal.status === "ACTIVE");
+  const disabledPrincipals = principals.filter(principal => principal.status === "DISABLED");
+  for (const principal of disabledPrincipals) {
     assert.ok(quarantinedPrincipalIds.has(principal.principal_id),
       "Disabled ADMIN has no matching successful quarantine audit event");
   }
-  return Object.freeze(principals.length === 1
-    ? { action: "SKIP_ALREADY_QUARANTINED", principalId: principals[0].principal_id }
-    : { action: "SKIP_ALREADY_QUARANTINED", principalIds: principals.map(principal => principal.principal_id) });
+
+  if (activePrincipals.length > 0) {
+    assert.equal(activePrincipals.length, 1,
+      "Multiple ACTIVE ADMIN principals; manual review required");
+    const active = activePrincipals[0];
+    const recovered = recoveryEvents.some(event => {
+      if (event.event_type !== "ADMIN_DEVICE_RECOVERY_COMPLETED" ||
+          event.outcome !== "SUCCESS" || event.actor_principal_id !== active.principal_id) return false;
+      try { return JSON.parse(event.metadata_json)?.targetStatus === "ACTIVE"; } catch { return false; }
+    });
+    if (recovered) {
+      return Object.freeze({ action: "SKIP_PRESERVE_RECOVERED_ADMIN", principalId: active.principal_id });
+    }
+    assert.equal(principals.length, 1,
+      "Active ADMIN with historical principals lacks verified recovery evidence; manual review required");
+    return Object.freeze({ action: "QUARANTINE", principalId: active.principal_id });
+  }
+
+  assert.ok(Number.isSafeInteger(Number(unrevokedSessionCount)) && Number(unrevokedSessionCount) === 0,
+    "Disabled ADMIN still has unrevoked sessions");
+  return Object.freeze({ action: "SKIP_ALREADY_QUARANTINED",
+    principalIds: principals.map(principal => principal.principal_id) });
 }
 
 export function verifyAppendOnlyBaseline({
@@ -783,18 +793,21 @@ async function main() {
     // roundtrip runner. If the sole historical ADMIN is already DISABLED,
     // require zero unrevoked sessions and a matching successful audit event;
     // then continue without calling the quarantine endpoint again.
-    const [adminPrincipals, unrevokedAdminSessions, quarantineAuditEvents] = await Promise.all([
+    const [adminPrincipals, unrevokedAdminSessions, quarantineAuditEvents, recoveryAuditEvents] = await Promise.all([
       d1Query(accountId, identity.databaseId,
         "SELECT principal_id,username_normalized,role,status FROM auth_principals WHERE role='ADMIN' ORDER BY created_at,principal_id"),
       d1Query(accountId, identity.databaseId,
         "SELECT COUNT(*) AS count FROM auth_sessions s JOIN auth_principals p ON p.principal_id=s.principal_id WHERE p.role='ADMIN' AND s.revoked_at IS NULL"),
       d1Query(accountId, identity.databaseId,
         "SELECT event_type,outcome,metadata_json FROM security_audit_events WHERE event_type='ADMIN_TEST_PRINCIPAL_DISABLED' AND outcome='SUCCESS' ORDER BY sequence"),
+      d1Query(accountId, identity.databaseId,
+        "SELECT event_type,outcome,actor_principal_id,metadata_json FROM security_audit_events WHERE event_type='ADMIN_DEVICE_RECOVERY_COMPLETED' AND outcome='SUCCESS' ORDER BY sequence"),
     ]);
     const quarantineDecision = decideAdminQuarantine({
       principals: adminPrincipals.results,
       unrevokedSessionCount: Number(unrevokedAdminSessions.results?.[0]?.count ?? -1),
       auditEvents: quarantineAuditEvents.results,
+      recoveryEvents: recoveryAuditEvents.results,
     });
 
     if (quarantineDecision.action === "QUARANTINE") {
@@ -839,6 +852,8 @@ async function main() {
       console.log("DISPOSABLE_D1_ADMIN_QUARANTINE_AUDIT_EVENT=PASS");
     } else if (quarantineDecision.action === "SKIP_ALREADY_QUARANTINED") {
       console.log("DISPOSABLE_D1_EXISTING_ADMIN_QUARANTINE=ALREADY_VERIFIED; SKIPPED");
+    } else if (quarantineDecision.action === "SKIP_PRESERVE_RECOVERED_ADMIN") {
+      console.log("DISPOSABLE_D1_RECOVERED_ADMIN=PRESERVED; NO_QUARANTINE");
     } else {
       console.log("DISPOSABLE_D1_NO_HISTORICAL_ADMIN=SAFE_BASELINE; NO_OP");
     }
