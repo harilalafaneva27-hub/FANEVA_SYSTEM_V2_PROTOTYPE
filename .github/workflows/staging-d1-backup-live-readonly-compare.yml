@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       backup_run_id:
-        description: "Verified encrypted backup run ID (48965913600)"
+        description: "Verified successful staging encrypted-backup workflow run ID"
         required: true
         type: string
       confirmation:
@@ -43,6 +43,7 @@ jobs:
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
+          fetch-depth: 0
 
       - name: Validate exact source, target, backup and export-only credential
         shell: bash
@@ -50,7 +51,7 @@ jobs:
           set -euo pipefail
           [[ "$GITHUB_REF_NAME" == "feature/product-edit-delete" ]]
           [[ "$(git rev-parse HEAD)" == "$GITHUB_SHA" ]]
-          [[ "$BACKUP_RUN_ID" == "48965913600" ]]
+          [[ "$BACKUP_RUN_ID" =~ ^[0-9]{5,20}$ ]]
           [[ "$CONFIRMATION" == "COMPARE_FANEVA_V2_STAGING_BACKUP_READ_ONLY" ]]
           [[ "$FANEVA_V2_STAGING_D1_ID" == "db0a27e3-898c-4116-8730-7bd1da0a1a10" ]]
           [[ "$CLOUDFLARE_ACCOUNT_ID" == "b348dbb1c44604771fe12727de99b560" ]]
@@ -79,17 +80,25 @@ jobs:
           set -euo pipefail
           api="https://api.github.com/repos/$GITHUB_REPOSITORY"
           curl --fail --silent --show-error             -H "Authorization: Bearer $GH_TOKEN"             -H "Accept: application/vnd.github+json"             "$api/actions/runs/$BACKUP_RUN_ID" -o "$RUNNER_TEMP/backup-run.json"
-          jq -e '
-            .id == 48965913600 and
-            .head_sha == "4628cf32a37e46c6e3291e529ba4e9ea6a2113c1" and
+          jq -e --argjson expected_id "$BACKUP_RUN_ID" '
+            .id == $expected_id and
+            (.head_sha | type == "string" and length == 40) and
             .head_branch == "feature/product-edit-delete" and
-            .event == "workflow_dispatch" and .conclusion == "success" and
+            .event == "workflow_dispatch" and .status == "completed" and
+            .conclusion == "success" and
             .path == ".github/workflows/staging-d1-backup.yml"
           ' "$RUNNER_TEMP/backup-run.json" >/dev/null
-          curl --fail --silent --show-error             -H "Authorization: Bearer $GH_TOKEN"             -H "Accept: application/vnd.github+json"             "$api/actions/runs/$BACKUP_RUN_ID/artifacts" -o "$RUNNER_TEMP/backup-artifacts.json"
-          jq -e '
+          backup_sha="$(jq -r '.head_sha' "$RUNNER_TEMP/backup-run.json")"
+          git cat-file -e "${backup_sha}^{commit}"
+          git merge-base --is-ancestor "$backup_sha" "$GITHUB_SHA"
+          expected_artifact="faneva-v2-staging-d1-encrypted-backup-$BACKUP_RUN_ID"
+          curl --fail --silent --show-error \
+            -H "Authorization: Bearer $GH_TOKEN" \
+            -H "Accept: application/vnd.github+json" \
+            "$api/actions/runs/$BACKUP_RUN_ID/artifacts" -o "$RUNNER_TEMP/backup-artifacts.json"
+          jq -e --arg expected_name "$expected_artifact" '
             [.artifacts[] | select(
-              .name == "faneva-v2-staging-d1-encrypted-backup-48965913600" and
+              .name == $expected_name and
               .expired == false and .size_in_bytes > 0
             )] | length == 1
           ' "$RUNNER_TEMP/backup-artifacts.json" >/dev/null
@@ -107,8 +116,8 @@ jobs:
       - name: Download only the verified encrypted backup artifact
         uses: actions/download-artifact@v4
         with:
-          name: faneva-v2-staging-d1-encrypted-backup-48965913600
-          run-id: 48965913600
+          name: ${{ format('faneva-v2-staging-d1-encrypted-backup-{0}', inputs.backup_run_id) }}
+          run-id: ${{ inputs.backup_run_id }}
           github-token: ${{ secrets.GITHUB_TOKEN }}
           repository: ${{ github.repository }}
           path: ${{ runner.temp }}/faneva-v2-backup-artifact
