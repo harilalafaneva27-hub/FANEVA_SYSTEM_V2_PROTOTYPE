@@ -832,6 +832,10 @@ async function main() {
       auditEvents: quarantineAuditEvents.results,
       recoveryEvents: recoveryAuditEvents.results,
     });
+    // This GERANT test depends on the already-recovered ACTIVE ADMIN as grantor.
+    // Refuse every other decision before any ADMIN mutation can occur.
+    assert.equal(quarantineDecision.action, "SKIP_PRESERVE_RECOVERED_ADMIN",
+      "GERANT fixture requires the verified recovered ACTIVE ADMIN; no ADMIN may be quarantined");
 
     if (quarantineDecision.action === "QUARANTINE") {
       const username = String(adminPrincipals.results[0].username_normalized ?? "");
