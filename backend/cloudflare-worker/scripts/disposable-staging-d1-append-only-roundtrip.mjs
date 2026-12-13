@@ -1079,7 +1079,6 @@ async function main() {
       if (auditVerified) {
         try {
           manifest = await resolveFixturePrincipal(accountId, identity.databaseId, manifest);
-          const cleanup = await cleanupDisposableFixtures(accountId, identity.databaseId, manifest);
           const gerantCleanupResponse = await fetch(WORKER_URL + "/__internal/disposable/gerant-cleanup", {
             method: "POST",
             headers: {
@@ -1095,7 +1094,7 @@ async function main() {
           });
           const gerantCleanup = await gerantCleanupResponse.json().catch(() => ({}));
           assert.equal(gerantCleanupResponse.status, 200,
-            "Guarded GERANT fixture cleanup failed: " + JSON.stringify(gerantCleanup));
+            "Guarded GERANT fixture quarantine failed: " + JSON.stringify(gerantCleanup));
           assert.ok(gerantCleanup.result === "SUCCESS" || gerantCleanup.result === "NO_FIXTURE");
           if (gerantCleanup.result === "SUCCESS") {
             assert.equal(gerantCleanup.principalStatus, "DISABLED");
@@ -1103,6 +1102,7 @@ async function main() {
             assert.equal(gerantCleanup.auditEventPersisted, true);
           }
           console.log("DISPOSABLE_D1_GERANT_FIXTURE_DISABLED_AND_DEVICE_REVOKED=PASS");
+          const cleanup = await cleanupDisposableFixtures(accountId, identity.databaseId, manifest);
           assert.equal(cleanup.status, "CLEANUP_VERIFIED");
           assert.equal(cleanup.residualRows, 0);
           const integrity = await verifyCleanupAnchorsAndIntegrity(accountId, identity.databaseId, manifest);
