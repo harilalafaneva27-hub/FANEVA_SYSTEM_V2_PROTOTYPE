@@ -123,9 +123,9 @@ export async function readExpectedMigrationNames(directory = "migrations") {
     "Migrations directory must contain only SQL migration files");
   const names = entries.map(entry => entry.name).sort();
   const versions = names.map(name => Number(name.slice(0, 4)));
-  assert.equal(names.length, 9, "Expected exactly nine disposable roundtrip migrations");
-  assert.deepEqual(versions, [1, 2, 3, 4, 5, 6, 7, 8, 9],
-    "Migration files must contain exactly the contiguous versions 0001 through 0009");
+  assert.equal(names.length, 10, "Expected exactly ten reviewed disposable roundtrip migrations");
+  assert.deepEqual(versions, [1, 2, 3, 4, 5, 6, 7, 8, 9, 10],
+    "Migration files must contain exactly the contiguous versions 0001 through 0010");
   const approved = [
     "0001_device_registry.sql",
     "0002_owner_bootstrap_sessions.sql",
@@ -136,8 +136,9 @@ export async function readExpectedMigrationNames(directory = "migrations") {
     "0007_auth_password_hash_iterations.sql",
     "0008_customer_store_accounts.sql",
     "0009_sync_mutation_store_scope.sql",
+    "0010_admin_device_recovery.sql",
   ];
-  assert.deepEqual(names, approved, "Disposable runner requires the exact reviewed migration set 0001-0009");
+  assert.deepEqual(names, approved, "Disposable runner requires the exact reviewed migration set 0001-0010");
   return names;
 }
 
@@ -663,7 +664,7 @@ async function main() {
     const expectedMigrationNames = await readExpectedMigrationNames();
 
     // Read-only preflight supports exactly two safe states:
-    // (1) an empty target, where Wrangler applies the eight reviewed migrations;
+    // (1) an empty target, where Wrangler applies the ten reviewed migrations;
     // (2) an already-migrated target whose full schema and migration history
     // exactly match the checked-out SQL files. No schema mutation or reset is
     // attempted for any other state. Cloudflare-owned _cf_* objects are ignored.
@@ -678,7 +679,7 @@ async function main() {
       "SELECT name FROM d1_migrations ORDER BY name");
     const appliedNames = verifyAppliedMigrationPrefix(expectedMigrationNames, migrationHistory.results);
     assert.deepEqual(appliedNames, expectedMigrationNames,
-      "Append-only roundtrip requires all eight reviewed migrations already applied");
+      "Append-only roundtrip requires all ten reviewed migrations already applied");
     const expectedSchema = await readExpectedSchemaObjects("migrations", appliedNames);
     verifyExistingMigratedSchema(visibleSchema, expectedMigrationNames,
       migrationHistory.results, expectedSchema);

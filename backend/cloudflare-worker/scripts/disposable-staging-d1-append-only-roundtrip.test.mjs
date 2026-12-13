@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { verifyAppendOnlyBaseline, buildExpiredBootstrapLockQuery, makeTemporaryWranglerConfig, decideAdminQuarantine, readExpectedMigrationNames } from "./disposable-staging-d1-append-only-roundtrip.mjs";
 
 
-test("append-only runner accepts the exact reviewed migration set through 0009", async () => {
+test("append-only runner accepts the exact reviewed migration set through 0010", async () => {
   const directory = await mkdtemp(join(tmpdir(), "faneva-append-migrations-"));
   try {
     const expected = [
@@ -19,9 +19,15 @@ test("append-only runner accepts the exact reviewed migration set through 0009",
       "0007_auth_password_hash_iterations.sql",
       "0008_customer_store_accounts.sql",
       "0009_sync_mutation_store_scope.sql",
+      "0010_admin_device_recovery.sql",
     ];
     for (const name of expected) await writeFile(join(directory, name), "-- fixture");
     assert.deepEqual(await readExpectedMigrationNames(directory), expected);
+    await rm(join(directory, "0010_admin_device_recovery.sql"));
+    await assert.rejects(readExpectedMigrationNames(directory), /exactly ten/);
+    await writeFile(join(directory, "0010_admin_device_recovery.sql"), "-- fixture");
+    await writeFile(join(directory, "0011_unreviewed.sql"), "-- must be rejected");
+    await assert.rejects(readExpectedMigrationNames(directory), /exactly ten/);
   } finally {
     await rm(directory, { recursive: true, force: true });
   }
