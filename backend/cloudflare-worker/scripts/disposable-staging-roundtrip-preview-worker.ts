@@ -194,7 +194,7 @@ async function cleanupGerantFixture(request: Request, env: Env): Promise<Respons
     }
     return json({ error: "GERANT_CLEANUP_PARTIAL_STATE" }, 409);
   }
-  if (principal.status !== "ACTIVE" || device.status !== "ACTIVE") return json({ error: "GERANT_CLEANUP_STATE_INVALID" }, 409);
+  if (principal.status !== "ACTIVE" || device.status !== "ACTIVE" || !fixture) return json({ error: "GERANT_CLEANUP_STATE_INVALID" }, 409);
 
   const now = Math.floor(Date.now() / 1000);
   const eventId = "evt_" + crypto.randomUUID().replace(/-/g, "");
