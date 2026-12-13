@@ -19,6 +19,7 @@ export interface AuditGuard {
   actorDeviceActive?: boolean;
   targetPrincipalId?: string;
   targetPrincipalStatus?: "ACTIVE" | "DISABLED";
+  targetPrincipalRole?: "ADMIN" | "GERANT" | "VENDEUR";
   targetPrincipalHasNoActiveSessions?: boolean;
   requiredRecoveryChallengeId?: string;
   requiredSessionId?: string;
@@ -100,10 +101,11 @@ export async function prepareSecurityAuditEvent(
   }
   if (guard.targetPrincipalStatus) {
     if (!guard.targetPrincipalId) throw new Error("AUDIT_TARGET_PRINCIPAL_REQUIRED");
-    values.push(guard.targetPrincipalId, guard.targetPrincipalStatus);
-    const principalIndex = values.length - 1;
+    values.push(guard.targetPrincipalId, guard.targetPrincipalRole ?? "ADMIN", guard.targetPrincipalStatus);
+    const principalIndex = values.length - 2;
+    const roleIndex = values.length - 1;
     const statusIndex = values.length;
-    guardSql += ` AND EXISTS (SELECT 1 FROM auth_principals WHERE principal_id=?${principalIndex} AND role='ADMIN' AND status=?${statusIndex})`;
+    guardSql += ` AND EXISTS (SELECT 1 FROM auth_principals WHERE principal_id=?${principalIndex} AND role=?${roleIndex} AND status=?${statusIndex})`;
   }
   if (guard.targetPrincipalHasNoActiveSessions) {
     if (!guard.targetPrincipalId) throw new Error("AUDIT_TARGET_PRINCIPAL_REQUIRED");
