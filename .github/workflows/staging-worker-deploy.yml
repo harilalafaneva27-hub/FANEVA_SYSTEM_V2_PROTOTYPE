@@ -150,15 +150,33 @@ jobs:
           }
           echo "EXACT_COMMIT_DISPOSABLE_AUTHENTICATED_ROUNDTRIP=VERIFIED"
 
-      - name: Create ephemeral Wrangler config with protected D1 ID
+      - name: Render ephemeral Wrangler config with exact D1 and maintenance ON
         shell: bash
         run: |
           set -euo pipefail
-          grep -Fq 'database_id = "REPLACE_WITH_VERIFIED_STAGING_DATABASE_ID"' wrangler.toml
-          sed "s/REPLACE_WITH_VERIFIED_STAGING_DATABASE_ID/$FANEVA_V2_STAGING_D1_ID/" wrangler.toml > wrangler.staging.generated.toml
+          python3 - wrangler.toml wrangler.staging.generated.toml "$FANEVA_V2_STAGING_D1_ID" <<'PY'
+          import pathlib, sys, uuid
+          source, target, database_id = sys.argv[1:]
+          if str(uuid.UUID(database_id)) != database_id:
+              raise SystemExit("Staging D1 UUID is not canonical.")
+          content = pathlib.Path(source).read_text(encoding="utf-8")
+          placeholder = 'database_id = "REPLACE_WITH_VERIFIED_STAGING_DATABASE_ID"'
+          maintenance_off = 'FANEVA_STAGING_MAINTENANCE_MODE = "false"'
+          if content.count(placeholder) != 1 or content.count(maintenance_off) != 1:
+              raise SystemExit("Wrangler config does not match the reviewed fail-closed template.")
+          content = content.replace(placeholder, f'database_id = "{database_id}"')
+          content = content.replace(maintenance_off, 'FANEVA_STAGING_MAINTENANCE_MODE = "true"')
+          if "REPLACE_WITH_VERIFIED_STAGING_DATABASE_ID" in content or maintenance_off in content:
+              raise SystemExit("Rendered staging config is invalid.")
+          if content.count('FANEVA_STAGING_MAINTENANCE_MODE = "true"') != 1:
+              raise SystemExit("Maintenance mode is not uniquely enabled.")
+          pathlib.Path(target).write_text(content, encoding="utf-8")
+          print("STAGING_DEPLOY_CONFIG_MAINTENANCE_MODE=ON")
+          PY
           grep -Fq "database_id = \"$FANEVA_V2_STAGING_D1_ID\"" wrangler.staging.generated.toml
+          grep -Fq 'FANEVA_STAGING_MAINTENANCE_MODE = "true"' wrangler.staging.generated.toml
 
-      - name: Deploy only the pinned staging Worker
+      - name: Deploy only the pinned staging Worker while maintenance remains ON
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_WORKER_DEPLOY_TOKEN }}
         run: ./node_modules/.bin/wrangler deploy --config wrangler.staging.generated.toml

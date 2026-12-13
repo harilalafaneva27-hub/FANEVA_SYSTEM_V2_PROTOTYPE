@@ -70,4 +70,22 @@ else
   echo "STAGING_D1_ACTIVE_ADMIN_COUNT=NOT_INITIALIZED"
 fi
 
+
+# Keep the existing Main Staging Worker fail-closed during every preflight.
+# These are unauthenticated GET probes only; they do not mutate D1 or Worker state.
+base_url="https://faneva-v2-staging-api.fanyaina29.workers.dev"
+health_status="$(curl --silent --show-error -o "$tmp/health.json" -w '%{http_code}' "$base_url/health")"
+[[ "$health_status" == "200" ]] || { echo "Main Staging /health is unavailable." >&2; exit 19; }
+jq -e '.ok == true and .service == "faneva-v2-staging" and .environment == "staging" and .maintenanceMode == true' "$tmp/health.json" >/dev/null || {
+  echo "Main Staging Worker is not confirmed in maintenance mode; refusing preflight." >&2
+  exit 20
+}
+ready_status="$(curl --silent --show-error -o "$tmp/ready.json" -w '%{http_code}' "$base_url/ready")"
+[[ "$ready_status" == "200" ]] || { echo "Main Staging /ready is unavailable." >&2; exit 21; }
+jq -e '.ok == true and .service == "faneva-v2-staging" and .environment == "staging" and .database == "ready" and .migrations == "verified" and .maintenanceMode == true' "$tmp/ready.json" >/dev/null || {
+  echo "Main Staging readiness or maintenance-mode verification failed." >&2
+  exit 22
+}
+echo "STAGING_WORKER_HEALTH_READY_AND_MAINTENANCE_ON=VERIFIED"
+
 echo "STAGING_ACCOUNT_D1_UUID_LIVE_WORKER_BINDING_AND_WRANGLER_CONFIG=VERIFIED"
