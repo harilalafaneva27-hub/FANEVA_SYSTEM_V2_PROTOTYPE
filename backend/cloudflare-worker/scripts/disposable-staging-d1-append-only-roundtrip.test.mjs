@@ -232,6 +232,53 @@ test("already-disabled ADMIN is verified without a second quarantine", () => {
   });
 });
 
+test("verified recovered ACTIVE ADMIN is preserved alongside audited disabled historical ADMINs", () => {
+  const principals = [
+    { principal_id: "usr_recovered_admin_000000000000000000000000", role: "ADMIN", status: "ACTIVE" },
+    ...Array.from({ length: 10 }, (_, index) => ({
+      principal_id: `usr_disabled_${String(index).padStart(2, "0")}_000000000000000000000000`,
+      role: "ADMIN",
+      status: "DISABLED",
+    })),
+  ];
+  const auditEvents = principals.slice(1).map(principal => ({
+    event_type: "ADMIN_TEST_PRINCIPAL_DISABLED",
+    outcome: "SUCCESS",
+    metadata_json: JSON.stringify({ principalId: principal.principal_id }),
+  }));
+  const recoveryEvents = [{
+    event_type: "ADMIN_DEVICE_RECOVERY_COMPLETED",
+    outcome: "SUCCESS",
+    actor_principal_id: principals[0].principal_id,
+    metadata_json: JSON.stringify({ targetStatus: "ACTIVE" }),
+  }];
+  assert.deepEqual(decideAdminQuarantine({
+    principals,
+    unrevokedSessionCount: 1,
+    auditEvents,
+    recoveryEvents,
+  }), {
+    action: "SKIP_PRESERVE_RECOVERED_ADMIN",
+    principalId: principals[0].principal_id,
+  });
+});
+
+test("historical ADMIN set with an ACTIVE principal but no recovery audit evidence is refused", () => {
+  assert.throws(() => decideAdminQuarantine({
+    principals: [
+      { principal_id: "usr_active_000000000000000000000000000000", role: "ADMIN", status: "ACTIVE" },
+      { principal_id: "usr_disabled_00000000000000000000000000000", role: "ADMIN", status: "DISABLED" },
+    ],
+    unrevokedSessionCount: 1,
+    auditEvents: [{
+      event_type: "ADMIN_TEST_PRINCIPAL_DISABLED",
+      outcome: "SUCCESS",
+      metadata_json: JSON.stringify({ principalId: "usr_disabled_00000000000000000000000000000" }),
+    }],
+    recoveryEvents: [],
+  }), /lacks verified recovery evidence/);
+});
+
 test("active ADMIN is sent through the guarded quarantine path", () => {
   const decision = decideAdminQuarantine({
     principals: [{ principal_id: "usr_0123456789abcdef0123456789abcdef", role: "ADMIN", status: "ACTIVE" }],
