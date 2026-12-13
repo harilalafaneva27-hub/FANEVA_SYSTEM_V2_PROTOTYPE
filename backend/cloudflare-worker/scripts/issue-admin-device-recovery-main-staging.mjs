@@ -81,7 +81,13 @@ export async function issueMainStagingAdminDeviceRecovery({
     binding.type === "d1" && binding.name === "DB" && binding.id === EXPECTED_STAGING_D1_ID)) {
     throw new Error("STAGING_WORKER_D1_BINDING_MISMATCH");
   }
-  const health = await cfJson(fetchImpl, EXPECTED_STAGING_WORKER_URL + "/health", "");
+  let healthResponse;
+  try { healthResponse = await fetchImpl(EXPECTED_STAGING_WORKER_URL + "/health", { headers: { Accept: "application/json" } }); }
+  catch { throw new Error("STAGING_WORKER_HEALTH_UNREACHABLE"); }
+  if (!healthResponse.ok) throw new Error("STAGING_WORKER_HEALTH_UNAVAILABLE");
+  let health;
+  try { health = await healthResponse.json(); }
+  catch { throw new Error("STAGING_WORKER_HEALTH_INVALID"); }
   if (health.ok !== true || health.environment !== "staging" ||
       health.service !== "faneva-v2-staging" || health.maintenanceMode !== false) {
     throw new Error("STAGING_WORKER_NOT_READY_FOR_RECOVERY_WINDOW");
