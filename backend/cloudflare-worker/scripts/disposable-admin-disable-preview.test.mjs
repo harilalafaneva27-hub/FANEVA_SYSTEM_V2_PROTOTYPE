@@ -60,7 +60,9 @@ test("quarantine preflight validates migrations, audit chain, sessions, and retr
 
 test("live quarantine step remains behind existing explicit dispatch and environment gates", () => {
   assert.match(workflow, /allow_live_writes == 'YES'/);
-  assert.match(workflow, /allow_disposable_admin_bootstrap == 'YES'/);
+  assert.match(workflow, /allow_disposable_gerant_fixture == 'YES'/);
+  assert.match(workflow, /allow_disposable_gerant_fixture:/);
+  assert.doesNotMatch(workflow, /allow_disposable_admin_bootstrap/);
   assert.match(workflow, /environment: faneva-v2-staging/);
   assert.match(workflow, /Run guarded ADMIN quarantine/);
   assert.match(workflow, /node scripts\/disposable-admin-disable-preview\.mjs/);
