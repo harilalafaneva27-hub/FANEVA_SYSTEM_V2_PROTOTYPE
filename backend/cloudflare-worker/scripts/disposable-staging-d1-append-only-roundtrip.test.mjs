@@ -197,7 +197,7 @@ test("temporary Wrangler config pins the disposable DB and isolated preview entr
     original, "faneva-v2-disposable-46154399479-1",
     "6ea4e62c-d611-4217-a198-bb88d276b1e9",
     "12345678-1234-4123-8123-123456789abc",
-    "faneva-v2-staging-api", "src/unapproved.ts",
+    "faneva-v2-staging-api", "src/unapproved.ts", "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
   ), /Unapproved Wrangler preview entrypoint/);
 });
 
