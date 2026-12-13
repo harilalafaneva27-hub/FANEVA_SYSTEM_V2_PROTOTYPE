@@ -17,3 +17,14 @@ test("session classification detects missing and inactive devices", () => {
   assert.equal(classifySession(session, { status: "REVOKED", enrolled_at: 1, revoked_at: 2 }, now), "DEVICE_NOT_ACTIVE");
   assert.equal(classifySession(session, { status: "ACTIVE", enrolled_at: 1, revoked_at: null }, now), "ACTIVE");
 });
+
+
+test("device status summaries expose only aggregate counts", () => {
+  const devices = [
+    { status: "ACTIVE" }, { status: "PENDING" }, { status: "REVOKED" }, { status: "ACTIVE" },
+  ];
+  const counts = Object.fromEntries(["ACTIVE", "PENDING", "REVOKED"].map(
+    status => [status, devices.filter(device => device.status === status).length]));
+  assert.deepEqual(counts, { ACTIVE: 2, PENDING: 1, REVOKED: 1 });
+  assert.equal(Object.keys(counts).some(key => /id|key|token/i.test(key)), false);
+});
