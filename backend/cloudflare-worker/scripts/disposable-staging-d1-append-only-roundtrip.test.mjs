@@ -219,6 +219,8 @@ test("ADMIN quarantine exists only in the isolated preview wrapper and is append
   assert.doesNotMatch(runner, /\/v1\/auth\/bootstrap/);
   assert.match(runner, /GERANT_CROSS_STORE_TRANSFER_DENIED/);
   assert.match(runner, /GERANT_ADMIN_ONLY_DEBT_PAYMENT_DENIED/);
+  assert.ok(runner.indexOf("GERANT fixture requires the verified recovered ACTIVE ADMIN") < runner.indexOf('if (quarantineDecision.action === "QUARANTINE")'),
+    "The recovered ACTIVE ADMIN must be preserved before any quarantine branch");
   assert.ok(runner.indexOf("/__internal/disposable/gerant-cleanup") < runner.indexOf("cleanupDisposableFixtures(accountId, identity.databaseId, manifest)"),
     "GERANT access must be revoked before business fixture cleanup begins");
   assert.doesNotMatch(runner, /UPDATE\s+auth_principals/i);
