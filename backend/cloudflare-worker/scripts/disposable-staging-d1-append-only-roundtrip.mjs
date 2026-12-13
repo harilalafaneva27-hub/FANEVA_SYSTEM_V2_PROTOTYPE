@@ -853,7 +853,18 @@ async function main() {
     } else if (quarantineDecision.action === "SKIP_ALREADY_QUARANTINED") {
       console.log("DISPOSABLE_D1_EXISTING_ADMIN_QUARANTINE=ALREADY_VERIFIED; SKIPPED");
     } else if (quarantineDecision.action === "SKIP_PRESERVE_RECOVERED_ADMIN") {
+      const recoveredSessions = await d1Query(accountId, identity.databaseId,
+        "SELECT s.expires_at,s.revoked_at,s.device_key_version,d.status AS device_status,d.key_version AS current_key_version FROM auth_sessions s LEFT JOIN device_registry d ON d.device_id=s.device_id WHERE s.principal_id=? AND s.revoked_at IS NULL ORDER BY s.created_at",
+        [quarantineDecision.principalId]);
+      assert.ok(recoveredSessions.results.length <= 5,
+        "Unexpected recovered ADMIN session count; manual review required");
+      for (const row of recoveredSessions.results) {
+        assert.ok(Number(row.expires_at) > 0);
+        assert.equal(row.device_status, "ACTIVE");
+        assert.equal(Number(row.device_key_version), Number(row.current_key_version));
+      }
       console.log("DISPOSABLE_D1_RECOVERED_ADMIN=PRESERVED; NO_QUARANTINE");
+      console.log("DISPOSABLE_D1_RECOVERED_ADMIN_SESSIONS_VERIFIED=" + recoveredSessions.results.length);
     } else {
       console.log("DISPOSABLE_D1_NO_HISTORICAL_ADMIN=SAFE_BASELINE; NO_OP");
     }
