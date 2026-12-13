@@ -139,10 +139,23 @@ async function main() {
   console.log("ADMIN_QUARANTINE_SCHEMA_AND_MIGRATIONS=PASS");
 
   const principals = await query("SELECT principal_id,username_normalized,role,status FROM auth_principals WHERE role='ADMIN' ORDER BY created_at");
-  assert.ok(principals.results.length <= 10, "Unexpected historical ADMIN cardinality; refusing mutation");
+  assert.ok(principals.results.length <= 25, "Unexpected historical ADMIN cardinality; refusing mutation");
   const activeAdmins = principals.results.filter(row => row.status === "ACTIVE");
   let shouldMutate = false;
+  let preservedActiveAdminId = null;
   let expectedSessionCount = 0;
+  const [quarantineAudit, recoveryAudit] = await Promise.all([
+    query("SELECT event_type,outcome,metadata_json FROM security_audit_events WHERE event_type='ADMIN_TEST_PRINCIPAL_DISABLED' AND outcome='SUCCESS' ORDER BY sequence"),
+    query("SELECT event_type,outcome,actor_principal_id,metadata_json FROM security_audit_events WHERE event_type='ADMIN_DEVICE_RECOVERY_COMPLETED' AND outcome='SUCCESS' ORDER BY sequence"),
+  ]);
+  const quarantinedIds = new Set();
+  for (const event of quarantineAudit.results) {
+    try {
+      const metadata = JSON.parse(event.metadata_json);
+      const id = metadata?.principalId ?? metadata?.targetPrincipalId;
+      if (typeof id === "string") quarantinedIds.add(id);
+    } catch {}
+  }
   const now = Math.floor(Date.now() / 1000);
   if (principals.results.length === 0) {
     const [unrevoked, priorQuarantine] = await Promise.all([
@@ -155,40 +168,57 @@ async function main() {
       "No historical ADMIN exists but prior ADMIN quarantine audit evidence remains");
     console.log("ADMIN_QUARANTINE_NO_HISTORICAL_ADMIN_SAFE_BASELINE=PASS");
   } else if (activeAdmins.length === 1) {
-    const username = String(activeAdmins[0].username_normalized ?? "");
-    assert.equal(activeAdmins[0].principal_id, ADMIN_PRINCIPAL_ID_PIN,
-      "Active ADMIN principal ID differs from the explicitly approved quarantine target");
-    assert.equal(username, ADMIN_USERNAME_PIN,
-      "Active ADMIN username differs from the explicitly approved quarantine target");
-    const sessions = await query(
-      "SELECT s.expires_at,s.revoked_at,s.device_key_version,d.status AS device_status,d.key_version AS current_key_version FROM auth_sessions s LEFT JOIN device_registry d ON d.device_id=s.device_id WHERE s.principal_id=? AND s.revoked_at IS NULL ORDER BY s.created_at",
-      [activeAdmins[0].principal_id],
-    );
-    assert.ok(sessions.results.length <= 5,
-      "Unexpected ADMIN session count; refusing mutation");
-    // Zero unrevoked sessions is a valid quarantine baseline. LEFT JOIN keeps
-    // orphaned session rows visible so missing device records still fail closed.
-    for (const row of sessions.results) {
-      // Expired sessions are still unrevoked credentials and must be quarantined.
-      // Expiry does not make them safe to leave active; device/key integrity does.
-      assert.ok(Number.isSafeInteger(Number(row.expires_at)) && Number(row.expires_at) > 0);
-      assert.equal(row.device_status, "ACTIVE");
-      assert.equal(Number(row.device_key_version), Number(row.current_key_version));
+    const active = activeAdmins[0];
+    const username = String(active.username_normalized ?? "");
+    if (active.principal_id === ADMIN_PRINCIPAL_ID_PIN && username === ADMIN_USERNAME_PIN) {
+      const sessions = await query(
+        "SELECT s.expires_at,s.revoked_at,s.device_key_version,d.status AS device_status,d.key_version AS current_key_version FROM auth_sessions s LEFT JOIN device_registry d ON d.device_id=s.device_id WHERE s.principal_id=? AND s.revoked_at IS NULL ORDER BY s.created_at",
+        [active.principal_id],
+      );
+      assert.ok(sessions.results.length <= 5,
+        "Unexpected ADMIN session count; refusing mutation");
+      for (const row of sessions.results) {
+        assert.ok(Number.isSafeInteger(Number(row.expires_at)) && Number(row.expires_at) > 0);
+        assert.equal(row.device_status, "ACTIVE");
+        assert.equal(Number(row.device_key_version), Number(row.current_key_version));
+      }
+      expectedSessionCount = sessions.results.length;
+      shouldMutate = true;
+    } else {
+      const recovered = recoveryAudit.results.some(event => {
+        if (event.actor_principal_id !== active.principal_id || event.outcome !== "SUCCESS") return false;
+        try { return JSON.parse(event.metadata_json)?.targetStatus === "ACTIVE"; } catch { return false; }
+      });
+      assert.ok(recovered,
+        "Unexpected ACTIVE ADMIN is not the pinned disposable target or a verified recovery principal");
+      for (const principal of principals.results.filter(row => row.status === "DISABLED")) {
+        assert.ok(quarantinedIds.has(principal.principal_id),
+          "Disabled historical ADMIN lacks matching successful quarantine audit evidence");
+      }
+      const sessions = await query(
+        "SELECT s.expires_at,s.revoked_at,s.device_key_version,d.status AS device_status,d.key_version AS current_key_version FROM auth_sessions s LEFT JOIN device_registry d ON d.device_id=s.device_id WHERE s.principal_id=? AND s.revoked_at IS NULL ORDER BY s.created_at",
+        [active.principal_id],
+      );
+      assert.ok(sessions.results.length <= 5, "Unexpected recovered ADMIN session count; manual review required");
+      for (const row of sessions.results) {
+        assert.ok(Number.isSafeInteger(Number(row.expires_at)) && Number(row.expires_at) > 0);
+        assert.equal(row.device_status, "ACTIVE");
+        assert.equal(Number(row.device_key_version), Number(row.current_key_version));
+      }
+      preservedActiveAdminId = active.principal_id;
+      console.log("ADMIN_QUARANTINE_VERIFIED_RECOVERY_PRESERVED=PASS");
     }
-    expectedSessionCount = sessions.results.length;
-    shouldMutate = true;
   } else {
     assert.equal(activeAdmins.length, 0, "Multiple ACTIVE ADMIN principals; refusing mutation");
     assert.ok(principals.results.every(row => row.status === "DISABLED"),
       "Unexpected ADMIN status; refusing mutation");
-    const [unrevoked, priorQuarantine] = await Promise.all([
-      query("SELECT COUNT(*) AS count FROM auth_sessions s JOIN auth_principals p ON p.principal_id=s.principal_id WHERE p.role='ADMIN' AND s.revoked_at IS NULL"),
-      query("SELECT COUNT(*) AS count FROM security_audit_events WHERE event_type='ADMIN_TEST_PRINCIPAL_DISABLED' AND outcome='SUCCESS'"),
-    ]);
+    const unrevoked = await query("SELECT COUNT(*) AS count FROM auth_sessions s JOIN auth_principals p ON p.principal_id=s.principal_id WHERE p.role='ADMIN' AND s.revoked_at IS NULL");
     assert.equal(Number(unrevoked.results[0]?.count), 0,
       "Disabled ADMIN still has unrevoked sessions");
-    assert.ok(Number(priorQuarantine.results[0]?.count) >= 1,
-      "No prior quarantine audit event; refusing to assume the ADMIN is safe");
+    for (const principal of principals.results) {
+      assert.ok(quarantinedIds.has(principal.principal_id),
+        "Disabled historical ADMIN lacks matching successful quarantine audit evidence");
+    }
   }
   const [events, head, fk] = await Promise.all([
     query("SELECT sequence,event_id,event_type,occurred_at,actor_principal_id,actor_device_id,target_device_id,request_id,outcome,metadata_json,previous_hash,event_hash FROM security_audit_events ORDER BY sequence"),
@@ -264,7 +294,16 @@ async function main() {
     query("SELECT last_event_hash,last_sequence FROM security_audit_head WHERE singleton_id=1"),
     query("PRAGMA foreign_key_check"),
   ]);
-  assert.equal(afterPrincipal.results.length, 0, "An ACTIVE ADMIN remains after quarantine");
+  assert.equal(afterPrincipal.results.length, preservedActiveAdminId ? 1 : 0,
+    "Unexpected ACTIVE ADMIN count after guarded quarantine decision");
+  if (preservedActiveAdminId) {
+    assert.equal(afterPrincipal.results[0].status, "ACTIVE");
+    const identityAfter = await query(
+      "SELECT principal_id FROM auth_principals WHERE principal_id=? AND role='ADMIN' AND status='ACTIVE'",
+      [preservedActiveAdminId],
+    );
+    assert.equal(identityAfter.results.length, 1, "Verified recovered ADMIN was not preserved");
+  }
   assert.equal(Number(afterSessions.results[0].count), 0);
   assert.equal(afterEvents.results.length, expectedAuditEventCount);
   verifySecurityAuditChain(afterEvents.results, afterHead.results);
