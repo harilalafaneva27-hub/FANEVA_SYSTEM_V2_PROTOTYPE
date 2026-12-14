@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { writeFileSync } from "node:fs";
+import { unlinkSync, writeFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -33,6 +33,15 @@ async function main() {
   if (process.env.FANEVA_V2_STAGING_D1_ID !== "db0a27e3-898c-4116-8730-7bd1da0a1a10") {
     throw new Error("MAIN_STAGING_D1_ID_MISMATCH");
   }
+  const outputPath = join(process.env.RUNNER_TEMP || tmpdir(), "faneva-main-staging-admin-recovery.age");
+  const preflightPath = outputPath + ".preflight";
+  encryptRecoveryCode({
+    code: "A".repeat(43),
+    recipient: process.env.AGE_RECIPIENT,
+    outputPath: preflightPath,
+  });
+  unlinkSync(preflightPath);
+
   const issued = await issueMainStagingAdminDeviceRecovery({
     confirmation: process.env.RECOVERY_CONFIRMATION,
     d1Token: process.env.CLOUDFLARE_STAGING_D1_WRITE_TOKEN,
@@ -42,7 +51,6 @@ async function main() {
     targetDeviceId: process.env.RECOVERY_DEVICE_ID,
     adminUsername: process.env.RECOVERY_ADMIN_USERNAME,
   });
-  const outputPath = join(process.env.RUNNER_TEMP || tmpdir(), "faneva-main-staging-admin-recovery.age");
   const encryptedBytes = encryptRecoveryCode({
     code: issued.code,
     recipient: process.env.AGE_RECIPIENT,
