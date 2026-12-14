@@ -42,6 +42,7 @@ async function main() {
   });
   unlinkSync(preflightPath);
 
+  let encryptedBytes = 0;
   const issued = await issueMainStagingAdminDeviceRecovery({
     confirmation: process.env.RECOVERY_CONFIRMATION,
     d1Token: process.env.CLOUDFLARE_STAGING_D1_WRITE_TOKEN,
@@ -50,11 +51,13 @@ async function main() {
     databaseId: process.env.FANEVA_V2_STAGING_D1_ID,
     targetDeviceId: process.env.RECOVERY_DEVICE_ID,
     adminUsername: process.env.RECOVERY_ADMIN_USERNAME,
-  });
-  const encryptedBytes = encryptRecoveryCode({
-    code: issued.code,
-    recipient: process.env.AGE_RECIPIENT,
-    outputPath,
+    beforePersist(code) {
+      encryptedBytes = encryptRecoveryCode({
+        code,
+        recipient: process.env.AGE_RECIPIENT,
+        outputPath,
+      });
+    },
   });
   process.stdout.write("MAIN_STAGING_RECOVERY_CODE_ENCRYPTED=SUCCESS\n");
   process.stdout.write("PLAINTEXT_RECOVERY_CODE_EXPOSED=NO\n");
