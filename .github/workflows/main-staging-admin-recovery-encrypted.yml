@@ -1,0 +1,95 @@
+name: FANEVA V2 Main Staging ADMIN Recovery (Encrypted Output)
+
+on:
+  workflow_dispatch:
+    inputs:
+      admin_username:
+        description: "Existing ACTIVE ADMIN username"
+        required: true
+        type: string
+      pending_device_id:
+        description: "Exact device_registry device_id whose status is PENDING"
+        required: true
+        type: string
+      confirmation:
+        description: "Type ISSUE_MAIN_STAGING_ADMIN_DEVICE_RECOVERY exactly"
+        required: true
+        type: string
+      age_recipient:
+        description: "Your age1... public recipient key; never provide the private key"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: faneva-v2-main-staging-admin-recovery
+  cancel-in-progress: false
+
+jobs:
+  issue-and-encrypt:
+    name: Issue one Main Staging challenge and encrypt it before artifact upload
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: faneva-v2-staging
+    defaults:
+      run:
+        working-directory: backend/cloudflare-worker
+    env:
+      CLOUDFLARE_STAGING_D1_WRITE_TOKEN: ${{ secrets.CLOUDFLARE_STAGING_D1_WRITE_TOKEN }}
+      CLOUDFLARE_WORKER_READ_TOKEN: ${{ secrets.CLOUDFLARE_WORKER_READ_TOKEN }}
+      CLOUDFLARE_ACCOUNT_ID: ${{ vars.FANEVA_V2_STAGING_ACCOUNT_ID }}
+      FANEVA_V2_STAGING_D1_ID: ${{ vars.FANEVA_V2_STAGING_D1_ID }}
+      RECOVERY_ADMIN_USERNAME: ${{ inputs.admin_username }}
+      RECOVERY_DEVICE_ID: ${{ inputs.pending_device_id }}
+      RECOVERY_CONFIRMATION: ${{ inputs.confirmation }}
+      AGE_RECIPIENT: ${{ inputs.age_recipient }}
+    steps:
+      - name: Checkout exact dispatch commit
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Set up Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: "22.21.1"
+          cache: npm
+          cache-dependency-path: backend/cloudflare-worker/package-lock.json
+      - name: Install exact locked Worker dependencies
+        run: npm ci --legacy-peer-deps --no-audit --no-fund
+      - name: Install age encryption utility
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y age
+          age --version
+      - name: Validate dispatch scope and encrypted-output inputs
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_REF_NAME" == "feature/product-edit-delete" ]] || { echo "Wrong branch; refusing Main Staging recovery." >&2; exit 41; }
+          [[ "$(git rev-parse HEAD)" == "$GITHUB_SHA" ]] || { echo "Source SHA mismatch." >&2; exit 42; }
+          [[ "$CLOUDFLARE_ACCOUNT_ID" == "b348dbb1c44604771fe12727de99b560" ]] || { echo "Cloudflare account mismatch." >&2; exit 43; }
+          [[ "$FANEVA_V2_STAGING_D1_ID" == "db0a27e3-898c-4116-8730-7bd1da0a1a10" ]] || { echo "Main Staging D1 mismatch." >&2; exit 44; }
+          [[ "$RECOVERY_CONFIRMATION" == "ISSUE_MAIN_STAGING_ADMIN_DEVICE_RECOVERY" ]] || { echo "Typed confirmation mismatch." >&2; exit 45; }
+          [[ "$RECOVERY_DEVICE_ID" =~ ^dev_[a-f0-9]{64}$ ]] || { echo "Device ID format invalid." >&2; exit 46; }
+          [[ "$AGE_RECIPIENT" =~ ^age1[0-9a-z]{58}$ ]] || { echo "age recipient format invalid." >&2; exit 47; }
+          : "${CLOUDFLARE_STAGING_D1_WRITE_TOKEN:?Missing Main Staging D1 write token}"
+          : "${CLOUDFLARE_WORKER_READ_TOKEN:?Missing Worker read token}"
+          : "${RECOVERY_ADMIN_USERNAME:?Missing ADMIN username}"
+          echo "MAIN_STAGING_ONLY=VERIFIED"
+          echo "RECOVERY_CODE_OUTPUT=AGE_ENCRYPTED_ONLY"
+      - name: Test Main Staging issuer safeguards
+        run: node --test scripts/issue-admin-device-recovery-main-staging.test.mjs
+      - name: Issue challenge and encrypt recovery code in memory
+        run: node scripts/issue-admin-device-recovery-main-staging-encrypted.mjs
+      - name: Upload encrypted recovery artifact only
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: faneva-main-staging-admin-recovery-encrypted
+          path: ${{ runner.temp }}/faneva-main-staging-admin-recovery.age
+          if-no-files-found: error
+          retention-days: 1
