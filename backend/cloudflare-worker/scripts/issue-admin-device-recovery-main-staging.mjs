@@ -55,7 +55,7 @@ async function d1Query(fetchImpl, accountId, token, sql, params = []) {
  */
 export async function issueMainStagingAdminDeviceRecovery({
   confirmation, d1Token, workerReadToken, accountId, databaseId,
-  targetDeviceId, adminUsername, fetchImpl = fetch, now = Math.floor(Date.now() / 1000),
+  targetDeviceId, adminUsername, beforePersist, fetchImpl = fetch, now = Math.floor(Date.now() / 1000),
 }) {
   if (confirmation !== REQUIRED_ISSUER_CONFIRMATION) throw new Error("TYPED_CONFIRMATION_REQUIRED");
   if (!d1Token || !workerReadToken || !/^[a-f0-9]{32}$/i.test(accountId ?? "")) {
@@ -127,6 +127,10 @@ export async function issueMainStagingAdminDeviceRecovery({
   }
 
   const code = generateRecoveryCode();
+  if (beforePersist !== undefined) {
+    if (typeof beforePersist !== "function") throw new Error("RECOVERY_PREPERSIST_CALLBACK_INVALID");
+    await beforePersist(code);
+  }
   const recoveryId = randomRecoveryId();
   const inserted = await d1Query(fetchImpl, accountId, d1Token,
     "INSERT INTO admin_device_recovery_challenges(recovery_id,code_sha256_hex,principal_id,device_id,status,issued_at,expires_at,failed_attempts) SELECT ?1,?2,?3,?4,'ISSUED',?5,?6,0 WHERE EXISTS(SELECT 1 FROM auth_principals WHERE principal_id=?3 AND role='ADMIN' AND status='ACTIVE') AND EXISTS(SELECT 1 FROM device_registry WHERE device_id=?4 AND status='PENDING') AND NOT EXISTS(SELECT 1 FROM admin_device_recovery_challenges WHERE status='ISSUED')",
