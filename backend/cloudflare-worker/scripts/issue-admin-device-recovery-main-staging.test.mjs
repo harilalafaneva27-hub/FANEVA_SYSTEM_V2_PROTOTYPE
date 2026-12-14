@@ -9,7 +9,7 @@ import {
 const accountId = "b348dbb1c44604771fe12727de99b560";
 const targetDeviceId = "dev_" + "a".repeat(64);
 
-function fixtureFetch({ existingChallenge = [], pending = true } = {}) {
+function fixtureFetch({ existingChallenge = [], pending = true, lockChanges = 1 } = {}) {
   const requests = [];
   const fetchImpl = async (url, init = {}) => {
     requests.push({ url: String(url), init });
@@ -31,6 +31,8 @@ function fixtureFetch({ existingChallenge = [], pending = true } = {}) {
       result.results = pending ? [{ device_id: targetDeviceId, status: "PENDING" }] : [];
     } else if (body.sql.includes("SELECT recovery_id,status,expires_at")) {
       result.results = existingChallenge;
+    } else if (body.sql.startsWith("UPDATE admin_device_recovery_challenges SET status='LOCKED'")) {
+      result.meta.changes = lockChanges;
     } else if (body.sql.startsWith("INSERT INTO admin_device_recovery_challenges")) {
       assert.equal(body.params[3], targetDeviceId);
       assert.match(body.params[1], /^[a-f0-9]{64}$/);
@@ -82,12 +84,47 @@ test("requires exact Worker D1 binding, OFF maintenance, one ACTIVE ADMIN and ex
   assert.equal(write.init.body.includes(issued.code), false);
 });
 
-test("refuses to overwrite or lock an existing outstanding challenge", async () => {
-  const fixture = fixtureFetch({ existingChallenge: [{ recovery_id: "opaque", status: "ISSUED", expires_at: 1 }] });
+test("locks exactly one expired ISSUED challenge before inserting its replacement", async () => {
+  const fixture = fixtureFetch({
+    existingChallenge: [{ recovery_id: "recovery_expired_1", status: "ISSUED", expires_at: 1_799_999_999 }],
+  });
+  const issued = await issueMainStagingAdminDeviceRecovery({
+    confirmation: REQUIRED_ISSUER_CONFIRMATION, d1Token: "d1", workerReadToken: "worker",
+    accountId, databaseId: EXPECTED_STAGING_D1_ID, targetDeviceId, adminUsername: "admin",
+    fetchImpl: fixture.fetchImpl, now: 1_800_000_000,
+  });
+  const updateIndex = fixture.requests.findIndex(r => r.init.body?.includes("UPDATE admin_device_recovery_challenges"));
+  const insertIndex = fixture.requests.findIndex(r => r.init.body?.includes("INSERT INTO admin_device_recovery_challenges"));
+  assert.ok(updateIndex >= 0);
+  assert.ok(insertIndex > updateIndex);
+  const update = JSON.parse(fixture.requests[updateIndex].init.body);
+  assert.deepEqual(update.params, ["recovery_expired_1", "1800000000"]);
+  assert.match(update.sql, /status='LOCKED',failed_attempts=5/);
+  assert.match(issued.code, /^[A-Za-z0-9_-]{43}$/);
+});
+
+test("refuses an unexpired ISSUED challenge without locking or inserting", async () => {
+  const fixture = fixtureFetch({
+    existingChallenge: [{ recovery_id: "recovery_live_1", status: "ISSUED", expires_at: 1_800_000_001 }],
+  });
   await assert.rejects(() => issueMainStagingAdminDeviceRecovery({
     confirmation: REQUIRED_ISSUER_CONFIRMATION, d1Token: "d1", workerReadToken: "worker",
     accountId, databaseId: EXPECTED_STAGING_D1_ID, targetDeviceId, adminUsername: "admin",
-    fetchImpl: fixture.fetchImpl,
+    fetchImpl: fixture.fetchImpl, now: 1_800_000_000,
   }), /OUTSTANDING_RECOVERY_CHALLENGE_EXISTS_REFUSING_TO_MUTATE/);
-  assert.equal(fixture.requests.some(r => r.init.body?.startsWith('{"sql":"INSERT INTO admin_device_recovery_challenges')), false);
+  assert.equal(fixture.requests.some(r => r.init.body?.includes("UPDATE admin_device_recovery_challenges")), false);
+  assert.equal(fixture.requests.some(r => r.init.body?.includes("INSERT INTO admin_device_recovery_challenges")), false);
+});
+
+test("refuses to insert if the conditional expired-challenge lock changes no row", async () => {
+  const fixture = fixtureFetch({
+    existingChallenge: [{ recovery_id: "recovery_expired_1", status: "ISSUED", expires_at: 1_799_999_999 }],
+    lockChanges: 0,
+  });
+  await assert.rejects(() => issueMainStagingAdminDeviceRecovery({
+    confirmation: REQUIRED_ISSUER_CONFIRMATION, d1Token: "d1", workerReadToken: "worker",
+    accountId, databaseId: EXPECTED_STAGING_D1_ID, targetDeviceId, adminUsername: "admin",
+    fetchImpl: fixture.fetchImpl, now: 1_800_000_000,
+  }), /EXPIRED_RECOVERY_CHALLENGE_LOCK_FAILED_REFUSING_TO_ISSUE/);
+  assert.equal(fixture.requests.some(r => r.init.body?.includes("INSERT INTO admin_device_recovery_challenges")), false);
 });
