@@ -128,3 +128,30 @@ test("refuses to insert if the conditional expired-challenge lock changes no row
   }), /EXPIRED_RECOVERY_CHALLENGE_LOCK_FAILED_REFUSING_TO_ISSUE/);
   assert.equal(fixture.requests.some(r => r.init.body?.includes("INSERT INTO admin_device_recovery_challenges")), false);
 });
+
+test("encrypted output preparation completes before the recovery challenge is inserted", async () => {
+  const fixture = fixtureFetch();
+  let preparedCode = "";
+  await issueMainStagingAdminDeviceRecovery({
+    confirmation: REQUIRED_ISSUER_CONFIRMATION, d1Token: "d1", workerReadToken: "worker",
+    accountId, databaseId: EXPECTED_STAGING_D1_ID, targetDeviceId, adminUsername: "admin",
+    fetchImpl: fixture.fetchImpl, now: 1_800_000_000,
+    beforePersist(code) {
+      preparedCode = code;
+      assert.equal(fixture.requests.some(r => r.init.body?.includes("INSERT INTO admin_device_recovery_challenges")), false);
+    },
+  });
+  assert.match(preparedCode, /^[A-Za-z0-9_-]{43}$/);
+  assert.equal(fixture.requests.some(r => r.init.body?.includes("INSERT INTO admin_device_recovery_challenges")), true);
+});
+
+test("refuses D1 challenge insertion if encrypted-output preparation fails", async () => {
+  const fixture = fixtureFetch();
+  await assert.rejects(() => issueMainStagingAdminDeviceRecovery({
+    confirmation: REQUIRED_ISSUER_CONFIRMATION, d1Token: "d1", workerReadToken: "worker",
+    accountId, databaseId: EXPECTED_STAGING_D1_ID, targetDeviceId, adminUsername: "admin",
+    fetchImpl: fixture.fetchImpl, now: 1_800_000_000,
+    beforePersist() { throw new Error("ENCRYPTION_FAILED"); },
+  }), /ENCRYPTION_FAILED/);
+  assert.equal(fixture.requests.some(r => r.init.body?.includes("INSERT INTO admin_device_recovery_challenges")), false);
+});
