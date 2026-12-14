@@ -50,8 +50,8 @@ async function d1Query(fetchImpl, accountId, token, sql, params = []) {
 /**
  * Main Staging-only challenge issuer.
  * The raw code is returned only to the interactive caller; only SHA-256 is persisted.
- * No expired/existing challenge is changed automatically: an existing ISSUED row
- * causes a fail-closed refusal and must be separately investigated.
+ * An expired ISSUED challenge is conditionally locked before a replacement is
+ * inserted. Unexpired challenges always cause a fail-closed refusal.
  */
 export async function issueMainStagingAdminDeviceRecovery({
   confirmation, d1Token, workerReadToken, accountId, databaseId,
@@ -108,8 +108,22 @@ export async function issueMainStagingAdminDeviceRecovery({
 
   const outstanding = await d1Query(fetchImpl, accountId, d1Token,
     "SELECT recovery_id,status,expires_at FROM admin_device_recovery_challenges WHERE status='ISSUED'");
-  if ((outstanding.results ?? []).length !== 0) {
-    throw new Error("OUTSTANDING_RECOVERY_CHALLENGE_EXISTS_REFUSING_TO_MUTATE");
+  const outstandingRows = outstanding.results ?? [];
+  if (outstandingRows.length > 1) {
+    throw new Error("MULTIPLE_OUTSTANDING_RECOVERY_CHALLENGES_REFUSING_TO_MUTATE");
+  }
+  if (outstandingRows.length === 1) {
+    const challenge = outstandingRows[0];
+    if (challenge.status !== "ISSUED" || !Number.isSafeInteger(Number(challenge.expires_at)) ||
+        Number(challenge.expires_at) > now) {
+      throw new Error("OUTSTANDING_RECOVERY_CHALLENGE_EXISTS_REFUSING_TO_MUTATE");
+    }
+    const locked = await d1Query(fetchImpl, accountId, d1Token,
+      "UPDATE admin_device_recovery_challenges SET status='LOCKED',failed_attempts=5 WHERE recovery_id=?1 AND status='ISSUED' AND expires_at<=?2",
+      [challenge.recovery_id, String(now)]);
+    if ((locked.meta?.changes ?? 0) !== 1) {
+      throw new Error("EXPIRED_RECOVERY_CHALLENGE_LOCK_FAILED_REFUSING_TO_ISSUE");
+    }
   }
 
   const code = generateRecoveryCode();
