@@ -45,16 +45,16 @@ if (buildEnvironment == "production") {
   require(workerBaseUrl.isNotBlank()) {
     "Production builds require FANEVA_PRODUCTION_WORKER_BASE_URL."
   }
-  val productionUri = runCatching { java.net.URI(workerBaseUrl) }.getOrNull()
-  val productionHost = productionUri?.host?.lowercase().orEmpty()
+  val productionOriginMatch = Regex(
+    "^https://([A-Za-z0-9.-]+)(?::[0-9]{1,5})?/?$"
+  ).matchEntire(workerBaseUrl)
+  val productionHost = productionOriginMatch?.groupValues?.get(1)?.lowercase().orEmpty()
   require(
-    productionUri != null &&
-      productionUri.scheme.equals("https", ignoreCase = true) &&
+    productionOriginMatch != null &&
       productionHost.isNotBlank() &&
-      productionUri.userInfo == null &&
-      productionUri.query == null &&
-      productionUri.fragment == null &&
-      productionUri.path.orEmpty() in setOf("", "/") &&
+      !productionHost.startsWith(".") &&
+      !productionHost.endsWith(".") &&
+      ".." !in productionHost &&
       listOf("staging", "disposable", "preview").none { it in productionHost }
   ) {
     "Production Worker origin must be a clean HTTPS origin and must not reference Staging, Disposable, or Preview."
