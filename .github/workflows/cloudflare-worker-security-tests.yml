@@ -66,6 +66,8 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: "22"
+      - name: Production D1 backup and migration workflow guard regression tests
+        run: node --test scripts/production-d1-workflows.test.mjs
       - name: Auth forensic audit SQL safety regression tests
         run: |
           set -euo pipefail
