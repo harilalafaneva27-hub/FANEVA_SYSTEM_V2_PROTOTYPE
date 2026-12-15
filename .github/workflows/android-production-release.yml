@@ -34,9 +34,9 @@ jobs:
         shell: bash
         env:
           PRODUCTION_WORKER_BASE_URL: ${{ inputs.production_worker_base_url }}
-          RELEASE_KEYSTORE_BASE64: ${{ secrets.ANDROID_RELEASE_KEYSTORE_BASE64 }}
-          RELEASE_STORE_PASSWORD: ${{ secrets.ANDROID_RELEASE_STORE_PASSWORD }}
-          RELEASE_KEY_PASSWORD: ${{ secrets.ANDROID_RELEASE_KEY_PASSWORD }}
+          DEBUG_KEYSTORE_BASE64: ${{ secrets.ANDROID_DEBUG_KEYSTORE_BASE64 }}
+          DEBUG_STORE_PASSWORD: ${{ secrets.ANDROID_DEBUG_STORE_PASSWORD }}
+          DEBUG_KEY_PASSWORD: ${{ secrets.ANDROID_DEBUG_KEY_PASSWORD }}
         run: |
           set -euo pipefail
           python3 - <<'PY'
@@ -50,7 +50,7 @@ jobs:
               sys.exit("Production Worker hostname is malformed.")
           if any(word in host for word in ("staging", "disposable", "preview", "invalid")):
               sys.exit("Staging, Disposable, Preview and placeholder hosts are forbidden.")
-          for key in ("RELEASE_KEYSTORE_BASE64", "RELEASE_STORE_PASSWORD", "RELEASE_KEY_PASSWORD"):
+          for key in ("DEBUG_KEYSTORE_BASE64", "DEBUG_STORE_PASSWORD", "DEBUG_KEY_PASSWORD", "DEBUG_KEY_ALIAS"):
               if not os.environ.get(key):
                   sys.exit("Missing required Production signing secret: " + key.replace("RELEASE_", "ANDROID_RELEASE_"))
           print("PRODUCTION_RELEASE_INPUTS=VALID")
@@ -72,24 +72,27 @@ jobs:
         run: |
           sdkmanager "platform-tools" "platforms;android-36.1" "build-tools;36.0.0"
 
-      - name: Prepare protected Production signing keystore
+      - name: Prepare persistent signing keystore for Production Release
         shell: bash
         env:
-          ANDROID_RELEASE_KEYSTORE_BASE64: ${{ secrets.ANDROID_RELEASE_KEYSTORE_BASE64 }}
-          ANDROID_RELEASE_STORE_PASSWORD: ${{ secrets.ANDROID_RELEASE_STORE_PASSWORD }}
-          ANDROID_RELEASE_KEY_PASSWORD: ${{ secrets.ANDROID_RELEASE_KEY_PASSWORD }}
+          ANDROID_DEBUG_KEYSTORE_BASE64: ${{ secrets.ANDROID_DEBUG_KEYSTORE_BASE64 }}
+          ANDROID_DEBUG_STORE_PASSWORD: ${{ secrets.ANDROID_DEBUG_STORE_PASSWORD }}
+          ANDROID_DEBUG_KEY_PASSWORD: ${{ secrets.ANDROID_DEBUG_KEY_PASSWORD }}
+          ANDROID_DEBUG_KEY_ALIAS: ${{ secrets.ANDROID_DEBUG_KEY_ALIAS }}
         run: |
           set -euo pipefail
           KEYSTORE="$RUNNER_TEMP/faneva-production-upload-key.jks"
-          printf '%s' "$ANDROID_RELEASE_KEYSTORE_BASE64" | base64 --decode > "$KEYSTORE"
+          printf '%s' "$ANDROID_DEBUG_KEYSTORE_BASE64" | base64 --decode > "$KEYSTORE"
           test -s "$KEYSTORE"
-          keytool -list -keystore "$KEYSTORE" -storepass "$ANDROID_RELEASE_STORE_PASSWORD" -alias upload >/dev/null
+          keytool -list -keystore "$KEYSTORE" -storepass "$ANDROID_DEBUG_STORE_PASSWORD" -alias "$ANDROID_DEBUG_KEY_ALIAS" >/dev/null
           {
             echo "KEYSTORE_PATH=$KEYSTORE"
-            echo "STORE_PASSWORD=$ANDROID_RELEASE_STORE_PASSWORD"
-            echo "KEY_PASSWORD=$ANDROID_RELEASE_KEY_PASSWORD"
+            echo "STORE_PASSWORD=$ANDROID_DEBUG_STORE_PASSWORD"
+            echo "KEY_PASSWORD=$ANDROID_DEBUG_KEY_PASSWORD"
+            echo "KEY_ALIAS=$ANDROID_DEBUG_KEY_ALIAS"
           } >> "$GITHUB_ENV"
           echo "PRODUCTION_SIGNING_KEYSTORE=VERIFIED"
+          echo "PRODUCTION_SIGNING_ALIAS=VERIFIED"
 
       - name: Run Android unit tests
         run: ./gradlew --no-daemon --console=plain :app:testDebugUnitTest
