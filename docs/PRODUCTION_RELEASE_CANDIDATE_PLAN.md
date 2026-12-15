@@ -171,3 +171,31 @@ No Production Worker/D1 was created, configured, migrated, bootstrapped, or depl
   protected Production signing environment and verify a signed Release APK;
   complete Production Worker/D1 provisioning and backup/migration/bootstrap
   only after separate explicit approvals.
+
+## Protected Android Production Release workflow — 2026-12-15
+
+- Added `.github/workflows/android-production-release.yml` on the candidate branch.
+- It is manual-dispatch only and refuses to run unless dispatched from
+  `production-candidate-2026-12-15`.
+- It requires the GitHub Environment `production-release`, a separately
+  provisioned Production HTTPS Worker origin supplied at dispatch, and
+  protected environment secrets:
+  `ANDROID_RELEASE_KEYSTORE_BASE64`,
+  `ANDROID_RELEASE_STORE_PASSWORD`, and
+  `ANDROID_RELEASE_KEY_PASSWORD`.
+- The release signing alias is fixed as `upload`, matching the existing
+  Gradle signing configuration. The workflow checks that alias exists before
+  building; no signing material is written to the repository or logged.
+- It runs Android unit tests, builds `:app:assembleRelease` with
+  `FANEVA_BUILD_ENVIRONMENT=production` and sync explicitly enabled, verifies
+  the APK signature with `apksigner`, calculates SHA-256, and uploads the APK
+  plus checksum as a 30-day artifact.
+- It does not deploy a Worker, create or modify a D1 database, run migrations,
+  bootstrap an ADMIN, or modify Main Staging, Disposable, or V1.
+- The workflow has not been dispatched: the Production Worker origin and
+  protected signing secrets are not yet confirmed/provisioned. Therefore no
+  signed Production APK has been produced or verified yet.
+- Before first dispatch, create/configure the GitHub Environment
+  `production-release` with required reviewers and the three secrets above.
+  Do not send secret values in chat. The actual Production Worker hostname must
+  exist and be independently verified; do not use a placeholder or test URL.
