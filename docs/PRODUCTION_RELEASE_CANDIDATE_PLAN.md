@@ -144,3 +144,30 @@ Read-only audit of the Android candidate identified these release blockers:
 5. Run the Android candidate workflow and inspect its actual job results. A Worker CI pass does not substitute for Android CI.
 
 No Production Worker/D1 was created, configured, migrated, bootstrapped, or deployed. Main Staging, Disposable, and V1 remain outside scope.
+
+
+## Android Production isolation — 2026-12-15
+
+- Added explicit `FANEVA_BUILD_ENVIRONMENT` selection with supported values
+  `development`, `staging`, `disposable`, and `production`.
+- Production resolves its Worker origin only from
+  `FANEVA_PRODUCTION_WORKER_BASE_URL`; it does not inherit the Staging/Disposable
+  `FANEVA_WORKER_BASE_URL` property.
+- Production Gradle configuration fails closed unless sync is enabled, a clean
+  HTTPS origin is supplied, and the hostname does not contain
+  `staging`, `disposable`, or `preview`.
+- Added `BuildConfig.APP_ENVIRONMENT` and
+  `BuildConfig.IS_PRODUCTION_BUILD` for runtime UI/data-path isolation.
+- Production Settings hides editable Staging URL controls, Disposable
+  diagnostics/readback, and demo reset UI. ViewModel methods independently
+  reject those operations in Production; repository reset remains blocked for
+  all Worker-enabled builds.
+- Android CI now checks missing Production origin rejection, Staging origin
+  rejection, and compilation with a synthetic `.invalid` Production hostname.
+  This is a configuration-only CI check; it is not a live Worker endpoint.
+- No Production D1/Worker was created, no Production migration/bootstrap/deploy
+  was performed, and Main Staging plus all V1 resources remain untouched.
+- Remaining gates: CI must pass on this exact candidate commit; configure a
+  protected Production signing environment and verify a signed Release APK;
+  complete Production Worker/D1 provisioning and backup/migration/bootstrap
+  only after separate explicit approvals.
