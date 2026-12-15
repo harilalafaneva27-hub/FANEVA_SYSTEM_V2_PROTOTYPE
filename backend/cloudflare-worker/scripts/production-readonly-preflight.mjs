@@ -20,7 +20,7 @@ export function validateProductionIdentity({ accountId, databaseId }) {
 }
 
 export function assertExactProductionMigrations(names) {
-  assert.deepEqual(names.map(name => String(name).replace(/\\.sql$/i, "")), EXPECTED_MIGRATIONS,
+  assert.deepEqual(names.map(name => String(name).replace(/\.sql$/i, "")), EXPECTED_MIGRATIONS,
     "Production D1 must have exactly the reviewed contiguous migration baseline 0001-0010");
 }
 
