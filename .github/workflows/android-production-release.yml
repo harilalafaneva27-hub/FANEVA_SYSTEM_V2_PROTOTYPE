@@ -34,10 +34,10 @@ jobs:
         shell: bash
         env:
           PRODUCTION_WORKER_BASE_URL: ${{ inputs.production_worker_base_url }}
-          DEBUG_KEYSTORE_BASE64: ${{ secrets.ANDROID_DEBUG_KEYSTORE_BASE64 }}
-          DEBUG_STORE_PASSWORD: ${{ secrets.ANDROID_DEBUG_STORE_PASSWORD }}
-          DEBUG_KEY_PASSWORD: ${{ secrets.ANDROID_DEBUG_KEY_PASSWORD }}
-          DEBUG_KEY_ALIAS: ${{ secrets.ANDROID_DEBUG_KEY_ALIAS }}
+          RELEASE_KEYSTORE_BASE64: ${{ secrets.ANDROID_RELEASE_KEYSTORE_BASE64 }}
+          RELEASE_STORE_PASSWORD: ${{ secrets.ANDROID_RELEASE_STORE_PASSWORD }}
+          RELEASE_KEY_PASSWORD: ${{ secrets.ANDROID_RELEASE_KEY_PASSWORD }}
+          RELEASE_KEY_ALIAS: faneva-v2-release
         run: |
           set -euo pipefail
           python3 - <<'PY'
@@ -51,9 +51,9 @@ jobs:
               sys.exit("Production Worker hostname is malformed.")
           if any(word in host for word in ("staging", "disposable", "preview", "invalid")):
               sys.exit("Staging, Disposable, Preview and placeholder hosts are forbidden.")
-          for key in ("DEBUG_KEYSTORE_BASE64", "DEBUG_STORE_PASSWORD", "DEBUG_KEY_PASSWORD", "DEBUG_KEY_ALIAS"):
+          for key in ("RELEASE_KEYSTORE_BASE64", "RELEASE_STORE_PASSWORD", "RELEASE_KEY_PASSWORD", "RELEASE_KEY_ALIAS"):
               if not os.environ.get(key):
-                  sys.exit("Missing required existing persistent signing secret: " + key)
+                  sys.exit("Missing required Production signing secret: " + key)
           print("PRODUCTION_RELEASE_INPUTS=VALID")
           PY
 
@@ -76,21 +76,21 @@ jobs:
       - name: Prepare persistent signing keystore for Production Release
         shell: bash
         env:
-          ANDROID_DEBUG_KEYSTORE_BASE64: ${{ secrets.ANDROID_DEBUG_KEYSTORE_BASE64 }}
-          ANDROID_DEBUG_STORE_PASSWORD: ${{ secrets.ANDROID_DEBUG_STORE_PASSWORD }}
-          ANDROID_DEBUG_KEY_PASSWORD: ${{ secrets.ANDROID_DEBUG_KEY_PASSWORD }}
-          ANDROID_DEBUG_KEY_ALIAS: ${{ secrets.ANDROID_DEBUG_KEY_ALIAS }}
+          ANDROID_RELEASE_KEYSTORE_BASE64: ${{ secrets.ANDROID_RELEASE_KEYSTORE_BASE64 }}
+          ANDROID_RELEASE_STORE_PASSWORD: ${{ secrets.ANDROID_RELEASE_STORE_PASSWORD }}
+          ANDROID_RELEASE_KEY_PASSWORD: ${{ secrets.ANDROID_RELEASE_KEY_PASSWORD }}
+          ANDROID_RELEASE_KEY_ALIAS: faneva-v2-release
         run: |
           set -euo pipefail
-          KEYSTORE="$RUNNER_TEMP/faneva-production-upload-key.jks"
-          printf '%s' "$ANDROID_DEBUG_KEYSTORE_BASE64" | base64 --decode > "$KEYSTORE"
+          KEYSTORE="$RUNNER_TEMP/faneva-v2-production-release.jks"
+          printf '%s' "$ANDROID_RELEASE_KEYSTORE_BASE64" | base64 --decode > "$KEYSTORE"
           test -s "$KEYSTORE"
-          keytool -list -keystore "$KEYSTORE" -storepass "$ANDROID_DEBUG_STORE_PASSWORD" -alias "$ANDROID_DEBUG_KEY_ALIAS" >/dev/null
+          keytool -list -keystore "$KEYSTORE" -storepass "$ANDROID_RELEASE_STORE_PASSWORD" -alias "$ANDROID_RELEASE_KEY_ALIAS" >/dev/null
           {
             echo "KEYSTORE_PATH=$KEYSTORE"
-            echo "STORE_PASSWORD=$ANDROID_DEBUG_STORE_PASSWORD"
-            echo "KEY_PASSWORD=$ANDROID_DEBUG_KEY_PASSWORD"
-            echo "KEY_ALIAS=$ANDROID_DEBUG_KEY_ALIAS"
+            echo "STORE_PASSWORD=$ANDROID_RELEASE_STORE_PASSWORD"
+            echo "KEY_PASSWORD=$ANDROID_RELEASE_KEY_PASSWORD"
+            echo "KEY_ALIAS=$ANDROID_RELEASE_KEY_ALIAS"
           } >> "$GITHUB_ENV"
           echo "PRODUCTION_SIGNING_KEYSTORE=VERIFIED"
           echo "PRODUCTION_SIGNING_ALIAS=VERIFIED"
