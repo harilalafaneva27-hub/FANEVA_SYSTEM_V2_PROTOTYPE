@@ -114,6 +114,35 @@ jobs:
       - name: Run debug unit tests
         run: ./gradlew --no-daemon --console=plain :app:testDebugUnitTest
 
+      - name: Validate fail-closed Production Android configuration
+        shell: bash
+        run: |
+          set -euo pipefail
+          if ./gradlew --no-daemon --console=plain \
+            -PFANEVA_BUILD_ENVIRONMENT=production \
+            -PFANEVA_WORKER_SYNC_ENABLED=true \
+            -PFANEVA_PRODUCTION_WORKER_BASE_URL= \
+            :app:help > production-missing-origin.log 2>&1; then
+            echo "ERROR: Production build unexpectedly accepted a missing Worker origin."
+            exit 1
+          fi
+          grep -q "Production builds require FANEVA_PRODUCTION_WORKER_BASE_URL" production-missing-origin.log
+          if ./gradlew --no-daemon --console=plain \
+            -PFANEVA_BUILD_ENVIRONMENT=production \
+            -PFANEVA_WORKER_SYNC_ENABLED=true \
+            -PFANEVA_PRODUCTION_WORKER_BASE_URL=https://faneva-v2-staging-api.fanyaina29.workers.dev \
+            :app:help > production-staging-origin.log 2>&1; then
+            echo "ERROR: Production build unexpectedly accepted a Staging origin."
+            exit 1
+          fi
+          grep -q "Production Worker origin must be a clean HTTPS origin" production-staging-origin.log
+          ./gradlew --no-daemon --console=plain \
+            -PFANEVA_BUILD_ENVIRONMENT=production \
+            -PFANEVA_WORKER_SYNC_ENABLED=true \
+            -PFANEVA_PRODUCTION_WORKER_BASE_URL=https://production-validation.invalid \
+            :app:compileDebugKotlin
+          echo "PRODUCTION_ANDROID_CONFIG_FAIL_CLOSED=PASS"
+
       - name: Upload unit-test diagnostic reports
         if: always() && !cancelled()
         uses: actions/upload-artifact@v4
