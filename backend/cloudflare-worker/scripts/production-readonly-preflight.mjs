@@ -38,9 +38,9 @@ async function request(path, token) {
 }
 
 async function select(sql, accountId, databaseId, token) {
-  assert.match(sql, /^SELECT\\b/i);
+  assert.match(sql, /^SELECT\b/i);
   assert.ok(!sql.includes(";"));
-  assert.doesNotMatch(sql, /--|\\b(INSERT|UPDATE|DELETE|REPLACE|DROP|ALTER|CREATE|TRUNCATE|VACUUM|ATTACH|DETACH|REINDEX|PRAGMA)\\b/i);
+  assert.doesNotMatch(sql, /--|\b(INSERT|UPDATE|DELETE|REPLACE|DROP|ALTER|CREATE|TRUNCATE|VACUUM|ATTACH|DETACH|REINDEX|PRAGMA)\b/i);
   const response = await fetch(`${API}/accounts/${accountId}/d1/database/${databaseId}/query`, {
     method: "POST",
     signal: AbortSignal.timeout(20000),
