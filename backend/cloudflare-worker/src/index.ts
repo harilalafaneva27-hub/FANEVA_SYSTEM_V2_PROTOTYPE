@@ -2,10 +2,32 @@ import { canonicalRequest, decodeBase64Url, sha256Hex, verifyP256Signature } fro
 import { approveDevice, login, logout, ownerBootstrap, recoverAdminDevice, revokeDevice, validateSession } from "./auth";
 import { syncBootstrap, syncMutationReadback, syncPull, syncPush } from "./sync";
 
+type FanevaEnvironment = "staging" | "disposable" | "production";
+
 interface Env {
   DB: D1Database;
   FANEVA_ENVIRONMENT: string;
   FANEVA_STAGING_MAINTENANCE_MODE?: string;
+  FANEVA_DISPOSABLE_MAINTENANCE_MODE?: string;
+  FANEVA_PRODUCTION_MAINTENANCE_MODE?: string;
+}
+
+function environmentPolicy(value: string | undefined): {
+  environment: FanevaEnvironment;
+  service: string;
+} | null {
+  if (value !== "staging" && value !== "disposable" && value !== "production") return null;
+  return { environment: value, service: `faneva-v2-${value}` };
+}
+
+function maintenanceModeFor(env: Env, environment: FanevaEnvironment): boolean {
+  if (environment === "staging") return env.FANEVA_STAGING_MAINTENANCE_MODE === "true";
+  if (environment === "disposable") return env.FANEVA_DISPOSABLE_MAINTENANCE_MODE === "true";
+  return env.FANEVA_PRODUCTION_MAINTENANCE_MODE === "true";
+}
+
+function environmentError(environment: FanevaEnvironment): string {
+  return `${environment.toUpperCase()}_DATABASE_NOT_READY`;
 }
 
 interface DeviceRow {
@@ -28,16 +50,25 @@ function json(body: unknown, status = 200): Response {
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
     const url = new URL(request.url);
+    const policy = environmentPolicy(env.FANEVA_ENVIRONMENT);
+    if (!policy) return json({ error: "ENVIRONMENT_REQUIRED" }, 503);
+    const maintenanceMode = maintenanceModeFor(env, policy.environment);
+    const databaseError = environmentError(policy.environment);
+    const migrationError = `${policy.environment.toUpperCase()}_MIGRATIONS_NOT_READY`;
+
     if (request.method === "GET" && url.pathname === "/health") {
-      if (env.FANEVA_ENVIRONMENT !== "staging") return json({ error: "STAGING_ENVIRONMENT_REQUIRED" }, 503);
-      return json({ ok: true, service: "faneva-v2-staging", environment: env.FANEVA_ENVIRONMENT, maintenanceMode: env.FANEVA_STAGING_MAINTENANCE_MODE === "true" });
+      return json({
+        ok: true,
+        service: policy.service,
+        environment: policy.environment,
+        maintenanceMode,
+      });
     }
     if (request.method === "GET" && url.pathname === "/ready") {
-      if (env.FANEVA_ENVIRONMENT !== "staging") return json({ error: "STAGING_ENVIRONMENT_REQUIRED" }, 503);
       try {
-        if (!env.DB) return json({ error: "STAGING_DATABASE_NOT_READY" }, 503);
+        if (!env.DB) return json({ error: databaseError }, 503);
         const probe = await env.DB.prepare("SELECT 1 AS ok").first<{ ok: number }>();
-        if (probe?.ok !== 1) return json({ error: "STAGING_DATABASE_NOT_READY" }, 503);
+        if (probe?.ok !== 1) return json({ error: databaseError }, 503);
         const requiredMigrations = [
           "0001_device_registry",
           "0002_owner_bootstrap_sessions",
@@ -55,22 +86,26 @@ export default {
         const migrations = await env.DB.prepare(
           "SELECT name FROM d1_migrations",
         ).all<{ name: string }>();
-        const applied = new Set((migrations.results ?? []).map((row) => row.name.replace(/\.sql$/i, "")));
+        const applied = new Set((migrations.results ?? []).map((row) => row.name.replace(/\\.sql$/i, "")));
         if (requiredMigrations.some((name) => !applied.has(name))) {
-          return json({ error: "STAGING_MIGRATIONS_NOT_READY" }, 503);
+          return json({ error: migrationError }, 503);
         }
-        return json({ ok: true, service: "faneva-v2-staging", environment: "staging", database: "ready", migrations: "verified", maintenanceMode: env.FANEVA_STAGING_MAINTENANCE_MODE === "true" });
+        return json({
+          ok: true,
+          service: policy.service,
+          environment: policy.environment,
+          database: "ready",
+          migrations: "verified",
+          maintenanceMode,
+        });
       } catch {
-        return json({ error: "STAGING_DATABASE_NOT_READY" }, 503);
+        return json({ error: databaseError }, 503);
       }
     }
-    if (env.FANEVA_ENVIRONMENT !== "staging") {
-      return json({ error: "STAGING_ENVIRONMENT_REQUIRED" }, 503);
-    }
-    // Maintenance mode is deliberately fail-closed: only health/readiness probes
-    // remain available. This blocks auth/session, device, and every sync route.
-    if (env.FANEVA_STAGING_MAINTENANCE_MODE === "true") {
-      return json({ error: "STAGING_MAINTENANCE_MODE" }, 503);
+    // Each deployment has its own maintenance binding. Fail closed for every
+    // authentication, device, security, and synchronization route.
+    if (maintenanceMode) {
+      return json({ error: `${policy.environment.toUpperCase()}_MAINTENANCE_MODE` }, 503);
     }
     if (request.method === "POST" && url.pathname === "/v1/auth/bootstrap") return ownerBootstrap(request, env);
     if (request.method === "POST" && url.pathname === "/v1/auth/login") return login(request, env);
