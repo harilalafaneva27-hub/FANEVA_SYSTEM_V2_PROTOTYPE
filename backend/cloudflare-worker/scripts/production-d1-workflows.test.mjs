@@ -3,8 +3,8 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 
 const root = new URL("../", import.meta.url);
-const backup = readFileSync(new URL("../../.github/workflows/production-d1-encrypted-backup.yml", import.meta.url), "utf8");
-const migration = readFileSync(new URL("../../.github/workflows/production-d1-initial-migrations.yml", import.meta.url), "utf8");
+const backup = readFileSync(new URL("../../../.github/workflows/production-d1-encrypted-backup.yml", import.meta.url), "utf8");
+const migration = readFileSync(new URL("../../../.github/workflows/production-d1-initial-migrations.yml", import.meta.url), "utf8");
 
 const forbiddenIds = [
   "60017657-0fd2-43c7-89d4-cad3be6ebaec",
