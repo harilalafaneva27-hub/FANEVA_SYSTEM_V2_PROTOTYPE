@@ -8,26 +8,66 @@ plugins {
   alias(libs.plugins.google.services)
 }
 
-// No Worker origin is supplied by default; callers must opt in through Gradle property or environment.
-val workerBaseUrl = providers.gradleProperty("FANEVA_WORKER_BASE_URL")
-  .orElse(providers.environmentVariable("FANEVA_WORKER_BASE_URL"))
-  .getOrElse("")
+// Build environment is explicit. Existing Debug/Staging/Disposable workflows retain
+// their current property names; Production has a separate origin input and fail-closed gate.
+val buildEnvironment = providers.gradleProperty("FANEVA_BUILD_ENVIRONMENT")
+  .orElse(providers.environmentVariable("FANEVA_BUILD_ENVIRONMENT"))
+  .getOrElse("development")
   .trim()
+  .lowercase()
 
-// Explicit opt-in: Worker-configured installs must not receive local demo records.
+require(buildEnvironment in setOf("development", "staging", "disposable", "production")) {
+  "Unsupported FANEVA_BUILD_ENVIRONMENT: $buildEnvironment"
+}
+
 val workerSyncEnabled = providers.gradleProperty("FANEVA_WORKER_SYNC_ENABLED")
   .orElse(providers.environmentVariable("FANEVA_WORKER_SYNC_ENABLED"))
   .map { it.equals("true", ignoreCase = true) }
   .getOrElse(false)
 
-// Fail closed: an origin is usable only with explicit sync opt-in, and opt-in
-// cannot silently point at an empty/default origin.
-require(workerBaseUrl.isBlank() || workerSyncEnabled) {
-  "FANEVA_WORKER_BASE_URL is set but FANEVA_WORKER_SYNC_ENABLED is not true. " +
-    "Refusing a build that could seed demo data and upload it to Worker."
+val workerBaseUrl = if (buildEnvironment == "production") {
+  providers.gradleProperty("FANEVA_PRODUCTION_WORKER_BASE_URL")
+    .orElse(providers.environmentVariable("FANEVA_PRODUCTION_WORKER_BASE_URL"))
+    .getOrElse("")
+    .trim()
+} else {
+  providers.gradleProperty("FANEVA_WORKER_BASE_URL")
+    .orElse(providers.environmentVariable("FANEVA_WORKER_BASE_URL"))
+    .getOrElse("")
+    .trim()
 }
-require(!workerSyncEnabled || workerBaseUrl.startsWith("https://")) {
-  "FANEVA_WORKER_SYNC_ENABLED=true requires an explicit HTTPS FANEVA_WORKER_BASE_URL."
+
+// Production must never inherit Staging/Disposable configuration or build demo data.
+if (buildEnvironment == "production") {
+  require(workerSyncEnabled) {
+    "Production builds require FANEVA_WORKER_SYNC_ENABLED=true."
+  }
+  require(workerBaseUrl.isNotBlank()) {
+    "Production builds require FANEVA_PRODUCTION_WORKER_BASE_URL."
+  }
+  val productionUri = runCatching { java.net.URI(workerBaseUrl) }.getOrNull()
+  val productionHost = productionUri?.host?.lowercase().orEmpty()
+  require(
+    productionUri != null &&
+      productionUri.scheme.equals("https", ignoreCase = true) &&
+      productionHost.isNotBlank() &&
+      productionUri.userInfo == null &&
+      productionUri.query == null &&
+      productionUri.fragment == null &&
+      productionUri.path.orEmpty() in setOf("", "/") &&
+      listOf("staging", "disposable", "preview").none { it in productionHost }
+  ) {
+    "Production Worker origin must be a clean HTTPS origin and must not reference Staging, Disposable, or Preview."
+  }
+} else {
+  // Preserve existing non-production opt-in behavior.
+  require(workerBaseUrl.isBlank() || workerSyncEnabled) {
+    "FANEVA_WORKER_BASE_URL is set but FANEVA_WORKER_SYNC_ENABLED is not true. " +
+      "Refusing a build that could seed demo data and upload it to Worker."
+  }
+  require(!workerSyncEnabled || workerBaseUrl.startsWith("https://")) {
+    "FANEVA_WORKER_SYNC_ENABLED=true requires an explicit HTTPS FANEVA_WORKER_BASE_URL."
+  }
 }
 
 android {
@@ -37,6 +77,8 @@ android {
   defaultConfig {
     buildConfigField("String", "WORKER_BASE_URL", "\"${workerBaseUrl}\"")
     buildConfigField("boolean", "WORKER_SYNC_ENABLED", "$workerSyncEnabled")
+    buildConfigField("String", "APP_ENVIRONMENT", "\"${buildEnvironment}\"")
+    buildConfigField("boolean", "IS_PRODUCTION_BUILD", "${buildEnvironment == "production"}")
     applicationId = "com.aistudio.fanevasystem.qxkp7z"
     minSdk = 24
     targetSdk = 36
