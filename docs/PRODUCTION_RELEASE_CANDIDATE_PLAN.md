@@ -61,3 +61,20 @@ Status: preparation only. No Production Cloudflare resources have been created o
 - No Production D1 creation, Worker deployment, migration, bootstrap, or write is authorized by this preparation plan.
 - No Main Staging or Disposable data changes are in scope.
 - Production resource creation/deployment requires a separate explicit go-ahead after review of the candidate diff, tests, backup plan, and resource identities.
+
+
+## Worker and authorization audit — 2026-12-15
+
+Read-only review of the candidate branch source and test definitions:
+
+- `src/index.ts` gates health, readiness, and all API routes on `FANEVA_ENVIRONMENT === "staging"`. Readiness checks D1 connectivity and migrations `0001`–`0010`. Production support must be introduced deliberately; changing only the Wrangler variable would make the Worker unavailable.
+- `wrangler.toml` names the Staging Worker and Staging D1 binding. No Production binding is present.
+- Auth implementation binds sessions to an ACTIVE device and principal, checks device key version, enforces expiry/revocation, and uses signed device requests plus nonce replay protection.
+- Sync implementation derives store grants from server-side D1 records. It blocks VENDEUR product/customer/stock writes, limits customer-account changes and debt payments to ADMIN, and enforces both endpoint grants for transfers. Vendor event redaction removes product purchase price and credit-sale customer/debt fields.
+- The D1 integration suite contains explicit cases for credit sale atomicity, transfers, debt-payment ADMIN-only policy, per-store customer debt isolation, store-grant combinations, revoked/expired sessions, replay/idempotency, and mutation readback disclosure. The suite is separate from the default `npm test`; the repository's `npm run test:staging-deploy` includes both the standard suite and `test:business-d1`.
+- Tests and integration fixtures currently invoke the Worker with `FANEVA_ENVIRONMENT: "staging"`. They are useful authorization/ledger evidence, but do not yet exercise Production-mode routing/readiness.
+- The standalone Pull scope test currently has a narrow GERANT customer-account visibility case; broader role/store behavior is exercised in the D1 integration suite.
+
+### Next implementation boundary
+
+The next code change should be a small, reviewed Worker environment refactor plus environment-specific tests. It must preserve the current Staging behavior exactly, reject unknown environment values, and require a Production-only explicit configuration/binding. Do not create a Production D1 or Worker, deploy, run migrations, or bootstrap an ADMIN as part of that code change.
