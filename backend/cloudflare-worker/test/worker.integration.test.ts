@@ -200,12 +200,61 @@ describe("Worker read-only staging readiness", () => {
     expect(db.writeCalls).toBe(0);
   });
 
-  it("does not expose readiness outside staging", async () => {
+  it("exposes Production readiness only with the Production environment identity", async () => {
     const db = new FakeD1();
     const env = { DB: db, FANEVA_ENVIRONMENT: "production" } as unknown as Parameters<typeof worker.fetch>[1];
-    const response = await worker.fetch(new Request("https://staging.example.test/ready"), env);
-    expect(response.status).toBe(503);
-    expect(await response.json()).toEqual({ error: "STAGING_ENVIRONMENT_REQUIRED" });
+    const response = await worker.fetch(new Request("https://production.example.test/ready"), env);
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({
+      ok: true, service: "faneva-v2-production", environment: "production",
+      database: "ready", migrations: "verified", maintenanceMode: false,
+    });
+    expect(db.writeCalls).toBe(0);
+  });
+
+  it("uses a separate Disposable service identity and maintenance binding", async () => {
+    const db = new FakeD1();
+    const env = {
+      DB: db, FANEVA_ENVIRONMENT: "disposable",
+      FANEVA_STAGING_MAINTENANCE_MODE: "true",
+      FANEVA_DISPOSABLE_MAINTENANCE_MODE: "false",
+    } as unknown as Parameters<typeof worker.fetch>[1];
+    const response = await worker.fetch(new Request("https://disposable.example.test/health"), env);
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({
+      ok: true, service: "faneva-v2-disposable", environment: "disposable", maintenanceMode: false,
+    });
+    expect(db.writeCalls).toBe(0);
+  });
+
+  it("fails closed for missing or unsupported environment values", async () => {
+    for (const value of [undefined, "", "preview", "Production", " production "]) {
+      const db = new FakeD1();
+      const env = { DB: db, FANEVA_ENVIRONMENT: value } as unknown as Parameters<typeof worker.fetch>[1];
+      const response = await worker.fetch(new Request("https://unknown.example.test/ready"), env);
+      expect(response.status).toBe(503);
+      expect(await response.json()).toEqual({ error: "ENVIRONMENT_REQUIRED" });
+      expect(db.writeCalls).toBe(0);
+    }
+  });
+
+  it("fails closed on all Production routes while Production maintenance mode is enabled", async () => {
+    const db = new FakeD1();
+    const env = {
+      DB: db, FANEVA_ENVIRONMENT: "production",
+      FANEVA_STAGING_MAINTENANCE_MODE: "false",
+      FANEVA_PRODUCTION_MAINTENANCE_MODE: "true",
+    } as unknown as Parameters<typeof worker.fetch>[1];
+    const health = await worker.fetch(new Request("https://production.example.test/health"), env);
+    expect(health.status).toBe(200);
+    expect(await health.json()).toMatchObject({
+      service: "faneva-v2-production", environment: "production", maintenanceMode: true,
+    });
+    const blocked = await worker.fetch(new Request("https://production.example.test/v1/auth/login", {
+      method: "POST", headers: { "content-type": "application/json" }, body: "{}",
+    }), env);
+    expect(blocked.status).toBe(503);
+    expect(await blocked.json()).toEqual({ error: "PRODUCTION_MAINTENANCE_MODE" });
     expect(db.writeCalls).toBe(0);
   });
 
