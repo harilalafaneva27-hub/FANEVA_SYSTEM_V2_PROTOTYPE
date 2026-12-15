@@ -9,6 +9,7 @@ on:
       - audit/room3-corrections
       - feature/product-edit-delete
       - production-candidate-2026-12-15
+      - prepare-production-worker-isolation-2026-12-15
   pull_request:
     branches:
       - main
