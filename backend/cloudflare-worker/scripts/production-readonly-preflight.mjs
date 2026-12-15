@@ -37,10 +37,16 @@ async function request(path, token) {
   return body;
 }
 
+export function assertSelectOnly(sql) {
+  const normalized = String(sql).trim().replace(/;\s*$/, "");
+  assert.match(normalized, /^SELECT\b/i, "Only SELECT statements are permitted");
+  assert.ok(!normalized.includes(";"), "Multiple SQL statements are forbidden");
+  assert.doesNotMatch(normalized, /--|\b(INSERT|UPDATE|DELETE|REPLACE|DROP|ALTER|CREATE|TRUNCATE|VACUUM|ATTACH|DETACH|REINDEX|PRAGMA)\b/i,
+    "SQL mutation, DDL, comments and PRAGMA statements are forbidden");
+}
+
 async function select(sql, accountId, databaseId, token) {
-  assert.match(sql, /^SELECT\b/i);
-  assert.ok(!sql.includes(";"));
-  assert.doesNotMatch(sql, /--|\b(INSERT|UPDATE|DELETE|REPLACE|DROP|ALTER|CREATE|TRUNCATE|VACUUM|ATTACH|DETACH|REINDEX|PRAGMA)\b/i);
+  assertSelectOnly(sql);
   const response = await fetch(`${API}/accounts/${accountId}/d1/database/${databaseId}/query`, {
     method: "POST",
     signal: AbortSignal.timeout(20000),
