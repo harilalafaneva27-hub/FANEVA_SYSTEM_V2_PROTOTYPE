@@ -91,6 +91,9 @@ jobs:
           } >> "$GITHUB_ENV"
           echo "PRODUCTION_SIGNING_KEYSTORE=VERIFIED"
 
+      - name: Run Android unit tests
+        run: ./gradlew --no-daemon --console=plain :app:testDebugUnitTest
+
       - name: Build signed Production Release APK
         shell: bash
         env:
