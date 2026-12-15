@@ -1,0 +1,51 @@
+name: FANEVA V2 Production Read-Only Identity Preflight
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: faneva-v2-production-readonly-preflight
+  cancel-in-progress: false
+
+jobs:
+  production-readonly-preflight:
+    name: Verify isolated Production D1 and Worker identity (read-only)
+    if: github.ref == 'refs/heads/prepare-production-worker-isolation-2026-12-15'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: faneva-v2-production
+    defaults:
+      run:
+        working-directory: backend/cloudflare-worker
+    env:
+      CLOUDFLARE_ACCOUNT_ID: ${{ vars.FANEVA_V2_PRODUCTION_ACCOUNT_ID }}
+      FANEVA_V2_PRODUCTION_D1_ID: ${{ vars.FANEVA_V2_PRODUCTION_D1_ID }}
+      CLOUDFLARE_D1_READ_TOKEN: ${{ secrets.CLOUDFLARE_PRODUCTION_D1_READ_TOKEN }}
+      CLOUDFLARE_WORKER_READ_TOKEN: ${{ secrets.CLOUDFLARE_PRODUCTION_WORKER_READ_TOKEN }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Verify exact preparation branch and source SHA
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_REF_NAME" == "prepare-production-worker-isolation-2026-12-15" ]]
+          [[ "$(git rev-parse HEAD)" == "$GITHUB_SHA" ]]
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "22.21.1"
+      - name: Validate required Production read-only configuration
+        shell: bash
+        run: |
+          set -euo pipefail
+          : "${CLOUDFLARE_ACCOUNT_ID:?Missing Production account ID}"
+          : "${FANEVA_V2_PRODUCTION_D1_ID:?Missing Production D1 UUID}"
+          : "${CLOUDFLARE_D1_READ_TOKEN:?Missing Production D1 read-only token}"
+          : "${CLOUDFLARE_WORKER_READ_TOKEN:?Missing Production Worker read-only token}"
+      - name: Run Production identity, binding and migration read-only preflight
+        run: node scripts/production-readonly-preflight.mjs
