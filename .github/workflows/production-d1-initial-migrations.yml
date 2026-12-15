@@ -166,7 +166,7 @@ jobs:
           [[ "$actual" == "$expected" ]]
           python scripts/test-migrations.py
           python scripts/test_compare_d1_exports.py
-      - name: Re-verify Production D1 metadata immediately before first write
+      - name: Re-verify Production D1 identity and compare live D1 with encrypted empty backup
         shell: bash
         run: |
           set -euo pipefail
@@ -178,7 +178,23 @@ jobs:
             .success == true and .result.uuid == $id and
             .result.name == "faneva-v2-production-db"
           ' "$RUNNER_TEMP/production-d1-identity-final.json" >/dev/null
-          echo "PRODUCTION_D1_IDENTITY_RECHECK_BEFORE_WRITE=PASS"
+          python3 - "$PWD/wrangler.production.toml" "$PWD/.wrangler-production-precheck-$GITHUB_RUN_ID.toml" "$FANEVA_V2_PRODUCTION_D1_ID" <<'PY'
+          import pathlib,sys,uuid
+          source,target,database_id=sys.argv[1:]
+          if str(uuid.UUID(database_id)) != database_id:
+              raise SystemExit("Non-canonical Production D1 UUID")
+          content=pathlib.Path(source).read_text(encoding="utf-8")
+          placeholder='database_id = "REPLACE_WITH_VERIFIED_PRODUCTION_DATABASE_ID"'
+          if content.count(placeholder) != 1:
+              raise SystemExit("Expected exactly one Production D1 placeholder")
+          pathlib.Path(target).write_text(content.replace(placeholder,f'database_id = "{database_id}"'),encoding="utf-8")
+          PY
+          wrangler d1 export faneva-v2-production-db --remote \
+            --output "$RUNNER_TEMP/faneva-v2-production-live-before.sql" \
+            --config ".wrangler-production-precheck-$GITHUB_RUN_ID.toml"
+          test -s "$RUNNER_TEMP/faneva-v2-production-live-before.sql"
+          python scripts/compare_d1_exports.py "$RUNNER_TEMP/faneva-v2-production-backup.sql" "$RUNNER_TEMP/faneva-v2-production-live-before.sql"
+          echo "PRODUCTION_D1_LIVE_STATE_MATCHES_ENCRYPTED_EMPTY_BACKUP=PASS"
       - name: Render ephemeral Wrangler config with exact Production D1 UUID
         shell: bash
         run: |
@@ -202,7 +218,7 @@ jobs:
           set -euo pipefail
           wrangler d1 migrations apply faneva-v2-production-db --remote \
             --config ".wrangler-production-migrations-$GITHUB_RUN_ID.toml"
-      - name: Verify exact migration baseline and required schema objects
+      - name: Verify exact migration baseline and required schema from fresh remote export
         shell: bash
         run: |
           set -euo pipefail
@@ -217,26 +233,39 @@ jobs:
             ([.result[0].results[].name | sub("\\.sql$"; "")] | sort) ==
             ["0001_device_registry","0002_owner_bootstrap_sessions","0003_authoritative_business_ledger","0004_auth_credential_hardening","0005_store_attributed_customer_ledger","0006_security_audit_chain","0007_auth_password_hash_iterations","0008_customer_store_accounts","0009_sync_mutation_store_scope","0010_admin_device_recovery"]
           ' "$RUNNER_TEMP/production-migrations.json" >/dev/null
-          curl --fail --silent --show-error \
-            -H "Authorization: Bearer $CLOUDFLARE_D1_READ_TOKEN" \
-            -H "Content-Type: application/json" "$api" \
-            --data '{"sql":"SELECT name FROM sqlite_master WHERE type IN (\u0027table\u0027,\u0027view\u0027,\u0027trigger\u0027)"}' \
-            -o "$RUNNER_TEMP/production-schema.json"
-          jq -e '
-            .success == true and .result[0].success == true and
-            ([.result[0].results[].name] as $names |
-              all(["device_registry","owner_bootstrap","auth_principals","auth_sessions",
-                "auth_store_grants","sync_mutations","sync_events","sync_entity_versions",
-                "business_products","business_customers","business_stock","business_sales",
-                "business_sale_lines","business_customer_ledger","business_debt_payments",
-                "business_transfers","business_stock_movements","business_customer_balances",
-                "business_customer_store_accounts","business_customer_store_balances",
-                "admin_device_recovery_challenges","security_audit_head","security_audit_events",
-                "trg_sync_mutations_store_scope_immutable"][];
-                . as $required | $names | index($required) != null))
-          ' "$RUNNER_TEMP/production-schema.json" >/dev/null
-          echo "PRODUCTION_D1_MIGRATIONS_0001_TO_0010_VERIFIED=PASS"
-          echo "PRODUCTION_D1_REQUIRED_SCHEMA_VERIFIED=PASS"
+          wrangler d1 export faneva-v2-production-db --remote \
+            --output "$RUNNER_TEMP/faneva-v2-production-live-after.sql" \
+            --config ".wrangler-production-migrations-$GITHUB_RUN_ID.toml"
+          python - "$RUNNER_TEMP/faneva-v2-production-live-after.sql" <<'PY'
+          import sqlite3,sys
+          db=sqlite3.connect(":memory:")
+          with open(sys.argv[1],encoding="utf-8") as f:
+              db.executescript(f.read())
+          if db.execute("PRAGMA integrity_check").fetchone()[0] != "ok":
+              raise SystemExit("Production D1 export failed SQLite integrity_check")
+          expected=["0001_device_registry.sql","0002_owner_bootstrap_sessions.sql",
+            "0003_authoritative_business_ledger.sql","0004_auth_credential_hardening.sql",
+            "0005_store_attributed_customer_ledger.sql","0006_security_audit_chain.sql",
+            "0007_auth_password_hash_iterations.sql","0008_customer_store_accounts.sql",
+            "0009_sync_mutation_store_scope.sql","0010_admin_device_recovery.sql"]
+          actual=[r[0] for r in db.execute("SELECT name FROM d1_migrations ORDER BY name")]
+          if actual != expected:
+              raise SystemExit("Remote export migration ledger mismatch: "+repr(actual))
+          names={r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type IN ('table','view','trigger')")}
+          required={"device_registry","owner_bootstrap","auth_principals","auth_sessions",
+            "auth_store_grants","sync_mutations","sync_events","sync_entity_versions",
+            "business_products","business_customers","business_stock","business_sales",
+            "business_sale_lines","business_customer_ledger","business_debt_payments",
+            "business_transfers","business_stock_movements","business_customer_balances",
+            "business_customer_store_accounts","business_customer_store_balances",
+            "admin_device_recovery_challenges","security_audit_head","security_audit_events",
+            "trg_sync_mutations_store_scope_immutable"}
+          missing=required-names
+          if missing:
+              raise SystemExit("Production schema missing required objects: "+repr(sorted(missing)))
+          print("PRODUCTION_D1_MIGRATIONS_0001_TO_0010_VERIFIED=PASS")
+          print("PRODUCTION_D1_REQUIRED_SCHEMA_VERIFIED=PASS")
+          PY
       - name: Cleanup decrypted backup, passphrase and temporary files
         if: always()
         shell: bash
@@ -244,7 +273,7 @@ jobs:
           set -euo pipefail
           rm -f "$RUNNER_TEMP/faneva-v2-production-passphrase"
           rm -f "$RUNNER_TEMP/faneva-v2-production-backup.sql"
-          rm -f "$RUNNER_TEMP/production-migrations.json" "$RUNNER_TEMP/production-schema.json"
+          rm -f "$RUNNER_TEMP/production-migrations.json" "$RUNNER_TEMP/production-schema.json" "$RUNNER_TEMP/faneva-v2-production-live-before.sql" "$RUNNER_TEMP/faneva-v2-production-live-after.sql" "$PWD/.wrangler-production-precheck-$GITHUB_RUN_ID.toml"
           rm -f "$RUNNER_TEMP/production-d1-identity-final.json"
           rm -rf "$RUNNER_TEMP/faneva-v2-production-backup-artifact"
           rm -f "$PWD/.wrangler-production-migrations-$GITHUB_RUN_ID.toml"
