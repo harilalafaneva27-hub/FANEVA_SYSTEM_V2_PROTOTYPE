@@ -1,0 +1,250 @@
+name: FANEVA V2 Production D1 Initial Migrations (Protected)
+
+on:
+  workflow_dispatch:
+    inputs:
+      backup_run_id:
+        description: "Successful encrypted Production D1 backup run ID for this exact commit"
+        required: true
+        type: string
+      confirmation:
+        description: "Type INITIALIZE_FANEVA_V2_PRODUCTION_D1 exactly"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: faneva-v2-production-d1-initial-migrations
+  cancel-in-progress: false
+
+jobs:
+  initial-migrations:
+    name: Verify encrypted backup then apply reviewed migrations 0001-0010 to Production D1
+    if: github.ref == 'refs/heads/prepare-production-worker-isolation-2026-12-15'
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    environment: faneva-v2-production
+    defaults:
+      run:
+        working-directory: backend/cloudflare-worker
+    env:
+      CLOUDFLARE_ACCOUNT_ID: ${{ vars.FANEVA_V2_PRODUCTION_ACCOUNT_ID }}
+      FANEVA_V2_PRODUCTION_D1_ID: ${{ vars.FANEVA_V2_PRODUCTION_D1_ID }}
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_PRODUCTION_D1_MIGRATION_TOKEN }}
+      CLOUDFLARE_D1_READ_TOKEN: ${{ secrets.CLOUDFLARE_PRODUCTION_D1_READ_TOKEN }}
+      FANEVA_V2_PRODUCTION_BACKUP_PASSPHRASE: ${{ secrets.FANEVA_V2_PRODUCTION_BACKUP_PASSPHRASE }}
+      BACKUP_RUN_ID: ${{ inputs.backup_run_id }}
+      CONFIRMATION: ${{ inputs.confirmation }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Verify exact preparation branch and source SHA
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_REF_NAME" == "prepare-production-worker-isolation-2026-12-15" ]]
+          [[ "$(git rev-parse HEAD)" == "$GITHUB_SHA" ]]
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "22.21.1"
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: "3.12"
+      - name: Install migration and backup verification tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes gnupg jq
+          npm install --global wrangler@4.168.0
+      - name: Require exact confirmation, isolated identity and protected credentials
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$CONFIRMATION" == "INITIALIZE_FANEVA_V2_PRODUCTION_D1" ]] || {
+            echo "Typed Production initialization confirmation mismatch; no D1 write." >&2
+            exit 20
+          }
+          [[ "$BACKUP_RUN_ID" =~ ^[0-9]{8,20}$ ]]
+          [[ "$CLOUDFLARE_ACCOUNT_ID" == "b348dbb1c44604771fe12727de99b560" ]]
+          [[ "$FANEVA_V2_PRODUCTION_D1_ID" =~ ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$ ]]
+          [[ "$FANEVA_V2_PRODUCTION_D1_ID" != "60017657-0fd2-43c7-89d4-cad3be6ebaec" ]]
+          [[ "$FANEVA_V2_PRODUCTION_D1_ID" != "db0a27e3-898c-4116-8730-7bd1da0a1a10" ]]
+          : "${CLOUDFLARE_API_TOKEN:?Missing Production D1 migration token}"
+          : "${CLOUDFLARE_D1_READ_TOKEN:?Missing Production D1 read-only token}"
+          : "${FANEVA_V2_PRODUCTION_BACKUP_PASSPHRASE:?Missing Production backup passphrase}"
+          (( ${#FANEVA_V2_PRODUCTION_BACKUP_PASSPHRASE} >= 32 ))
+      - name: Verify selected backup run belongs to this exact commit and workflow
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          api="https://api.github.com/repos/$GITHUB_REPOSITORY"
+          curl --fail --silent --show-error \
+            -H "Authorization: Bearer $GH_TOKEN" \
+            -H "Accept: application/vnd.github+json" \
+            "$api/actions/runs/$BACKUP_RUN_ID" -o "$RUNNER_TEMP/production-backup-run.json"
+          jq -e --arg sha "$GITHUB_SHA" --arg branch "$GITHUB_REF_NAME" '
+            .head_sha == $sha and .head_branch == $branch and
+            .event == "workflow_dispatch" and .conclusion == "success" and
+            .path == ".github/workflows/production-d1-encrypted-backup.yml" and
+            (.created_at | fromdateiso8601 >= (now - 3600))
+          ' "$RUNNER_TEMP/production-backup-run.json" >/dev/null || {
+            echo "Backup must be successful, recent, Production-specific, and from this exact source SHA." >&2
+            exit 21
+          }
+      - name: Download the selected encrypted Production backup
+        uses: actions/download-artifact@v4
+        with:
+          name: faneva-v2-production-d1-encrypted-backup-${{ inputs.backup_run_id }}
+          run-id: ${{ inputs.backup_run_id }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          repository: ${{ github.repository }}
+          path: ${{ runner.temp }}/faneva-v2-production-backup-artifact
+      - name: Verify artifact identity, checksum and AES256 decryption
+        shell: bash
+        run: |
+          set -euo pipefail
+          backup_dir="$RUNNER_TEMP/faneva-v2-production-backup-artifact"
+          passfile="$RUNNER_TEMP/faneva-v2-production-passphrase"
+          decrypted="$RUNNER_TEMP/faneva-v2-production-backup.sql"
+          umask 077
+          expected="$(printf '%s\n' 'faneva-v2-production-db.sql.gpg' 'IDENTITY.txt' 'SHA256SUMS' | sort)"
+          actual="$(find "$backup_dir" -maxdepth 1 -type f -printf '%f\n' | sort)"
+          [[ "$actual" == "$expected" ]]
+          grep -Fxq "D1_BACKUP_NAME=faneva-v2-production-db" "$backup_dir/IDENTITY.txt"
+          grep -Fxq "D1_BACKUP_ID=$FANEVA_V2_PRODUCTION_D1_ID" "$backup_dir/IDENTITY.txt"
+          grep -Fxq "ENCRYPTION=GPG_AES256" "$backup_dir/IDENTITY.txt"
+          grep -Fxq "SOURCE_SHA=$GITHUB_SHA" "$backup_dir/IDENTITY.txt"
+          (cd "$backup_dir" && sha256sum --check SHA256SUMS)
+          printf '%s' "$FANEVA_V2_PRODUCTION_BACKUP_PASSPHRASE" > "$passfile"
+          gpg --batch --yes --no-tty --pinentry-mode loopback \
+            --passphrase-file "$passfile" --decrypt --output "$decrypted" \
+            "$backup_dir/faneva-v2-production-db.sql.gpg"
+          test -s "$decrypted"
+          echo "PRODUCTION_BACKUP_IDENTITY_CHECKSUM_AND_DECRYPTION=PASS"
+      - name: Prove backup is a genuinely empty fresh D1 before initialization
+        shell: bash
+        run: |
+          set -euo pipefail
+          python - "$RUNNER_TEMP/faneva-v2-production-backup.sql" <<'PY'
+          import sqlite3,sys
+          db=sqlite3.connect(":memory:")
+          db.execute("PRAGMA foreign_keys=ON")
+          with open(sys.argv[1],encoding="utf-8") as f:
+              db.executescript(f.read())
+          if db.execute("PRAGMA integrity_check").fetchone()[0] != "ok":
+              raise SystemExit("Encrypted baseline backup failed SQLite integrity_check")
+          user_tables=[r[0] for r in db.execute(
+              "SELECT name FROM sqlite_master WHERE type='table' "
+              "AND name NOT LIKE 'sqlite_%' AND name NOT LIKE '_cf_%' ORDER BY name")]
+          if user_tables:
+              raise SystemExit("Production D1 is not empty; initial-migration workflow refuses to run: "+repr(user_tables))
+          print("PRODUCTION_D1_EMPTY_BASELINE_BACKUP=PASS")
+          print("PRODUCTION_D1_BACKUP_INTEGRITY=PASS")
+          PY
+      - name: Verify exact ten reviewed migration files and run migration tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          expected="$(printf '%s\n' \
+            0001_device_registry.sql \
+            0002_owner_bootstrap_sessions.sql \
+            0003_authoritative_business_ledger.sql \
+            0004_auth_credential_hardening.sql \
+            0005_store_attributed_customer_ledger.sql \
+            0006_security_audit_chain.sql \
+            0007_auth_password_hash_iterations.sql \
+            0008_customer_store_accounts.sql \
+            0009_sync_mutation_store_scope.sql \
+            0010_admin_device_recovery.sql | sort)"
+          actual="$(find migrations -maxdepth 1 -type f -name '*.sql' -printf '%f\n' | sort)"
+          [[ "$actual" == "$expected" ]]
+          python scripts/test-migrations.py
+          python scripts/test_compare_d1_exports.py
+      - name: Re-verify Production D1 metadata immediately before first write
+        shell: bash
+        run: |
+          set -euo pipefail
+          status="$(curl --silent --show-error -o "$RUNNER_TEMP/production-d1-identity-final.json" -w '%{http_code}' \
+            -H "Authorization: Bearer $CLOUDFLARE_D1_READ_TOKEN" \
+            "https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID/d1/database/$FANEVA_V2_PRODUCTION_D1_ID")"
+          [[ "$status" == "200" ]]
+          jq -e --arg id "$FANEVA_V2_PRODUCTION_D1_ID" '
+            .success == true and .result.uuid == $id and
+            .result.name == "faneva-v2-production-db"
+          ' "$RUNNER_TEMP/production-d1-identity-final.json" >/dev/null
+          echo "PRODUCTION_D1_IDENTITY_RECHECK_BEFORE_WRITE=PASS"
+      - name: Render ephemeral Wrangler config with exact Production D1 UUID
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - "$PWD/wrangler.production.toml" "$PWD/.wrangler-production-migrations-$GITHUB_RUN_ID.toml" "$FANEVA_V2_PRODUCTION_D1_ID" <<'PY'
+          import pathlib,sys,uuid
+          source,target,database_id=sys.argv[1:]
+          if str(uuid.UUID(database_id)) != database_id:
+              raise SystemExit("Non-canonical Production D1 UUID")
+          content=pathlib.Path(source).read_text(encoding="utf-8")
+          placeholder='database_id = "REPLACE_WITH_VERIFIED_PRODUCTION_DATABASE_ID"'
+          if content.count(placeholder) != 1:
+              raise SystemExit("Expected exactly one Production D1 placeholder")
+          rendered=content.replace(placeholder,f'database_id = "{database_id}"')
+          if 'FANEVA_PRODUCTION_MAINTENANCE_MODE = "true"' not in rendered:
+              raise SystemExit("Production Worker maintenance mode must remain true")
+          pathlib.Path(target).write_text(rendered,encoding="utf-8")
+          PY
+      - name: Apply initial Production D1 migrations 0001-0010
+        run: |
+          set -euo pipefail
+          wrangler d1 migrations apply faneva-v2-production-db --remote \
+            --config ".wrangler-production-migrations-$GITHUB_RUN_ID.toml"
+      - name: Verify exact migration baseline and required schema objects
+        shell: bash
+        run: |
+          set -euo pipefail
+          api="https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID/d1/database/$FANEVA_V2_PRODUCTION_D1_ID/query"
+          curl --fail --silent --show-error \
+            -H "Authorization: Bearer $CLOUDFLARE_D1_READ_TOKEN" \
+            -H "Content-Type: application/json" "$api" \
+            --data '{"sql":"SELECT name FROM d1_migrations ORDER BY name"}' \
+            -o "$RUNNER_TEMP/production-migrations.json"
+          jq -e '
+            .success == true and .result[0].success == true and
+            ([.result[0].results[].name | sub("\\.sql$"; "")] | sort) ==
+            ["0001_device_registry","0002_owner_bootstrap_sessions","0003_authoritative_business_ledger","0004_auth_credential_hardening","0005_store_attributed_customer_ledger","0006_security_audit_chain","0007_auth_password_hash_iterations","0008_customer_store_accounts","0009_sync_mutation_store_scope","0010_admin_device_recovery"]
+          ' "$RUNNER_TEMP/production-migrations.json" >/dev/null
+          curl --fail --silent --show-error \
+            -H "Authorization: Bearer $CLOUDFLARE_D1_READ_TOKEN" \
+            -H "Content-Type: application/json" "$api" \
+            --data '{"sql":"SELECT name FROM sqlite_master WHERE type IN (\u0027table\u0027,\u0027view\u0027,\u0027trigger\u0027)"}' \
+            -o "$RUNNER_TEMP/production-schema.json"
+          jq -e '
+            .success == true and .result[0].success == true and
+            ([.result[0].results[].name] as $names |
+              all(["device_registry","owner_bootstrap","auth_principals","auth_sessions",
+                "auth_store_grants","sync_mutations","sync_events","sync_entity_versions",
+                "business_products","business_customers","business_stock","business_sales",
+                "business_sale_lines","business_customer_ledger","business_debt_payments",
+                "business_transfers","business_stock_movements","business_customer_balances",
+                "business_customer_store_accounts","business_customer_store_balances",
+                "admin_device_recovery_challenges","security_audit_head","security_audit_events",
+                "trg_sync_mutations_store_scope_immutable"][];
+                . as $required | $names | index($required) != null))
+          ' "$RUNNER_TEMP/production-schema.json" >/dev/null
+          echo "PRODUCTION_D1_MIGRATIONS_0001_TO_0010_VERIFIED=PASS"
+          echo "PRODUCTION_D1_REQUIRED_SCHEMA_VERIFIED=PASS"
+      - name: Cleanup decrypted backup, passphrase and temporary files
+        if: always()
+        shell: bash
+        run: |
+          set -euo pipefail
+          rm -f "$RUNNER_TEMP/faneva-v2-production-passphrase"
+          rm -f "$RUNNER_TEMP/faneva-v2-production-backup.sql"
+          rm -f "$RUNNER_TEMP/production-migrations.json" "$RUNNER_TEMP/production-schema.json"
+          rm -f "$RUNNER_TEMP/production-d1-identity-final.json"
+          rm -rf "$RUNNER_TEMP/faneva-v2-production-backup-artifact"
+          rm -f "$PWD/.wrangler-production-migrations-$GITHUB_RUN_ID.toml"
