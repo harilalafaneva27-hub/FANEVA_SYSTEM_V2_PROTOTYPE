@@ -939,6 +939,13 @@ class FanevaRepository(
     }
 
     suspend fun resetDatabase(): Result<Unit> {
+        // Worker-enabled builds must never seed local demo fixtures: they could be
+        // uploaded as if they were authoritative business records on first sync.
+        if (com.example.BuildConfig.WORKER_SYNC_ENABLED) {
+            return Result.failure(
+                IllegalStateException("DEMO_RESET_DISABLED_FOR_WORKER_BUILDS")
+            )
+        }
         val hasUserData = database.productDao().countAll() > 0 ||
             database.customerDao().countAll() > 0 ||
             database.saleDao().countAll() > 0 ||
