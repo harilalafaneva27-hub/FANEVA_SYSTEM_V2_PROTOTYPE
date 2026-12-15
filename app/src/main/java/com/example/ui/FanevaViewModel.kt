@@ -1,5 +1,7 @@
 package com.example.ui
 
+import com.example.BuildConfig
+
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.data.local.entity.*
@@ -613,6 +615,10 @@ class FanevaViewModel(
     fun runDisposableConflictRejectedProbe(
         onComplete: (Result<DisposableSyncProbeResult>) -> Unit,
     ) {
+        if (BuildConfig.IS_PRODUCTION_BUILD) {
+            onComplete(Result.failure(IllegalStateException("DISPOSABLE_PROBE_DISABLED_IN_PRODUCTION")))
+            return
+        }
         val session = (_authState.value as? AuthUiState.SignedIn)?.session
         if (session == null || session.role != UserRole.ADMIN) {
             onComplete(Result.failure(IllegalStateException("DISPOSABLE_PROBE_ADMIN_REQUIRED")))
@@ -763,12 +769,14 @@ class FanevaViewModel(
     }
 
     fun updateStagingUrl(url: String) {
+        if (BuildConfig.IS_PRODUCTION_BUILD) return
         viewModelScope.launch {
             syncRepository.setStagingUrl(url)
         }
     }
 
     fun resetDemoData() {
+        if (BuildConfig.IS_PRODUCTION_BUILD) return
         viewModelScope.launch {
             fanevaRepository.resetDatabase()
             clearCart()
