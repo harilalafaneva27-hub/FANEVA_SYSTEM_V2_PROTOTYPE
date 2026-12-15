@@ -118,3 +118,29 @@ A first isolated runtime change has been committed on `production-candidate-2026
 Verification update — GitHub Actions run #49431289154 (workflow run #785) completed with conclusion SUCCESS on this candidate branch. The `worker-security` job passed all listed steps, including TypeScript typecheck, Worker unit/integration tests, D1-backed business handler integration tests, Disposable runner safety tests, migration/export comparison tests, and business migration regression tests. This is CI evidence for the candidate commit; it is not a Production deployment, Production D1 validation, Android Release build, signed APK, or live Production smoke test.
 
 No Wrangler configuration, Cloudflare resource, D1 database, migration, ADMIN bootstrap, or deployment was changed or executed by this work.
+
+
+## Android Production isolation audit — 2026-12-15
+
+Read-only audit of the Android candidate identified these release blockers:
+
+- The app currently has one Android build configuration; there is no dedicated Production product flavor or immutable Production origin.
+- `SettingsScreen.kt` exposes editable Staging Worker URL, Disposable conflict/rejection diagnostics, Disposable Room fixture readback, and demo reset UI.
+- `FanevaViewModel.kt` exposes the corresponding Staging URL update, Disposable probe, and demo reset methods.
+- `MainActivity.kt` builds Worker auth and sync clients from `BuildConfig.WORKER_BASE_URL`; Production must provide one fixed HTTPS origin and must not inherit a Staging/Disposable property.
+- `FanevaDatabaseCallback` seeds demo records only when Worker sync is disabled, which is the intended first-install distinction. However, the explicit repository reset method previously lacked the same Worker-build guard.
+
+### Safety hardening committed
+
+- `FanevaRepository.resetDatabase()` now refuses to seed demo fixtures whenever `BuildConfig.WORKER_SYNC_ENABLED` is true, returning `DEMO_RESET_DISABLED_FOR_WORKER_BUILDS`. This is a defensive repository-level guard, not merely a UI hide.
+- The standard Android build workflow now includes `production-candidate-2026-12-15` in its push trigger so Android tests/builds can run on this candidate branch.
+
+### Remaining Android release gates
+
+1. Add a distinct Production build configuration that accepts only a separately supplied Production HTTPS origin and rejects Staging/Disposable hosts. Until the Production Worker hostname exists, Release must fail closed rather than fall back.
+2. Remove Staging URL editing, Disposable probe/readback, and demo reset controls from the Production UI and make their entry points unreachable from Production.
+3. Add tests for Production origin validation and demo-seed/reset prohibition.
+4. Build `assembleRelease` with a persistent protected signing key; verify APK signer certificate, SHA-256, package/version metadata, and update compatibility.
+5. Run the Android candidate workflow and inspect its actual job results. A Worker CI pass does not substitute for Android CI.
+
+No Production Worker/D1 was created, configured, migrated, bootstrapped, or deployed. Main Staging, Disposable, and V1 remain outside scope.
