@@ -199,145 +199,37 @@ class SyncRepositoryImpl(
 
     override suspend fun triggerSync(): SyncPushResult {
         val cursor = syncCursorDao.getCursor() ?: SyncCursorEntity()
+        val pendingCount = pendingSyncDao.getPendingOperationsSnapshot().count {
+            it.status in setOf("PENDING", "FAILED", "CONFLICT", "REJECTED")
+        }
         if (!workerSyncEnabled) {
             return SyncPushResult.ServerNotConfigured(
-                pendingSyncDao.getPendingOperationsSnapshot().count {
-                    it.status in setOf("PENDING", "FAILED", "CONFLICT", "REJECTED")
-                },
+                pendingCount,
                 "Worker sync disabled by build configuration; no remote request is permitted."
             )
         }
-        // Once the production Worker v1 engine is installed, never fall back to
-        // the legacy unsigned protocol-v2 client.
-        if (workerV1Sync != null) {
-            val session = workerSession ?: return SyncPushResult.PartialError(
-                0,
-                pendingSyncDao.getPendingOperationsSnapshot().count {
-                    it.status in setOf("PENDING", "FAILED", "CONFLICT", "REJECTED")
-                },
-                "WORKER_SESSION_REQUIRED"
-            )
-            val origin = cursor.stagingApiUrl.trim().ifBlank { workerBaseUrl.trim() }
-            if (origin.isBlank()) return SyncPushResult.ServerNotConfigured(
-                pendingSyncDao.getPendingOperationsSnapshot().count {
-                    it.status in setOf("PENDING", "FAILED", "CONFLICT", "REJECTED")
-                },
-                "Origine HTTPS Worker non configurée."
-            )
-            return workerV1Sync.sync(origin, session)
-        }
-        pendingSyncDao.recoverAbandonedSyncingOperations()
-        val pending = pendingSyncDao.getPendingOperationsSnapshot()
-            .filter { it.status == "PENDING" || it.status == "FAILED" }
-        if (pending.isEmpty()) {
-            return SyncPushResult.Success(countSynced = 0, updatedCursor = cursor.lastCursor)
-        }
-        if (!cursor.isSimulatedOnline) {
-            return SyncPushResult.Offline(
-                pendingCount = pending.size,
-                reason = "Mode hors-ligne actif. Aucune synchronisation serveur n'a été annoncée."
-            )
-        }
-        val url = cursor.stagingApiUrl.trim()
-        if (url.isBlank()) {
-            return SyncPushResult.ServerNotConfigured(
-                pendingCount = pending.size,
-                reason = "Serveur non configuré : les opérations restent dans l'outbox."
-            )
-        }
 
-        pending.forEach { pendingSyncDao.updateOperation(it.copy(status = "SYNCING")) }
-        val request = SyncBatchRequest(
-            deviceId = deviceId,
-            fromCursor = cursor.lastCursor,
-            operations = pending.map {
-                SyncOperationPayload(
-                    mutationId = it.mutationId,
-                    entityType = it.entityType,
-                    action = it.action,
-                    idempotencyKey = it.idempotencyKey,
-                    payloadJson = it.payloadJson,
-                    clientTimestamp = it.createdAt
-                )
-            }
+        // Production and normal V2 operation must use the authenticated, device-signed
+        // Worker protocol v1 engine. Never fall back to the legacy unsigned protocol v2.
+        val engine = workerV1Sync ?: return SyncPushResult.ServerNotConfigured(
+            pendingCount,
+            "Authenticated Worker v1 engine is not configured; legacy unsigned protocol v2 is disabled."
         )
-
-        val response = try {
-            httpClient.push(url, request)
-        } catch (error: Throwable) {
-            pending.forEach {
-                pendingSyncDao.updateOperation(
-                    it.copy(
-                        status = "FAILED",
-                        retryCount = it.retryCount + 1,
-                        lastError = error.message ?: "Erreur réseau inconnue"
-                    )
-                )
-            }
-            return SyncPushResult.PartialError(0, pending.size, error.message ?: "Erreur réseau")
-        }
-
-        val pendingIds = pending.map { it.mutationId }.toSet()
-        val acknowledged = response.acknowledgedMutationIds.toSet()
-        val rejected = response.rejectedMutationIds.keys
-        val invalidAcks = (acknowledged + rejected).minus(pendingIds)
-        if (invalidAcks.isNotEmpty()) {
-            pending.forEach {
-                pendingSyncDao.updateOperation(
-                    it.copy(
-                        status = "FAILED",
-                        retryCount = it.retryCount + 1,
-                        lastError = "Réponse serveur incohérente : ACK inconnu."
-                    )
-                )
-            }
-            return SyncPushResult.PartialError(0, pending.size, "Réponse serveur incohérente : ACK inconnu.")
-        }
-
-        val now = System.currentTimeMillis()
-        var synced = 0
-        var failed = 0
-        pending.forEach { operation ->
-            when {
-                operation.mutationId in acknowledged -> {
-                    pendingSyncDao.updateOperation(operation.copy(status = "SYNCED", syncedAt = now, lastError = null))
-                    synced++
-                }
-                operation.mutationId in rejected -> {
-                    pendingSyncDao.updateOperation(
-                        operation.copy(
-                            status = "FAILED",
-                            retryCount = operation.retryCount + 1,
-                            lastError = response.rejectedMutationIds[operation.mutationId]
-                        )
-                    )
-                    failed++
-                }
-                else -> {
-                    pendingSyncDao.updateOperation(
-                        operation.copy(
-                            status = "FAILED",
-                            retryCount = operation.retryCount + 1,
-                            lastError = "Aucun ACK reçu pour cette opération."
-                        )
-                    )
-                    failed++
-                }
-            }
-        }
-
-        val allAcknowledged = failed == 0 && synced == pending.size && response.isSuccess
-        val updatedCursor = if (allAcknowledged && response.nextCursor != null && response.nextCursor >= cursor.lastCursor) {
-            syncCursorDao.saveCursor(cursor.copy(lastCursor = response.nextCursor, lastSyncTimestamp = now))
-            response.nextCursor
-        } else {
-            cursor.lastCursor
-        }
-        return if (failed == 0 && response.isSuccess) {
-            SyncPushResult.Success(synced, updatedCursor)
-        } else {
-            SyncPushResult.PartialError(synced, failed, response.serverMessage ?: "Certaines opérations n'ont pas été acquittées.")
-        }
+        val session = workerSession ?: return SyncPushResult.PartialError(
+            0,
+            pendingCount,
+            "WORKER_SESSION_REQUIRED"
+        )
+        val origin = cursor.stagingApiUrl.trim().ifBlank { workerBaseUrl.trim() }
+        if (origin.isBlank()) return SyncPushResult.ServerNotConfigured(
+            pendingCount,
+            "Origine HTTPS Worker non configurée."
+        )
+        if (!cursor.isSimulatedOnline) return SyncPushResult.Offline(
+            pendingCount,
+            "Mode hors-ligne actif. Aucune synchronisation serveur n'a été tentée."
+        )
+        return engine.sync(origin, session)
     }
 
     override suspend fun runDisposableConflictRejectedProbe(): DisposableSyncProbeResult {
