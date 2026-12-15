@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { validateProductionIdentity, assertExactProductionMigrations, assertSelectOnly, EXPECTED_MIGRATIONS } from "./production-readonly-preflight.mjs";
+import { validateProductionIdentity, assertExactProductionMigrations, assertSelectOnly, assertProductionWorkerBindings, EXPECTED_MIGRATIONS } from "./production-readonly-preflight.mjs";
 
 const accountId = "b348dbb1c44604771fe12727de99b560";
 const validId = "11111111-2222-4333-8444-555555555555";
@@ -36,4 +36,20 @@ test("Production D1 preflight permits SELECT only and rejects every mutation or 
   ]) {
     assert.throws(() => assertSelectOnly(sql), undefined, sql);
   }
+});
+
+
+test("Production Worker must bind the exact Production D1 and stay in maintenance mode", () => {
+  const databaseId = "11111111-2222-4333-8444-555555555555";
+  const bindings = [
+    { type: "d1", name: "DB", id: databaseId },
+    { type: "plain_text", name: "FANEVA_ENVIRONMENT", text: "production" },
+    { type: "plain_text", name: "FANEVA_PRODUCTION_MAINTENANCE_MODE", text: "true" },
+  ];
+  assert.doesNotThrow(() => assertProductionWorkerBindings(bindings, databaseId));
+  assert.throws(() => assertProductionWorkerBindings(bindings, "99999999-2222-4333-8444-555555555555"));
+  assert.throws(() => assertProductionWorkerBindings(bindings.map(binding =>
+    binding.name === "FANEVA_ENVIRONMENT" ? { ...binding, text: "staging" } : binding), databaseId));
+  assert.throws(() => assertProductionWorkerBindings(bindings.map(binding =>
+    binding.name === "FANEVA_PRODUCTION_MAINTENANCE_MODE" ? { ...binding, text: "false" } : binding), databaseId));
 });
