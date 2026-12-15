@@ -78,3 +78,29 @@ Read-only review of the candidate branch source and test definitions:
 ### Next implementation boundary
 
 The next code change should be a small, reviewed Worker environment refactor plus environment-specific tests. It must preserve the current Staging behavior exactly, reject unknown environment values, and require a Production-only explicit configuration/binding. Do not create a Production D1 or Worker, deploy, run migrations, or bootstrap an ADMIN as part of that code change.
+
+## Follow-up source audit — 2026-12-15
+
+### Worker runtime and tests
+- `src/index.ts` rejects every non-`staging` environment with `STAGING_ENVIRONMENT_REQUIRED` (HTTP 503), including `production`.
+- `/health` and `/ready` return staging-specific service names and error codes. Readiness currently requires migrations `0001`–`0010`.
+- `test/worker.integration.test.ts` explicitly asserts that `FANEVA_ENVIRONMENT=production` is rejected. A Production refactor therefore requires replacing the staging-only contract with explicit, tested environment configuration; do not simply change the variable value.
+- Worker tests already cover signed device requests, replay prevention, auth/session state, migration readiness, sync scope/readback, vendor redaction, business mutation validation, transfer store grants, and ADMIN-only debt payment. Extend with Production-specific route/configuration and full role/store matrix tests.
+
+### Disposable workflow caveat
+- `.github/workflows/disposable-worker-sync-preview.yml` derives its generated Wrangler config from `wrangler.toml`, changing Worker name and D1 name/UUID but not overriding `FANEVA_ENVIRONMENT = "staging"`.
+- Disposable runtime success therefore proves isolated Worker/D1 connectivity and staging-mode behavior, not Production-mode behavior.
+
+### Android release blockers
+- `app/build.gradle.kts` currently defines a single application configuration and reads the Worker origin from generic Gradle property/environment variables. It validates HTTPS and explicit sync opt-in, but does not pin a Production origin.
+- `SettingsScreen.kt` exposes editable Staging Worker URL, Disposable diagnostic actions, Room fixture readback, and demo reset UI. These must not ship in the Production variant.
+- `FanevaViewModel.kt` retains Staging URL mutation, Disposable probe, and demo reset entry points. Production build must make these paths unreachable or compile them out, not merely hide buttons.
+- Disposable APK workflow builds `assembleDebug`, signs with a debug key (possibly temporary), and warns that it may not update a previously installed APK. Production requires `assembleRelease`, a stable protected signing key, signature verification, artifact SHA-256, and install/update verification.
+
+### Next implementation gates (pre-deployment only)
+1. Design explicit Worker environment configuration for staging/disposable/production, with strict fail-closed validation and environment-specific service identifiers, readiness responses, maintenance flags, and D1 migration checks.
+2. Add tests proving environment mismatch, missing/invalid Production config, and forbidden cross-environment bindings fail closed.
+3. Add an Android Production build variant with immutable HTTPS API origin; exclude Staging URL editing, Disposable probes/readback, demo reset, and demo seeding from that variant.
+4. Add Production release workflow that runs Worker and Android test suites, builds signed Release APK, verifies signing certificate and APK hash, and uploads a protected artifact.
+5. Define a new empty Production D1 schema rollout, backup/restore and rollback plan. No Production resources, migrations, bootstrap, data writes, or deployment until separately approved.
+
