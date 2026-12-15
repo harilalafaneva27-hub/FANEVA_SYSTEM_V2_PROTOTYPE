@@ -65,6 +65,7 @@ class WorkerAuthTransport(
         val builder = Request.Builder()
             .url(baseUrl + path)
             .header("Accept", "application/json")
+            .header("User-Agent", WorkerHttpHeaders.USER_AGENT)
             .header("X-Faneva-Device-Id", proof.deviceId)
             .header("X-Faneva-Timestamp", proof.timestamp)
             .header("X-Faneva-Nonce", proof.nonce)
