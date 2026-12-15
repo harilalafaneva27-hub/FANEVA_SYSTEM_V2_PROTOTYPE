@@ -37,6 +37,7 @@ jobs:
           DEBUG_KEYSTORE_BASE64: ${{ secrets.ANDROID_DEBUG_KEYSTORE_BASE64 }}
           DEBUG_STORE_PASSWORD: ${{ secrets.ANDROID_DEBUG_STORE_PASSWORD }}
           DEBUG_KEY_PASSWORD: ${{ secrets.ANDROID_DEBUG_KEY_PASSWORD }}
+          DEBUG_KEY_ALIAS: ${{ secrets.ANDROID_DEBUG_KEY_ALIAS }}
         run: |
           set -euo pipefail
           python3 - <<'PY'
@@ -52,7 +53,7 @@ jobs:
               sys.exit("Staging, Disposable, Preview and placeholder hosts are forbidden.")
           for key in ("DEBUG_KEYSTORE_BASE64", "DEBUG_STORE_PASSWORD", "DEBUG_KEY_PASSWORD", "DEBUG_KEY_ALIAS"):
               if not os.environ.get(key):
-                  sys.exit("Missing required Production signing secret: " + key.replace("RELEASE_", "ANDROID_RELEASE_"))
+                  sys.exit("Missing required existing persistent signing secret: " + key)
           print("PRODUCTION_RELEASE_INPUTS=VALID")
           PY
 
