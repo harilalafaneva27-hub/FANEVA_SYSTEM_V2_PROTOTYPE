@@ -104,3 +104,17 @@ The next code change should be a small, reviewed Worker environment refactor plu
 4. Add Production release workflow that runs Worker and Android test suites, builds signed Release APK, verifies signing certificate and APK hash, and uploads a protected artifact.
 5. Define a new empty Production D1 schema rollout, backup/restore and rollback plan. No Production resources, migrations, bootstrap, data writes, or deployment until separately approved.
 
+## Production runtime implementation progress — 2026-12-15
+
+A first isolated runtime change has been committed on `production-candidate-2026-12-15`:
+
+- Worker runtime now recognizes only the exact environment values `staging`, `disposable`, and `production`; unknown/missing values fail closed before route handling.
+- Health/readiness responses use the selected environment identity.
+- Maintenance flags are separate per environment: `FANEVA_STAGING_MAINTENANCE_MODE`, `FANEVA_DISPOSABLE_MAINTENANCE_MODE`, and `FANEVA_PRODUCTION_MAINTENANCE_MODE`.
+- The existing Staging response identifiers and maintenance behavior are retained.
+- Integration tests now cover Production readiness identity, Disposable identity, unsupported/missing environment values, and Production maintenance blocking.
+- The Worker security-test workflow includes the candidate branch in its push trigger.
+
+Important verification status: these changes are committed but have **not yet been executed by GitHub Actions**. The commit-run lookup returned no runs and the commit has no reported status checks. Do not treat this as a passing build or test result. Before any Production resource is created, the candidate must pass Worker typecheck, unit/integration tests, business D1 integration tests, and a separate environment-binding isolation review.
+
+No Wrangler configuration, Cloudflare resource, D1 database, migration, ADMIN bootstrap, or deployment was changed or executed by this work.
