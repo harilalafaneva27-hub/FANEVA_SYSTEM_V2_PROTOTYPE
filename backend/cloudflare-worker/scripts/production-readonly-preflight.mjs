@@ -24,6 +24,18 @@ export function assertExactProductionMigrations(names) {
     "Production D1 must have exactly the reviewed contiguous migration baseline 0001-0010");
 }
 
+export function assertProductionWorkerBindings(bindings, databaseId) {
+  const d1 = bindings.filter(binding =>
+    binding.type === "d1" && binding.name === "DB" && binding.id === databaseId);
+  assert.equal(d1.length, 1, "Production Worker DB binding must point to the exact Production D1");
+  const environment = bindings.filter(binding =>
+    binding.type === "plain_text" && binding.name === "FANEVA_ENVIRONMENT" && binding.text === "production");
+  assert.equal(environment.length, 1, "Production Worker environment variable must equal production");
+  const maintenance = bindings.filter(binding =>
+    binding.type === "plain_text" && binding.name === "FANEVA_PRODUCTION_MAINTENANCE_MODE" && binding.text === "true");
+  assert.equal(maintenance.length, 1, "Production Worker maintenance mode must remain enabled");
+}
+
 async function request(path, token) {
   const response = await fetch(API + path, {
     signal: AbortSignal.timeout(20000),
@@ -78,9 +90,7 @@ export async function runProductionReadonlyPreflight(env = process.env) {
     "Expected Production Worker does not exist");
 
   const settings = await request(`/accounts/${accountId}/workers/scripts/${encodeURIComponent(EXPECTED_WORKER)}/settings`, workerToken);
-  const bindings = (settings.result?.bindings ?? []).filter(binding =>
-    binding.type === "d1" && binding.name === "DB" && binding.id === databaseId);
-  assert.equal(bindings.length, 1, "Production Worker DB binding must point to the exact Production D1");
+  assertProductionWorkerBindings(settings.result?.bindings ?? [], databaseId);
 
   const migrations = await select("SELECT name FROM d1_migrations ORDER BY name", accountId, databaseId, d1Token);
   assertExactProductionMigrations(migrations.map(row => row.name));
