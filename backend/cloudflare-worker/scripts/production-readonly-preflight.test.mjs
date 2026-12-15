@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { validateProductionIdentity, assertExactProductionMigrations, EXPECTED_MIGRATIONS } from "./production-readonly-preflight.mjs";
+import { validateProductionIdentity, assertExactProductionMigrations, assertSelectOnly, EXPECTED_MIGRATIONS } from "./production-readonly-preflight.mjs";
 
 const accountId = "b348dbb1c44604771fe12727de99b560";
 const validId = "11111111-2222-4333-8444-555555555555";
@@ -18,4 +18,22 @@ test("Production preflight requires the exact ordered migration baseline 0001-00
   assert.doesNotThrow(() => assertExactProductionMigrations(EXPECTED_MIGRATIONS.map(name => name + ".sql")));
   assert.throws(() => assertExactProductionMigrations(EXPECTED_MIGRATIONS.slice(0, 9)));
   assert.throws(() => assertExactProductionMigrations([...EXPECTED_MIGRATIONS, "0011_unreviewed"]));
+});
+
+
+test("Production D1 preflight permits SELECT only and rejects every mutation or multi-statement query", () => {
+  assert.doesNotThrow(() => assertSelectOnly("SELECT name FROM d1_migrations ORDER BY name"));
+  assert.doesNotThrow(() => assertSelectOnly(" SELECT name FROM d1_migrations; "));
+  for (const sql of [
+    "INSERT INTO t VALUES (1)",
+    "UPDATE t SET x=1",
+    "DELETE FROM t",
+    "DROP TABLE t",
+    "ALTER TABLE t ADD COLUMN x TEXT",
+    "PRAGMA table_info(t)",
+    "SELECT 1; DELETE FROM t",
+    "SELECT 1 -- comment",
+  ]) {
+    assert.throws(() => assertSelectOnly(sql), undefined, sql);
+  }
 });
