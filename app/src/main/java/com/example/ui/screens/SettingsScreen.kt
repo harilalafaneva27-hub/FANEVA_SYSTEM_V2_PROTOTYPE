@@ -15,6 +15,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.BuildConfig
 import com.example.domain.model.StoreId
 import com.example.domain.model.UserRole
 import com.example.ui.FanevaViewModel
@@ -156,6 +157,8 @@ fun SettingsScreen(
                 }
             }
 
+            // Production builds do not expose mutable Staging URLs or Disposable diagnostics.
+            if (!BuildConfig.IS_PRODUCTION_BUILD) {
             // 3. Staging API Configuration for Cloudflare Workers
             item {
                 Card(
@@ -324,6 +327,8 @@ fun SettingsScreen(
                 }
             }
 
+            }
+
             // 6. Reliability & Architecture Guidelines
             item {
                 Card(
@@ -344,6 +349,7 @@ fun SettingsScreen(
                 }
             }
 
+            if (!BuildConfig.IS_PRODUCTION_BUILD) {
             // 7. Reset Demo Data Button
             item {
                 Button(
@@ -357,10 +363,11 @@ fun SettingsScreen(
                     Text("Réinitialiser les données de démonstration")
                 }
             }
+            }
         }
     }
 
-    if (showResetDialog) {
+    if (!BuildConfig.IS_PRODUCTION_BUILD && showResetDialog) {
         AlertDialog(
             onDismissRequest = { showResetDialog = false },
             title = { Text("Réinitialisation") },
