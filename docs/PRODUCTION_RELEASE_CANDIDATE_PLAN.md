@@ -115,6 +115,6 @@ A first isolated runtime change has been committed on `production-candidate-2026
 - Integration tests now cover Production readiness identity, Disposable identity, unsupported/missing environment values, and Production maintenance blocking.
 - The Worker security-test workflow includes the candidate branch in its push trigger.
 
-Important verification status: these changes are committed but have **not yet been executed by GitHub Actions**. The commit-run lookup returned no runs and the commit has no reported status checks. Do not treat this as a passing build or test result. Before any Production resource is created, the candidate must pass Worker typecheck, unit/integration tests, business D1 integration tests, and a separate environment-binding isolation review.
+Verification update — GitHub Actions run #49431289154 (workflow run #785) completed with conclusion SUCCESS on this candidate branch. The `worker-security` job passed all listed steps, including TypeScript typecheck, Worker unit/integration tests, D1-backed business handler integration tests, Disposable runner safety tests, migration/export comparison tests, and business migration regression tests. This is CI evidence for the candidate commit; it is not a Production deployment, Production D1 validation, Android Release build, signed APK, or live Production smoke test.
 
 No Wrangler configuration, Cloudflare resource, D1 database, migration, ADMIN bootstrap, or deployment was changed or executed by this work.
