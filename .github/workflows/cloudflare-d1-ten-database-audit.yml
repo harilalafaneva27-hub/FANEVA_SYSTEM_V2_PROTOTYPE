@@ -1,6 +1,9 @@
 name: Cloudflare All 10 D1 Databases Audit (Read-only)
 
 on:
+  push:
+    branches:
+      - audit/cloudflare-all-10-d1-readonly-2026-12-16
   workflow_dispatch:
 
 permissions:
@@ -11,9 +14,32 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  validate:
+    name: Validate the read-only audit workflow and embedded script
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "22.21.1"
+      - name: Check embedded JavaScript syntax and read-only guards
+        shell: bash
+        run: |
+          set -euo pipefail
+          awk '/^          node --input-type=module <<.NODE./ {capture=1; next} /^          NODE$/ && capture {exit} capture {sub(/^          /, ""); print}' .github/workflows/cloudflare-d1-ten-database-audit.yml > "$RUNNER_TEMP/d1-audit-script.mjs"
+          test -s "$RUNNER_TEMP/d1-audit-script.mjs"
+          node --check "$RUNNER_TEMP/d1-audit-script.mjs"
+          test "$(grep -cE '^    \["faneva-v2-' "$RUNNER_TEMP/d1-audit-script.mjs")" -eq 10
+          ! grep -Eiq 'method: "(PUT|PATCH|DELETE)"|/d1/database/.*/(export|import)|wrangler deploy|DROP TABLE|DELETE FROM|INSERT INTO|UPDATE ' "$RUNNER_TEMP/d1-audit-script.mjs"
+          echo "Embedded script syntax and read-only static guards: PASS"
+
   audit:
     name: Audit exact ten D1 databases without changing them
-    if: github.ref == 'refs/heads/audit/cloudflare-all-10-d1-readonly-2026-12-16'
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/audit/cloudflare-all-10-d1-readonly-2026-12-16'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     environment: faneva-v2-production
