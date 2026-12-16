@@ -103,7 +103,7 @@ jobs:
           const response = await fetch(endpoint, {method:"POST",headers:{authorization:`Bearer ${token}`,"content-type":"application/json"},body:JSON.stringify({sql:"SELECT name FROM d1_migrations ORDER BY name",params:[]})});
           const body = await response.json();
           if (!response.ok || body.success !== true || body.result?.length !== 1 || body.result[0].success !== true) throw new Error("Production D1 read-only migration query failed");
-          const actual = (body.result[0].results ?? []).map(row => String(row.name).replace(/\\.sql$/i, ""));
+          const actual = (body.result[0].results ?? []).map(row => String(row.name).replace(/\.sql$/i, ""));
           if (JSON.stringify(actual) !== JSON.stringify(expected)) throw new Error("Production D1 migration baseline is not exactly 0001-0010");
           console.log("PRODUCTION_D1_IDENTITY_AND_MIGRATIONS=PASS (SELECT only)");
           NODE
