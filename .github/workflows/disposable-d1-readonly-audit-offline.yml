@@ -9,6 +9,9 @@ on:
       - ".github/workflows/disposable-d1-readonly-audit-offline.yml"
       - ".github/workflows/disposable-staging-d1-live.yml"
       - ".github/workflows/disposable-preview-health-only.yml"
+      - ".github/workflows/disposable-three-zero-ref-d1-deep-readonly-audit.yml"
+      - "backend/cloudflare-worker/scripts/audit-three-zero-ref-disposable-d1-readonly.mjs"
+      - "backend/cloudflare-worker/scripts/audit-three-zero-ref-disposable-d1-readonly.test.mjs"
       - "backend/cloudflare-worker/scripts/audit-disposable-d1-orphan-readonly.mjs"
       - "backend/cloudflare-worker/scripts/audit-disposable-d1-orphan-readonly.test.mjs"
       - "backend/cloudflare-worker/scripts/disposable-staging-d1-live-runner.mjs"
@@ -53,6 +56,8 @@ jobs:
         run: |
           node --check scripts/audit-disposable-46154399479-readonly.mjs
           node --check scripts/audit-disposable-46154399479-readonly.test.mjs
+          node --check scripts/audit-three-zero-ref-disposable-d1-readonly.mjs
+          node --check scripts/audit-three-zero-ref-disposable-d1-readonly.test.mjs
           node --check scripts/disposable-staging-d1-live-runner.mjs
           node --check scripts/disposable-staging-d1-live-runner.test.mjs
           node --check scripts/disposable-preview-health-only-runner.mjs
@@ -67,6 +72,7 @@ jobs:
         run: |
           node --test backend/cloudflare-worker/scripts/audit-disposable-d1-orphan-readonly.test.mjs
           node --test backend/cloudflare-worker/scripts/audit-disposable-46154399479-readonly.test.mjs
+          node --test backend/cloudflare-worker/scripts/audit-three-zero-ref-disposable-d1-readonly.test.mjs
       - name: Verify round-trip runner pin and source files
         shell: bash
         run: |
