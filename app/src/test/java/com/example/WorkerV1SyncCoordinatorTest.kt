@@ -270,6 +270,99 @@ class WorkerV1SyncCoordinatorTest {
         assertEquals(100L, db.syncCursorDao().getCursor()!!.lastCursor)
     }
 
+    @Test fun completed_bootstrap_repairs_missing_customer_identity_before_pull() = runBlocking {
+        seedPullIdentity()
+        db.syncCursorDao().saveCursor(SyncCursorEntity(lastCursor = 51L, bootstrapCompleted = true))
+
+        val customerServerId = "abababab-abab-4bab-8bab-abababababab"
+        val customer = JSONObject()
+            .put("customer_id", customerServerId)
+            .put("display_name", "Bootstrap customer")
+            .put("phone", "")
+            .put("address", "")
+            .put("credit_limit_mga", 0)
+            .put("version", 1)
+            .put("updated_at", 1800000000)
+            .put("store_id", "A1")
+            .put("account_status", "ACTIVE")
+            .put("account_version", 1)
+        val snapshot = JSONObject()
+            .put("products", JSONArray())
+            .put("customers", JSONArray().put(customer))
+            .put("stocks", JSONArray())
+
+        var bootstrapCalls = 0
+        var pullSawCustomerIdentity = false
+        val push = object : WorkerV1PushGateway {
+            override suspend fun pushWithVersions(
+                url: String,
+                operations: List<PendingSyncOperationEntity>,
+                expectedVersions: Map<String, Long>
+            ) = WorkerV1PushGateway.Outcome(
+                appliedKeys = emptySet(),
+                rejected = emptyMap(),
+                nextCursor = 0L
+            )
+            override suspend fun push(
+                url: String,
+                operations: List<PendingSyncOperationEntity>
+            ) = error("Expected version-aware push")
+        }
+        val read = object : WorkerV1ReadGateway {
+            override suspend fun bootstrap(
+                baseUrl: String,
+                storeId: String?
+            ): WorkerV1ReadGateway.BootstrapSnapshot {
+                bootstrapCalls++
+                return WorkerV1ReadGateway.BootstrapSnapshot(
+                    products = emptyList(),
+                    customers = listOf(customer),
+                    stocks = emptyList(),
+                    cursor = 60L,
+                    storeIds = listOf("A1"),
+                    raw = JSONObject().put("snapshot", snapshot)
+                )
+            }
+            override suspend fun pull(
+                baseUrl: String,
+                afterCursor: Long,
+                limit: Int,
+                storeId: String?,
+                throughCursor: Long?
+            ): WorkerV1ReadGateway.PullPage {
+                pullSawCustomerIdentity =
+                    db.remoteEntityIdentityDao().getByServerId(
+                        RemoteEntityIdentityEntity.CUSTOMER,
+                        customerServerId
+                    ) != null
+                return WorkerV1ReadGateway.PullPage(
+                    events = emptyList(),
+                    nextCursor = 60L,
+                    highWatermark = 60L,
+                    hasMore = false,
+                    raw = JSONObject()
+                )
+            }
+        }
+        val coordinator = WorkerV1SyncCoordinator(
+            context = ApplicationProvider.getApplicationContext(),
+            database = db,
+            configuredBaseUrl = "https://worker.example.test",
+            pushTransport = push,
+            readTransport = read
+        )
+
+        val result = coordinator.sync("https://worker.example.test", session())
+
+        val success = result as? SyncPushResult.Success
+            ?: throw AssertionError("Expected repaired bootstrap and pull, got $result")
+        assertEquals(1, bootstrapCalls)
+        assertTrue("Customer identity must exist before Pull begins", pullSawCustomerIdentity)
+        assertEquals(60L, success.updatedCursor)
+        assertEquals(60L, db.syncCursorDao().getCursor()!!.lastCursor)
+        assertTrue(db.syncCursorDao().getCursor()!!.bootstrapCompleted)
+    }
+
     @Test fun first_bootstrap_keeps_cursor_at_zero_so_pull_replays_history() = runBlocking {
         db.syncCursorDao().saveCursor(SyncCursorEntity(lastCursor = 0L))
         val productServerId = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
