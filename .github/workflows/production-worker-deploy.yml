@@ -1,0 +1,134 @@
+name: FANEVA V2 Production Worker Deploy (Maintenance Only)
+
+on:
+  workflow_dispatch:
+    inputs:
+      migration_run_id:
+        description: "Successful Production initial-migrations run ID for this exact commit"
+        required: true
+        type: string
+      confirmation:
+        description: Type DEPLOY_FANEVA_V2_PRODUCTION_WORKER_MAINTENANCE to deploy with maintenance mode ON
+        required: true
+        type: string
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: faneva-v2-production-worker-deploy
+  cancel-in-progress: false
+
+jobs:
+  deploy-production-worker:
+    if: github.ref == 'refs/heads/prepare-production-worker-isolation-2026-12-15' && inputs.confirmation == 'DEPLOY_FANEVA_V2_PRODUCTION_WORKER_MAINTENANCE'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    environment: faneva-v2-production
+    steps:
+      - name: Checkout exact source commit
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Verify exact preparation branch and source SHA
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_REF_NAME" == "prepare-production-worker-isolation-2026-12-15" ]]
+          [[ "$(git rev-parse HEAD)" == "$GITHUB_SHA" ]]
+      - name: Require successful Production D1 initialization for this exact commit
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          MIGRATION_RUN_ID: ${{ inputs.migration_run_id }}
+        run: |
+          set -euo pipefail
+          [[ "$MIGRATION_RUN_ID" =~ ^[0-9]{8,20}$ ]]
+          api="https://api.github.com/repos/$GITHUB_REPOSITORY"
+          curl --fail --silent --show-error \
+            -H "Authorization: Bearer $GH_TOKEN" \
+            -H "Accept: application/vnd.github+json" \
+            "$api/actions/runs/$MIGRATION_RUN_ID" -o "$RUNNER_TEMP/production-migration-run.json"
+          jq -e --arg sha "$GITHUB_SHA" --arg branch "$GITHUB_REF_NAME" '
+            .head_sha == $sha and .head_branch == $branch and
+            .event == "workflow_dispatch" and .conclusion == "success" and
+            .path == ".github/workflows/production-d1-initial-migrations.yml"
+          ' "$RUNNER_TEMP/production-migration-run.json" >/dev/null || {
+            echo "Worker deployment requires successful initial migrations from this exact source SHA." >&2
+            exit 22
+          }
+      - name: Setup Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "22.21.1"
+      - name: Install pinned Wrangler
+        working-directory: backend/cloudflare-worker
+        run: npm ci
+      - name: Validate exact Production identity and maintenance configuration
+        env:
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.FANEVA_V2_PRODUCTION_ACCOUNT_ID }}
+          PRODUCTION_D1_ID: ${{ vars.FANEVA_V2_PRODUCTION_D1_ID }}
+        run: |
+          set -euo pipefail
+          test "$CLOUDFLARE_ACCOUNT_ID" = "b348dbb1c44604771fe12727de99b560"
+          [[ "$PRODUCTION_D1_ID" =~ ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$ ]]
+          test "$PRODUCTION_D1_ID" != "60017657-0fd2-43c7-89d4-cad3be6ebaec"
+          test "$PRODUCTION_D1_ID" != "db0a27e3-898c-4116-8730-7bd1da0a1a10"
+          grep -q '^workers_dev = true$' backend/cloudflare-worker/wrangler.production.toml
+          grep -q '^preview_urls = false$' backend/cloudflare-worker/wrangler.production.toml
+          grep -q '^FANEVA_PRODUCTION_MAINTENANCE_MODE = "true"$' backend/cloudflare-worker/wrangler.production.toml
+      - name: Render isolated Wrangler config with verified D1 UUID
+        env:
+          PRODUCTION_D1_ID: ${{ vars.FANEVA_V2_PRODUCTION_D1_ID }}
+        run: |
+          set -euo pipefail
+          sed "s/REPLACE_WITH_VERIFIED_PRODUCTION_DATABASE_ID/$PRODUCTION_D1_ID/" backend/cloudflare-worker/wrangler.production.toml > "backend/cloudflare-worker/wrangler.production.generated.toml"
+          ! grep -q 'REPLACE_WITH_VERIFIED' "backend/cloudflare-worker/wrangler.production.generated.toml"
+      - name: Verify Production D1 identity and completed migration baseline (read-only)
+        env:
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.FANEVA_V2_PRODUCTION_ACCOUNT_ID }}
+          PRODUCTION_D1_ID: ${{ vars.FANEVA_V2_PRODUCTION_D1_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_PRODUCTION_D1_READ_TOKEN }}
+        run: |
+          set -euo pipefail
+          test -n "$CLOUDFLARE_API_TOKEN"
+          node --input-type=module <<'NODE'
+          const account = process.env.CLOUDFLARE_ACCOUNT_ID;
+          const database = process.env.PRODUCTION_D1_ID;
+          const token = process.env.CLOUDFLARE_API_TOKEN;
+          const expected = ["0001_device_registry","0002_owner_bootstrap_sessions","0003_authoritative_business_ledger","0004_auth_credential_hardening","0005_store_attributed_customer_ledger","0006_security_audit_chain","0007_auth_password_hash_iterations","0008_customer_store_accounts","0009_sync_mutation_store_scope","0010_admin_device_recovery"];
+          const endpoint = `https://api.cloudflare.com/client/v4/accounts/${account}/d1/database/${database}/query`;
+          const response = await fetch(endpoint, {method:"POST",headers:{authorization:`Bearer ${token}`,"content-type":"application/json"},body:JSON.stringify({sql:"SELECT name FROM d1_migrations ORDER BY name",params:[]})});
+          const body = await response.json();
+          if (!response.ok || body.success !== true || body.result?.length !== 1 || body.result[0].success !== true) throw new Error("Production D1 read-only migration query failed");
+          const actual = (body.result[0].results ?? []).map(row => String(row.name).replace(/\.sql$/i, ""));
+          if (JSON.stringify(actual) !== JSON.stringify(expected)) throw new Error("Production D1 migration baseline is not exactly 0001-0010");
+          console.log("PRODUCTION_D1_IDENTITY_AND_MIGRATIONS=PASS (SELECT only)");
+          NODE
+      - name: Deploy Production Worker in maintenance mode
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_PRODUCTION_WORKER_DEPLOY_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.FANEVA_V2_PRODUCTION_ACCOUNT_ID }}
+        working-directory: backend/cloudflare-worker
+        run: |
+          set -euo pipefail
+          test -n "$CLOUDFLARE_API_TOKEN"
+          npx wrangler deploy --config wrangler.production.generated.toml
+      - name: Verify deployed Worker and D1 bindings (read-only)
+        working-directory: backend/cloudflare-worker
+        env:
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.FANEVA_V2_PRODUCTION_ACCOUNT_ID }}
+          FANEVA_V2_PRODUCTION_D1_ID: ${{ vars.FANEVA_V2_PRODUCTION_D1_ID }}
+          CLOUDFLARE_D1_READ_TOKEN: ${{ secrets.CLOUDFLARE_PRODUCTION_D1_READ_TOKEN }}
+          CLOUDFLARE_WORKER_READ_TOKEN: ${{ secrets.CLOUDFLARE_PRODUCTION_WORKER_READ_TOKEN }}
+        run: node scripts/production-readonly-preflight.mjs
+      - name: Cleanup generated Wrangler config
+        if: always()
+        shell: bash
+        run: rm -f backend/cloudflare-worker/wrangler.production.generated.toml "$RUNNER_TEMP/production-migration-run.json"
+      - name: Record deployment URL for read-only verification
+        if: success()
+        run: |
+          echo "Production Worker deployment and read-only identity/binding preflight completed with maintenance mode ON. Live activation remains separately gated." >> "$GITHUB_STEP_SUMMARY"
