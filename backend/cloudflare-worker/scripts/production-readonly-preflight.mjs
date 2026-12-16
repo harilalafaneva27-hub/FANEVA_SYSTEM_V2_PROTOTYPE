@@ -4,6 +4,7 @@ const API = "https://api.cloudflare.com/client/v4";
 const EXPECTED_ACCOUNT_ID = "b348dbb1c44604771fe12727de99b560";
 const EXPECTED_DB_NAME = "faneva-v2-production-db";
 const EXPECTED_WORKER = "faneva-v2-production-api";
+const EXPECTED_WORKER_ORIGIN = "https://faneva-v2-production-api.fanyaina29.workers.dev";
 export const EXPECTED_MIGRATIONS = [
   "0001_device_registry", "0002_owner_bootstrap_sessions",
   "0003_authoritative_business_ledger", "0004_auth_credential_hardening",
@@ -34,6 +35,19 @@ export function assertProductionWorkerBindings(bindings, databaseId) {
   const maintenance = bindings.filter(binding =>
     binding.type === "plain_text" && binding.name === "FANEVA_PRODUCTION_MAINTENANCE_MODE" && binding.text === "true");
   assert.equal(maintenance.length, 1, "Production Worker maintenance mode must remain enabled");
+}
+
+export function assertProductionRuntimeResponses(health, ready) {
+  assert.equal(health?.ok, true, "Production /health must return ok=true");
+  assert.equal(health?.service, "faneva-v2-production", "Production /health service identity mismatch");
+  assert.equal(health?.environment, "production", "Production /health environment mismatch");
+  assert.equal(health?.maintenanceMode, true, "Production /health must confirm maintenance mode");
+  assert.equal(ready?.ok, true, "Production /ready must return ok=true");
+  assert.equal(ready?.service, "faneva-v2-production", "Production /ready service identity mismatch");
+  assert.equal(ready?.environment, "production", "Production /ready environment mismatch");
+  assert.equal(ready?.database, "ready", "Production D1 readiness check failed");
+  assert.equal(ready?.migrations, "verified", "Production migration readiness check failed");
+  assert.equal(ready?.maintenanceMode, true, "Production /ready must confirm maintenance mode");
 }
 
 async function request(path, token) {
@@ -94,6 +108,14 @@ export async function runProductionReadonlyPreflight(env = process.env) {
 
   const migrations = await select("SELECT name FROM d1_migrations ORDER BY name", accountId, databaseId, d1Token);
   assertExactProductionMigrations(migrations.map(row => row.name));
+
+  const runtimeResponse = await fetch(EXPECTED_WORKER_ORIGIN + "/health", { signal: AbortSignal.timeout(20000) });
+  assert.ok(runtimeResponse.ok, "Production Worker /health endpoint is not reachable");
+  const health = await runtimeResponse.json();
+  const readinessResponse = await fetch(EXPECTED_WORKER_ORIGIN + "/ready", { signal: AbortSignal.timeout(20000) });
+  assert.ok(readinessResponse.ok, "Production Worker /ready endpoint is not ready");
+  const ready = await readinessResponse.json();
+  assertProductionRuntimeResponses(health, ready);
 
   const result = {
     status: "READ_ONLY_PREFLIGHT_PASS",
