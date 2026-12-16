@@ -1,0 +1,161 @@
+name: FANEVA V2 Three Disposable D1 Usage and Audit History (Read-Only)
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: faneva-v2-three-disposable-d1-usage-history
+  cancel-in-progress: false
+
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: faneva-v2-audit-readonly
+    env:
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_USAGE_AUDIT_READ_TOKEN }}
+      CLOUDFLARE_ACCOUNT_ID: b348dbb1c44604771fe12727de99b560
+    steps:
+      - name: Enforce isolated audit branch and read-only credential
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "${GITHUB_REF_NAME}" = "audit/three-disposable-d1-usage-history-2026-12-16"
+          test -n "$CLOUDFLARE_API_TOKEN"
+          test "$CLOUDFLARE_ACCOUNT_ID" = "b348dbb1c44604771fe12727de99b560"
+          echo "Dedicated audit branch and scoped token present."
+
+      - name: Query D1 usage and resource audit history (read-only)
+        shell: bash
+        run: |
+          set -euo pipefail
+          node <<'NODE'
+          const fs = require('node:fs');
+          const account = process.env.CLOUDFLARE_ACCOUNT_ID;
+          const token = process.env.CLOUDFLARE_API_TOKEN;
+          const api = 'https://api.cloudflare.com/client/v4';
+          const candidates = [
+            { name: 'faneva-v2-disposable-20261128-test02', id: '81760fc4-8540-4bb9-baf6-81c2a7f4237c' },
+            { name: 'faneva-v2-disposable-46070296564-1', id: '0bdd3a3c-aa2b-4bf5-ad54-6f9cb92de467' },
+            { name: 'faneva-v2-disposable-46055147554-1', id: '398245e4-8540-4bb9-baf6-81c2a7f4237c' },
+          ];
+          async function get(path) {
+            const response = await fetch(api + path, {
+              headers: { authorization: 'Bearer ' + token, accept: 'application/json' },
+              signal: AbortSignal.timeout(25000),
+            });
+            const body = await response.json().catch(() => ({}));
+            if (!response.ok || body.success !== true) {
+              const codes = (body.errors || []).map(x => x.code || 'unknown').join(',');
+              throw new Error('Cloudflare read API failed: HTTP ' + response.status + ' codes=' + (codes || 'unknown'));
+            }
+            return body;
+          }
+          const now = new Date();
+          const usageStart = new Date(now.getTime() - 31 * 86400000).toISOString();
+          const usageEnd = now.toISOString();
+          const auditStart = new Date(now);
+          auditStart.setUTCMonth(auditStart.getUTCMonth() - 18);
+          const auditStartText = auditStart.toISOString();
+          const auditEndText = now.toISOString();
+          const report = {
+            generatedAt: now.toISOString(),
+            accountId: account,
+            mode: 'READ_ONLY',
+            windows: { d1Usage: { since: usageStart, until: usageEnd, maxDays: 31 }, resourceAudit: { since: auditStartText, before: auditEndText, maxMonths: 18 } },
+            candidates: [],
+            writes: 0,
+            migrationsApplied: 0,
+            workersDeployed: 0,
+            deletionDecision: 'NOT_AUTHORIZED_BY_THIS_AUDIT',
+          };
+          for (const db of candidates) {
+            const usagePath = '/accounts/' + account + '/d1/insights/databases?order_by=queries&since=' +
+              encodeURIComponent(usageStart) + '&until=' + encodeURIComponent(usageEnd) + '&database_id=' + encodeURIComponent(db.id);
+            const usage = await get(usagePath);
+            const matchingUsage = (usage.result || []).filter(x => x.database_id === db.id);
+            let cursor = null;
+            let pages = 0;
+            let auditEvents = [];
+            do {
+              const params = new URLSearchParams({
+                since: auditStartText,
+                before: auditEndText,
+                resource_id: db.id,
+                limit: '1000',
+                direction: 'asc',
+              });
+              if (cursor) params.set('cursor', cursor);
+              const logs = await get('/accounts/' + account + '/logs/audit?' + params.toString());
+              const rows = logs.result || [];
+              auditEvents.push(...rows.map(x => ({
+                time: x.action?.time || null,
+                actionType: x.action?.type || null,
+                actionDescription: x.action?.description || null,
+                actionResult: x.action?.result || null,
+                resourceId: x.resource?.id || null,
+                resourceProduct: x.resource?.product || null,
+                resourceType: x.resource?.type || null,
+                method: x.raw?.method || null,
+                statusCode: x.raw?.status_code ?? null,
+                requestPath: x.raw?.uri || null,
+                actorType: x.actor?.type || null,
+                actorContext: x.actor?.context || null,
+              })));
+              cursor = logs.result_info?.cursor || null;
+              pages++;
+              if (pages > 100) throw new Error('Audit pagination safety cap reached; refusing incomplete report');
+              if (!rows.length) cursor = null;
+            } while (cursor);
+            report.candidates.push({
+              name: db.name,
+              databaseId: db.id,
+              d1UsageWindow: { since: usageStart, until: usageEnd },
+              d1Usage: matchingUsage.map(x => ({
+                queries: x.queries ?? 0,
+                rowsRead: x.rows_read ?? 0,
+                rowsWritten: x.rows_written ?? 0,
+                reportedDatabaseName: x.database_name ?? null,
+              })),
+              auditWindow: { since: auditStartText, before: auditEndText },
+              auditEventCount: auditEvents.length,
+              auditEvents,
+              assessment: matchingUsage.length || auditEvents.length
+                ? 'HISTORICAL_ACTIVITY_FOUND_REVIEW_BEFORE_RETIREMENT'
+                : 'NO_ACTIVITY_IN_AVAILABLE_WINDOWS_NOT_PROOF_OF_NO_EXTERNAL_DEPENDENCY',
+            });
+          }
+          fs.writeFileSync('three-disposable-d1-usage-history.json', JSON.stringify(report, null, 2) + '\n');
+          const summary = [
+            '# FANEVA V2 — three disposable D1 usage/history audit',
+            '',
+            '- Read-only API calls only; no SQL, writes, migrations, deployments, or deletions.',
+            '- D1 usage window: last 31 days (Cloudflare D1 analytics retention).',
+            '- Resource audit window: last 18 months (Cloudflare Audit Logs v2 retention).',
+            '',
+            '| D1 | Queries (31d) | Rows read | Rows written | Audit events (18mo) | Assessment |',
+            '|---|---:|---:|---:|---:|---|',
+            ...report.candidates.map(x => {
+              const u = x.d1Usage.reduce((a, b) => ({ q: a.q + b.queries, r: a.r + b.rowsRead, w: a.w + b.rowsWritten }), { q: 0, r: 0, w: 0 });
+              return '| ' + x.name + ' | ' + u.q + ' | ' + u.r + ' | ' + u.w + ' | ' + x.auditEventCount + ' | ' + x.assessment + ' |';
+            }),
+            '',
+            'No activity in these retention windows does not rule out older usage, external consumers, cached credentials, or dependencies outside Cloudflare audit coverage.',
+            'No deletion decision is made.',
+          ].join('\n');
+          fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, summary + '\n');
+          console.log('D1_USAGE_AUDIT=PASS');
+          console.log('CANDIDATES=' + report.candidates.length);
+          console.log('D1_WRITES=0 MIGRATIONS=0 WORKER_DEPLOYMENTS=0 DELETIONS=0');
+          NODE
+
+      - name: Upload redacted usage/history report
+        uses: actions/upload-artifact@v4
+        with:
+          name: faneva-v2-three-disposable-d1-usage-history-readonly
+          path: three-disposable-d1-usage-history.json
+          if-no-files-found: error
+          retention-days: 7
