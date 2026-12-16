@@ -123,6 +123,8 @@ export async function runProductionReadonlyPreflight(env = process.env) {
     databaseName: EXPECTED_DB_NAME,
     databaseId,
     workerName: EXPECTED_WORKER,
+    workerOrigin: EXPECTED_WORKER_ORIGIN,
+    runtime: { health: "PASS", readiness: "PASS", maintenanceMode: true },
     d1Binding: "DB",
     migrations: EXPECTED_MIGRATIONS,
     safety: { mode: "READ_ONLY", rowsWritten: 0, migrationsApplied: false, workerDeployed: false, resourcesCreated: false },
