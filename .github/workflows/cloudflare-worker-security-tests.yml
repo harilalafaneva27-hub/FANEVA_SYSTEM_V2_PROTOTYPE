@@ -8,12 +8,15 @@ on:
       - feature/owner-device-approval-audit-chain-20261125
       - feature/product-edit-delete
       - production-candidate-2026-12-15
+      - prepare-production-worker-isolation-2026-12-15
       - safety/disposable-46154399479-encrypted-backup
       - safety/disposable-46154399479-runner-preflight
   pull_request:
     branches:
       - main
       - feature/product-edit-delete
+      - production-candidate-2026-12-15
+      - prepare-production-worker-isolation-2026-12-15
     paths:
       - "backend/cloudflare-worker/**"
       - ".github/workflows/cloudflare-worker-security-tests.yml"
@@ -21,7 +24,12 @@ on:
       - ".github/workflows/staging-d1-apply-migrations.yml"
       - ".github/workflows/staging-d1-backup.yml"
       - ".github/workflows/staging-worker-deploy.yml"
+      - ".github/workflows/production-readonly-preflight.yml"
       - ".github/workflows/staging-worker-recovery-window.yml"
+      - ".github/workflows/production-d1-encrypted-backup.yml"
+      - ".github/workflows/production-d1-initial-migrations.yml"
+      - ".github/workflows/production-d1-create.yml"
+      - ".github/workflows/production-worker-deploy.yml"
 
 permissions:
   contents: read
@@ -42,7 +50,7 @@ jobs:
       - name: Validate protected staging workflow YAML and shell scripts
         shell: bash
         run: |
-          ruby - ../../.github/workflows/staging-d1-apply-migrations.yml ../../.github/workflows/staging-d1-backup.yml ../../.github/workflows/staging-worker-deploy.yml ../../.github/workflows/disposable-staging-d1-live.yml ../../.github/workflows/disposable-preview-health-only.yml ../../.github/workflows/argon2id-single-request-smoke.yml ../../.github/workflows/disposable-d1-current-readonly-audit.yml ../../.github/workflows/disposable-46154399479-d1-backup.yml ../../.github/workflows/cloudflare-staging-access-check.yml ../../.github/workflows/staging-d1-readonly-preflight.yml ../../.github/workflows/disposable-d1-append-only-roundtrip.yml ../../.github/workflows/staging-worker-recovery-window.yml <<'RUBY'
+          ruby - ../../.github/workflows/staging-d1-apply-migrations.yml ../../.github/workflows/staging-d1-backup.yml ../../.github/workflows/staging-worker-deploy.yml ../../.github/workflows/disposable-staging-d1-live.yml ../../.github/workflows/disposable-preview-health-only.yml ../../.github/workflows/argon2id-single-request-smoke.yml ../../.github/workflows/disposable-d1-current-readonly-audit.yml ../../.github/workflows/disposable-46154399479-d1-backup.yml ../../.github/workflows/cloudflare-staging-access-check.yml ../../.github/workflows/staging-d1-readonly-preflight.yml ../../.github/workflows/disposable-d1-append-only-roundtrip.yml ../../.github/workflows/staging-worker-recovery-window.yml ../../.github/workflows/production-readonly-preflight.yml ../../.github/workflows/production-d1-encrypted-backup.yml ../../.github/workflows/production-d1-initial-migrations.yml ../../.github/workflows/production-d1-create.yml ../../.github/workflows/production-worker-deploy.yml <<'RUBY'
           require "yaml"
           require "open3"
           ARGV.each do |file|
@@ -62,6 +70,8 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: "22"
+      - name: Production D1 create, backup, migration and Worker deployment guard regression tests
+        run: node --test scripts/production-d1-workflows.test.mjs scripts/production-deployment-workflows.test.mjs
       - name: Auth forensic audit SQL safety regression tests
         run: |
           set -euo pipefail

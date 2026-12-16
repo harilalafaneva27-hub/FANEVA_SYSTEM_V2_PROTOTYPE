@@ -64,6 +64,7 @@ internal class WorkerSyncTransport(
                 .url(base + path)
                 .post(bodyBytes.toRequestBody(jsonMediaType))
                 .header("Accept", "application/json")
+                .header("User-Agent", WorkerHttpHeaders.USER_AGENT)
                 .header("Authorization", "Bearer ${session.accessToken}")
                 .header("X-Faneva-Device-Id", proof.deviceId)
                 .header("X-Faneva-Timestamp", proof.timestamp)

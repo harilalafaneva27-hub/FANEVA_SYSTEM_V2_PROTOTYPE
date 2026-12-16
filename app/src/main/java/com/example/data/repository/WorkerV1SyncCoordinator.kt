@@ -378,14 +378,42 @@ internal class WorkerV1SyncCoordinator(
                         "WORKER_PULL_FINAL_CURSOR_BEHIND_WATERMARK"
                     }
                 }
-                applier.applyPullPage(
-                    events = page.events,
-                    afterCursor = pullCursor,
-                    nextCursor = page.nextCursor,
-                    highWatermark = pinnedHighWatermark,
-                    authorizedStoreIds = session.allowedStoreIds,
-                    vendor = session.role == UserRole.VENDEUR
-                )
+                try {
+                    applier.applyPullPage(
+                        events = page.events,
+                        afterCursor = pullCursor,
+                        nextCursor = page.nextCursor,
+                        highWatermark = pinnedHighWatermark,
+                        authorizedStoreIds = session.allowedStoreIds,
+                        vendor = session.role == UserRole.VENDEUR
+                    )
+                } catch (error: Exception) {
+                    // A partially populated identity map can outlive a completed bootstrap.
+                    // Repair it only for the precise missing-CUSTOMER condition, then replay
+                    // the same page at the unchanged cursor. All writes remain transactional.
+                    if (error.message != "REMOTE_IDENTITY_REQUIRED_CUSTOMER" ||
+                        session.role == UserRole.VENDEUR) throw error
+                    val snapshot = readTransport.bootstrap(origin)
+                    require(snapshot.storeIds.toSet() == session.allowedStoreIds) {
+                        "BOOTSTRAP_STORE_GRANTS_MISMATCH"
+                    }
+                    require(snapshot.cursor >= pullCursor) { "BOOTSTRAP_CURSOR_BEHIND_LOCAL" }
+                    applier.applyBootstrap(
+                        snapshot.raw.getJSONObject("snapshot"),
+                        pullCursor,
+                        snapshot.storeIds,
+                        session.allowedStoreIds,
+                        vendor = false
+                    )
+                    applier.applyPullPage(
+                        events = page.events,
+                        afterCursor = pullCursor,
+                        nextCursor = page.nextCursor,
+                        highWatermark = pinnedHighWatermark,
+                        authorizedStoreIds = session.allowedStoreIds,
+                        vendor = false
+                    )
+                }
                 pullCursor = page.nextCursor
                 if (!page.hasMore) {
                     completedAllPages = true

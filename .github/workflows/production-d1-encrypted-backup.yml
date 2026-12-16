@@ -1,0 +1,134 @@
+name: FANEVA V2 Production D1 Encrypted Initial Backup
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: faneva-v2-production-d1-backup
+  cancel-in-progress: false
+
+jobs:
+  backup:
+    name: Verify isolated Production D1 and create encrypted baseline backup
+    if: github.ref == 'refs/heads/prepare-production-worker-isolation-2026-12-15'
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    environment: faneva-v2-production
+    defaults:
+      run:
+        working-directory: backend/cloudflare-worker
+    env:
+      CLOUDFLARE_ACCOUNT_ID: ${{ vars.FANEVA_V2_PRODUCTION_ACCOUNT_ID }}
+      FANEVA_V2_PRODUCTION_D1_ID: ${{ vars.FANEVA_V2_PRODUCTION_D1_ID }}
+      CLOUDFLARE_D1_READ_TOKEN: ${{ secrets.CLOUDFLARE_PRODUCTION_D1_READ_TOKEN }}
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_PRODUCTION_D1_EXPORT_TOKEN }}
+      FANEVA_V2_PRODUCTION_BACKUP_PASSPHRASE: ${{ secrets.FANEVA_V2_PRODUCTION_BACKUP_PASSPHRASE }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Verify exact preparation branch and source SHA
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_REF_NAME" == "prepare-production-worker-isolation-2026-12-15" ]]
+          [[ "$(git rev-parse HEAD)" == "$GITHUB_SHA" ]]
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "22.21.1"
+      - name: Install encrypted backup tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes gnupg jq
+          npm install --global wrangler@4.168.0
+      - name: Validate isolated Production identity and protected secrets
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$CLOUDFLARE_ACCOUNT_ID" == "b348dbb1c44604771fe12727de99b560" ]]
+          [[ "$FANEVA_V2_PRODUCTION_D1_ID" =~ ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$ ]]
+          [[ "$FANEVA_V2_PRODUCTION_D1_ID" != "60017657-0fd2-43c7-89d4-cad3be6ebaec" ]]
+          [[ "$FANEVA_V2_PRODUCTION_D1_ID" != "db0a27e3-898c-4116-8730-7bd1da0a1a10" ]]
+          : "${CLOUDFLARE_D1_READ_TOKEN:?Missing Production D1 read-only token}"
+          : "${CLOUDFLARE_API_TOKEN:?Missing Production D1 export-only token}"
+          : "${FANEVA_V2_PRODUCTION_BACKUP_PASSPHRASE:?Missing Production backup passphrase}"
+          (( ${#FANEVA_V2_PRODUCTION_BACKUP_PASSPHRASE} >= 32 ))
+          response="$RUNNER_TEMP/production-d1-identity.json"
+          status="$(curl --silent --show-error -o "$response" -w '%{http_code}' \
+            -H "Authorization: Bearer $CLOUDFLARE_D1_READ_TOKEN" \
+            "https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID/d1/database/$FANEVA_V2_PRODUCTION_D1_ID")"
+          [[ "$status" == "200" ]]
+          jq -e --arg id "$FANEVA_V2_PRODUCTION_D1_ID" '
+            .success == true and .result.uuid == $id and
+            .result.name == "faneva-v2-production-db"
+          ' "$response" >/dev/null
+          echo "PRODUCTION_D1_EXACT_IDENTITY=PASS"
+      - name: Export exact Production D1 to an ephemeral local SQL file
+        shell: bash
+        run: |
+          set -euo pipefail
+          backup_dir="$RUNNER_TEMP/faneva-v2-production-backup"
+          mkdir -m 700 -p "$backup_dir"
+          backup_config="$PWD/.wrangler-production-backup-$GITHUB_RUN_ID.toml"
+          python3 - "$PWD/wrangler.production.toml" "$backup_config" "$FANEVA_V2_PRODUCTION_D1_ID" <<'PY'
+          import pathlib,sys,uuid
+          source,target,database_id=sys.argv[1:]
+          if str(uuid.UUID(database_id)) != database_id:
+              raise SystemExit("Non-canonical Production D1 UUID")
+          content=pathlib.Path(source).read_text(encoding="utf-8")
+          placeholder='database_id = "REPLACE_WITH_VERIFIED_PRODUCTION_DATABASE_ID"'
+          if content.count(placeholder) != 1:
+              raise SystemExit("Expected exactly one Production D1 placeholder")
+          rendered=content.replace(placeholder,f'database_id = "{database_id}"')
+          if "REPLACE_WITH_VERIFIED_PRODUCTION_DATABASE_ID" in rendered:
+              raise SystemExit("Unresolved Production D1 placeholder")
+          pathlib.Path(target).write_text(rendered,encoding="utf-8")
+          PY
+          trap 'rm -f "$backup_config"' EXIT
+          wrangler d1 export faneva-v2-production-db --remote \
+            --output "$backup_dir/faneva-v2-production-db.sql" --config "$backup_config"
+          test -s "$backup_dir/faneva-v2-production-db.sql"
+      - name: Encrypt AES256 and verify decrypted bytes and checksum
+        shell: bash
+        run: |
+          set -euo pipefail
+          backup_dir="$RUNNER_TEMP/faneva-v2-production-backup"
+          passfile="$RUNNER_TEMP/faneva-v2-production-passphrase"
+          decrypted="$RUNNER_TEMP/faneva-v2-production-verify.sql"
+          umask 077
+          printf '%s' "$FANEVA_V2_PRODUCTION_BACKUP_PASSPHRASE" > "$passfile"
+          gpg --batch --yes --no-tty --pinentry-mode loopback \
+            --passphrase-file "$passfile" --symmetric --cipher-algo AES256 \
+            --output "$backup_dir/faneva-v2-production-db.sql.gpg" \
+            "$backup_dir/faneva-v2-production-db.sql"
+          gpg --batch --yes --no-tty --pinentry-mode loopback \
+            --passphrase-file "$passfile" --decrypt --output "$decrypted" \
+            "$backup_dir/faneva-v2-production-db.sql.gpg"
+          cmp --silent "$backup_dir/faneva-v2-production-db.sql" "$decrypted"
+          (cd "$backup_dir" && sha256sum faneva-v2-production-db.sql.gpg > SHA256SUMS && sha256sum --check SHA256SUMS)
+          printf 'D1_BACKUP_NAME=faneva-v2-production-db\nD1_BACKUP_ID=%s\nENCRYPTION=GPG_AES256\nSOURCE_SHA=%s\n' \
+            "$FANEVA_V2_PRODUCTION_D1_ID" "$GITHUB_SHA" > "$backup_dir/IDENTITY.txt"
+          echo "PRODUCTION_D1_AES256_ENCRYPTION_DECRYPTION_AND_CHECKSUM=PASS"
+      - name: Upload encrypted backup only
+        uses: actions/upload-artifact@v4
+        with:
+          name: faneva-v2-production-d1-encrypted-backup-${{ github.run_id }}
+          path: |
+            ${{ runner.temp }}/faneva-v2-production-backup/*.gpg
+            ${{ runner.temp }}/faneva-v2-production-backup/SHA256SUMS
+            ${{ runner.temp }}/faneva-v2-production-backup/IDENTITY.txt
+          if-no-files-found: error
+          retention-days: 1
+      - name: Cleanup plaintext, passphrase and generated config
+        if: always()
+        shell: bash
+        run: |
+          set -euo pipefail
+          rm -f "$RUNNER_TEMP/faneva-v2-production-passphrase"
+          rm -f "$RUNNER_TEMP/faneva-v2-production-verify.sql"
+          rm -rf "$RUNNER_TEMP/faneva-v2-production-backup"
+          rm -f "$PWD/.wrangler-production-backup-$GITHUB_RUN_ID.toml"

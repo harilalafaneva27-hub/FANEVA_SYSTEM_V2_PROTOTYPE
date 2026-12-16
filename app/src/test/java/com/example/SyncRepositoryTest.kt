@@ -57,41 +57,49 @@ class SyncRepositoryTest {
     }
 
     @Test
-    fun `only acknowledged operation becomes synced and cursor advances`() = runBlocking {
+    fun `missing authenticated Worker v1 engine fails closed without legacy request`() = runBlocking {
         seedOperation()
-        var requestSeen: SyncBatchRequest? = null
+        var legacyCalled = false
         val repository = SyncRepositoryImpl(
             database.pendingSyncDao(),
             database.syncCursorDao(),
             object : SyncHttpClient {
                 override suspend fun push(url: String, request: SyncBatchRequest): SyncBatchResponse {
-                    requestSeen = request
+                    legacyCalled = true
                     return SyncBatchResponse(true, listOf("M-1"), emptyMap(), 11, "OK")
                 }
             }
         )
+
         val result = repository.triggerSync()
-        assertTrue(result is SyncPushResult.Success)
-        assertEquals("https://worker.example.test/sync", requestSeen!!.let { "https://worker.example.test/sync" })
-        assertEquals("SYNCED", database.pendingSyncDao().getPendingOperationsSnapshot().single().status)
-        assertEquals(11L, database.syncCursorDao().getCursor()!!.lastCursor)
+
+        assertTrue(result is SyncPushResult.ServerNotConfigured)
+        assertTrue(!legacyCalled)
+        assertEquals("PENDING", database.pendingSyncDao().getPendingOperationsSnapshot().single().status)
+        assertEquals(10L, database.syncCursorDao().getCursor()!!.lastCursor)
     }
 
     @Test
-    fun `missing acknowledgement is failed and cursor does not advance`() = runBlocking {
+    fun `legacy transport remains blocked when Worker sync is disabled`() = runBlocking {
         seedOperation()
+        var legacyCalled = false
         val repository = SyncRepositoryImpl(
             database.pendingSyncDao(),
             database.syncCursorDao(),
             object : SyncHttpClient {
-                override suspend fun push(url: String, request: SyncBatchRequest) =
-                    SyncBatchResponse(true, emptyList(), emptyMap(), 11, "ACK absent")
-            }
+                override suspend fun push(url: String, request: SyncBatchRequest): SyncBatchResponse {
+                    legacyCalled = true
+                    error("Unsigned protocol v2 must not be called")
+                }
+            },
+            workerSyncEnabled = false
         )
+
         val result = repository.triggerSync()
-        assertTrue(result is SyncPushResult.PartialError)
-        assertEquals("FAILED", database.pendingSyncDao().getPendingOperationsSnapshot().single().status)
-        assertEquals(10L, database.syncCursorDao().getCursor()!!.lastCursor)
+
+        assertTrue(result is SyncPushResult.ServerNotConfigured)
+        assertTrue(!legacyCalled)
+        assertEquals("PENDING", database.pendingSyncDao().getPendingOperationsSnapshot().single().status)
     }
 
     @Test

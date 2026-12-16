@@ -36,4 +36,12 @@ class WorkerAuthTransportTest {
             }
         }
     }
+    @Test
+    fun usesExplicitNonBrowserWorkerUserAgent() {
+        assertEquals(
+            "FANEVA-SYSTEM-V2 (Android)",
+            com.example.data.security.WorkerHttpHeaders.USER_AGENT
+        )
+    }
+
 }

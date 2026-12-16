@@ -1,0 +1,18 @@
+# Isolated FANEVA SYSTEM V2 Production Worker.
+# Keep this file separate from wrangler.toml (Staging) and disposable-generated configs.
+name = "faneva-v2-production-api"
+main = "src/index.ts"
+compatibility_date = "2026-11-18"
+workers_dev = true
+preview_urls = false
+
+[vars]
+FANEVA_ENVIRONMENT = "production"
+# Keep all authenticated and mutation routes blocked until explicit go-live approval.
+FANEVA_PRODUCTION_MAINTENANCE_MODE = "true"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "faneva-v2-production-db"
+database_id = "REPLACE_WITH_VERIFIED_PRODUCTION_DATABASE_ID"
+migrations_dir = "migrations"
