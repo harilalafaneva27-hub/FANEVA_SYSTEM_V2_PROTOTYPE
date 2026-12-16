@@ -56,6 +56,7 @@ jobs:
       - name: Read-only audit all ten D1 databases
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_PRODUCTION_D1_READ_TOKEN }}
+          CLOUDFLARE_WORKER_READ_TOKEN: ${{ secrets.CLOUDFLARE_PRODUCTION_WORKER_READ_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ vars.FANEVA_V2_PRODUCTION_ACCOUNT_ID }}
         shell: bash
         run: |
@@ -68,6 +69,7 @@ jobs:
 
           const account = process.env.CLOUDFLARE_ACCOUNT_ID;
           const token = process.env.CLOUDFLARE_API_TOKEN;
+          const workerToken = process.env.CLOUDFLARE_WORKER_READ_TOKEN;
           const api = "https://api.cloudflare.com/client/v4";
           const expected = [
             ["faneva-v2-disposable-47779880941-1", "60017657-0fd2-43c7-89d4-cad3be6ebaec"],
@@ -137,6 +139,46 @@ jobs:
             expected.every(([name, id]) => actualById.get(id)?.name === name) &&
             expectedIds.size === 10;
 
+          const workerBindingsByD1 = new Map();
+          const workerBindingAudit = { status: "TOKEN_NOT_CONFIGURED", scriptsChecked: 0, error: null };
+          if (workerToken) {
+            try {
+              const workerHeaders = { authorization: "Bearer " + workerToken, "content-type": "application/json" };
+              async function workerGet(path) {
+                const response = await fetch(api + path, { headers: workerHeaders });
+                const body = await response.json().catch(() => ({}));
+                if (!response.ok || body.success !== true) {
+                  throw new Error("Worker Scripts Read permission unavailable (HTTP " + response.status + ").");
+                }
+                return body;
+              }
+              const scripts = [];
+              for (let page = 1, totalPages = 1; page <= totalPages; page++) {
+                const body = await workerGet("/accounts/" + account + "/workers/scripts?page=" + page + "&per_page=100");
+                scripts.push(...(body.result ?? []));
+                totalPages = body.result_info?.total_pages ?? 1;
+              }
+              workerBindingAudit.scriptsChecked = scripts.length;
+              for (const script of scripts) {
+                const scriptName = script.id ?? script.name;
+                if (!scriptName) continue;
+                const settings = await workerGet("/accounts/" + account + "/workers/scripts/" +
+                  encodeURIComponent(scriptName) + "/settings");
+                for (const binding of settings.result?.bindings ?? []) {
+                  if (binding.type !== "d1") continue;
+                  const databaseId = binding.database_id ?? binding.id;
+                  if (!databaseId) continue;
+                  if (!workerBindingsByD1.has(databaseId)) workerBindingsByD1.set(databaseId, []);
+                  workerBindingsByD1.get(databaseId).push({ worker: scriptName, binding: binding.name ?? null });
+                }
+              }
+              workerBindingAudit.status = "COMPLETE";
+            } catch (error) {
+              workerBindingAudit.status = "UNAVAILABLE";
+              workerBindingAudit.error = String(error.message ?? error);
+            }
+          }
+
           const report = {
             audit: "Cloudflare D1 account-wide ten-database read-only audit",
             generatedAt: new Date().toISOString(),
@@ -144,7 +186,8 @@ jobs:
             expectedDatabaseCount: expected.length,
             cloudflareDatabaseCount: inventory.length,
             exactInventoryMatch,
-            access: { tokenScope: "D1 Read", sqlStatements: "SELECT only", writes: 0, migrations: 0, exports: 0, deletes: 0 },
+            workerBindingAudit,
+            access: { tokenScope: "D1 Read", workerTokenScope: "Workers Scripts Read", sqlStatements: "SELECT only", writes: 0, migrations: 0, exports: 0, deletes: 0 },
             databases: []
           };
 
@@ -160,6 +203,7 @@ jobs:
               totalRows: null,
               queryMetrics: { rowsRead: 0, rowsWritten: 0, changes: 0 },
               repositoryReferences: { name: repoReferences(name), uuid: repoReferences(id) },
+              liveWorkerBindings: workerBindingsByD1.get(id) ?? [],
               status: "NOT_AUDITED",
               deletionAssessment: "NO_DELETE_DECISION"
             };
@@ -220,7 +264,8 @@ jobs:
                 entry.deletionAssessment = "KEEP_PROTECTED_STAGING_OR_PRIMARY_DISPOSABLE";
               } else if (!exactInventoryMatch) {
                 entry.deletionAssessment = "NO_DELETE_DECISION_INVENTORY_MISMATCH";
-              } else if (allCountsSucceeded && totalRows === 0 && sourceRefs === 0) {
+              } else if (allCountsSucceeded && totalRows === 0 && sourceRefs === 0 &&
+                workerBindingAudit.status === "COMPLETE" && entry.liveWorkerBindings.length === 0) {
                 entry.deletionAssessment = "CANDIDATE_FOR_MANUAL_REVIEW_ONLY";
               } else {
                 entry.deletionAssessment = "RETAIN_OR_INVESTIGATE";
@@ -246,17 +291,18 @@ jobs:
             "- Exact inventory match: **" + (exactInventoryMatch ? "PASS" : "FAIL") + "**",
             "- Audited successfully: **" + report.databases.filter(db => db.status === "AUDIT_COMPLETE").length + "/10**",
             "- Access: **D1 Read token; fixed SELECT statements only**",
+            "- Live Worker binding audit: **" + workerBindingAudit.status + "** (" + workerBindingAudit.scriptsChecked + " scripts checked)",
             "- Writes / migrations / exports / deletions: **0**",
             "",
-            "| Database | Tables | Total rows | Repository refs | Assessment |",
-            "|---|---:|---:|---:|---|"
+            "| Database | Tables | Total rows | Repo refs | Live Worker bindings | Assessment |",
+            "|---|---:|---:|---:|---:|---|"
           ];
           for (const db of report.databases) {
             const refs = db.repositoryReferences.name.length + db.repositoryReferences.uuid.length;
             lines.push("| " + db.name + " | " + db.schema.tables.length + " | " +
-              (db.totalRows ?? "unknown") + " | " + refs + " | " + db.deletionAssessment + " |");
+              (db.totalRows ?? "unknown") + " | " + refs + " | " + db.liveWorkerBindings.length + " | " + db.deletionAssessment + " |");
           }
-          lines.push("", "**Limitation:** repository matches are not proof of active Worker bindings; runtime Worker bindings and historical traffic are not queried. CANDIDATE_FOR_MANUAL_REVIEW_ONLY is not authorization to delete.", "");
+          lines.push("", "**Limitation:** historical traffic and external integrations are not queried. If Worker binding audit is unavailable, no D1 can become a deletion candidate. CANDIDATE_FOR_MANUAL_REVIEW_ONLY is not authorization to delete.", "");
           appendFileSync(process.env.GITHUB_STEP_SUMMARY, lines.join("\n"));
           if (!report.auditComplete) {
             console.error("Audit incomplete or Cloudflare inventory differs from the ten supplied identities. No deletion assessment is actionable.");
