@@ -37,7 +37,7 @@ test("reports only aggregates and excludes credential and business row contents"
 });
 
 test("contains no deployment or migration commands", () => {
-  assert.ok(source.includes("workers_deployed: 0"));
+  assert.ok(source.includes("workersDeployed: 0"));
   assert.ok(source.includes("migrationsApplied: 0"));
   assert.ok(!source.includes("wrangler deploy"));
   assert.ok(!source.includes("wrangler d1 migrations apply"));
