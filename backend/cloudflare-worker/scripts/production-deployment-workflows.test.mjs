@@ -23,6 +23,13 @@ test("Production Worker deployment is manual, isolated and maintenance-only", ()
   assert.match(deploy, /refs\/heads\/prepare-production-worker-isolation-2026-12-15/);
   assert.match(deploy, /CLOUDFLARE_PRODUCTION_WORKER_DEPLOY_TOKEN/);
   assert.match(deploy, /CLOUDFLARE_PRODUCTION_D1_READ_TOKEN/);
+  assert.match(deploy, /migration_run_id:/);
+  assert.match(deploy, /actions: read/);
+  assert.match(deploy, /\.head_sha == \$sha/);
+  assert.match(deploy, /\.conclusion == "success"/);
+  assert.match(deploy, /production-d1-initial-migrations\.yml/);
+  assert.match(deploy, /Verify deployed Worker and D1 bindings \(read-only\)/);
+  assert.match(deploy, /production-readonly-preflight\.mjs/);
   assert.match(deploy, /workers_dev = true/);
   assert.match(deploy, /preview_urls = false/);
   assert.match(deploy, /FANEVA_PRODUCTION_MAINTENANCE_MODE = "true"/);
