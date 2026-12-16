@@ -20,10 +20,10 @@ async function api(path, options = {}) {
   return body.result;
 }
 function safeSql(sql) {
-  const normalized = sql.trim().replace(/;\\s*$/, "");
-  assert.match(normalized, /^SELECT\\b/i, "Only SELECT statements are permitted");
+  const normalized = sql.trim().replace(/;\s*$/, "");
+  assert.match(normalized, /^SELECT\b/i, "Only SELECT statements are permitted");
   assert.ok(!normalized.includes(";"), "Multiple SQL statements are forbidden");
-  assert.doesNotMatch(normalized, /\\b(INSERT|UPDATE|DELETE|REPLACE|DROP|ALTER|CREATE|TRUNCATE|VACUUM|ATTACH|DETACH|REINDEX|PRAGMA)\\b/i);
+  assert.doesNotMatch(normalized, /\b(INSERT|UPDATE|DELETE|REPLACE|DROP|ALTER|CREATE|TRUNCATE|VACUUM|ATTACH|DETACH|REINDEX|PRAGMA)\b/i);
   return normalized;
 }
 async function select(sql, params = []) {
