@@ -1,0 +1,70 @@
+name: FANEVA V2 Cloudflare API Token Verify (Read-Only)
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: faneva-v2-cloudflare-token-verify-readonly
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    environment: faneva-v2-audit-readonly
+    env:
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_USAGE_AUDIT_READ_TOKEN }}
+    steps:
+      - name: Enforce isolated diagnostic branch and credential presence
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "${GITHUB_REF_NAME}" = "audit/cloudflare-token-verify-2026-12-16"
+          test -n "$CLOUDFLARE_API_TOKEN"
+          echo "Branch guard passed; credential is present (value never printed)."
+
+      - name: Verify token with Cloudflare identity endpoint (read-only)
+        shell: bash
+        run: |
+          set -euo pipefail
+          node <<'NODE'
+          const token = process.env.CLOUDFLARE_API_TOKEN;
+          const url = 'https://api.cloudflare.com/client/v4/user/tokens/verify';
+          (async () => {
+            const response = await fetch(url, {
+              method: 'GET',
+              headers: { authorization: 'Bearer ' + token, accept: 'application/json' },
+              signal: AbortSignal.timeout(20000),
+            });
+            const body = await response.json().catch(() => ({}));
+            const codes = (body.errors || []).map(e => String(e.code ?? 'unknown'));
+            const status = body.result?.status ?? 'not_returned';
+            const success = body.success === true;
+            const report = {
+              httpStatus: response.status,
+              cloudflareSuccess: success,
+              tokenStatus: status,
+              errorCodes: codes,
+              diagnostic: response.ok && success && status === 'active'
+                ? 'TOKEN_VALID_ACTIVE'
+                : response.status === 401
+                  ? 'TOKEN_REJECTED_OR_UNAUTHENTICATED'
+                  : 'VERIFY_FAILED_CHECK_RESPONSE_AND_TOKEN_SCOPE',
+              tokenValuePrinted: false,
+              cloudflareAccountOrDatabaseQueried: false,
+              d1Reads: 0,
+              d1Writes: 0,
+              migrations: 0,
+              workerDeployments: 0,
+              deletions: 0
+            };
+            console.log(JSON.stringify(report, null, 2));
+            if (!response.ok || !success || status !== 'active') process.exitCode = 1;
+          })().catch(error => {
+            console.error('VERIFY_REQUEST_FAILED=' + (error?.name || 'Error'));
+            process.exitCode = 1;
+          });
+          NODE
