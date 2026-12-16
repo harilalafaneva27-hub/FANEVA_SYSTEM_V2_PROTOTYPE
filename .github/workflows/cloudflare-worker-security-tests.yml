@@ -16,13 +16,15 @@ on:
       - main
       - feature/product-edit-delete
       - production-candidate-2026-12-15
+      - prepare-production-worker-isolation-2026-12-15
     paths:
       - "backend/cloudflare-worker/**"
       - ".github/workflows/cloudflare-worker-security-tests.yml"
       - ".github/workflows/argon2id-single-request-smoke.yml"
       - ".github/workflows/staging-d1-apply-migrations.yml"
       - ".github/workflows/staging-d1-backup.yml"
-      - ".github/workflows/staging-worker-deploy.yml production-readonly-preflight.yml"
+      - ".github/workflows/staging-worker-deploy.yml"
+      - ".github/workflows/production-readonly-preflight.yml"
       - ".github/workflows/staging-worker-recovery-window.yml"
       - ".github/workflows/production-d1-encrypted-backup.yml"
       - ".github/workflows/production-d1-initial-migrations.yml"
