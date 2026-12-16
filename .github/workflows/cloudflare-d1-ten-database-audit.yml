@@ -16,7 +16,6 @@ concurrency:
 jobs:
   validate:
     name: Validate the read-only audit workflow and embedded script
-    if: github.event_name == 'push'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -39,6 +38,7 @@ jobs:
 
   audit:
     name: Audit exact ten D1 databases without changing them
+    needs: validate
     if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/audit/cloudflare-all-10-d1-readonly-2026-12-16'
     runs-on: ubuntu-latest
     timeout-minutes: 20
