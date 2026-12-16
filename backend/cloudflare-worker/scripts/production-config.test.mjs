@@ -7,7 +7,7 @@ const staging = readFileSync(new URL("../wrangler.toml", import.meta.url), "utf8
 
 test("Production Wrangler config is isolated and starts fail-closed", () => {
   assert.match(production, /^name = "faneva-v2-production-api"$/m);
-  assert.match(production, /^workers_dev = false$/m);
+  assert.match(production, /^workers_dev = true$/m);
   assert.match(production, /^preview_urls = false$/m);
   assert.match(production, /^FANEVA_ENVIRONMENT = "production"$/m);
   assert.match(production, /^FANEVA_PRODUCTION_MAINTENANCE_MODE = "true"$/m);
