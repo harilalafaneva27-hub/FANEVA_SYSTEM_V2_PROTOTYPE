@@ -50,6 +50,27 @@ jobs:
           set -euo pipefail
           sed "s/REPLACE_WITH_VERIFIED_PRODUCTION_DATABASE_ID/$PRODUCTION_D1_ID/" backend/cloudflare-worker/wrangler.production.toml > "$RUNNER_TEMP/wrangler.production.toml"
           ! grep -q 'REPLACE_WITH_VERIFIED' "$RUNNER_TEMP/wrangler.production.toml"
+      - name: Verify Production D1 identity and completed migration baseline (read-only)
+        env:
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.FANEVA_V2_PRODUCTION_ACCOUNT_ID }}
+          PRODUCTION_D1_ID: ${{ vars.FANEVA_V2_PRODUCTION_D1_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_PRODUCTION_D1_READ_TOKEN }}
+        run: |
+          set -euo pipefail
+          test -n "$CLOUDFLARE_API_TOKEN"
+          node --input-type=module <<'NODE'
+          const account = process.env.CLOUDFLARE_ACCOUNT_ID;
+          const database = process.env.PRODUCTION_D1_ID;
+          const token = process.env.CLOUDFLARE_API_TOKEN;
+          const expected = ["0001_device_registry","0002_owner_bootstrap_sessions","0003_authoritative_business_ledger","0004_auth_credential_hardening","0005_store_attributed_customer_ledger","0006_security_audit_chain","0007_auth_password_hash_iterations","0008_customer_store_accounts","0009_sync_mutation_store_scope","0010_admin_device_recovery"];
+          const endpoint = `https://api.cloudflare.com/client/v4/accounts/${account}/d1/database/${database}/query`;
+          const response = await fetch(endpoint, {method:"POST",headers:{authorization:`Bearer ${token}`,"content-type":"application/json"},body:JSON.stringify({sql:"SELECT name FROM d1_migrations ORDER BY name",params:[]})});
+          const body = await response.json();
+          if (!response.ok || body.success !== true || body.result?.length !== 1 || body.result[0].success !== true) throw new Error("Production D1 read-only migration query failed");
+          const actual = (body.result[0].results ?? []).map(row => row.name);
+          if (JSON.stringify(actual) !== JSON.stringify(expected)) throw new Error("Production D1 migration baseline is not exactly 0001-0010");
+          console.log("PRODUCTION_D1_IDENTITY_AND_MIGRATIONS=PASS (SELECT only)");
+          NODE
       - name: Deploy Production Worker in maintenance mode
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_PRODUCTION_WORKER_DEPLOY_TOKEN }}
