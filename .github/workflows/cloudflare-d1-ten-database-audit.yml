@@ -240,7 +240,15 @@ jobs:
 
               let totalRows = 0;
               let allCountsSucceeded = true;
+              // Cloudflare-managed D1 internal table: retain it in schema metadata,
+              // but do not issue an application row-count query against it.
+              const cloudflareInternalTables = new Set(["_cf_KV"]);
+              entry.rowCountScope = "application tables only; Cloudflare internal tables excluded";
               for (const table of entry.schema.tables) {
+                if (cloudflareInternalTables.has(table.name)) {
+                  entry.rowCounts[table.name] = "CLOUDFLARE_INTERNAL_NOT_COUNTED";
+                  continue;
+                }
                 const quoted = '"' + table.name.replaceAll('"', '""') + '"';
                 try {
                   const count = await select(id, "SELECT COUNT(*) AS row_count FROM " + quoted);
