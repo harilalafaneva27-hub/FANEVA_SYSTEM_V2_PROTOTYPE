@@ -190,10 +190,17 @@ internal class WorkerV1SyncCoordinator(
             val quarantinedCount = outboxSnapshot.count { it.status == "CONFLICT" || it.status == "REJECTED" }
             var pending = outboxSnapshot
                 .filter { it.status == "PENDING" || it.status == "FAILED" }
-            // Bootstrap completion is explicit. A LOCAL_CREATED product/customer identity
-            // may exist before first contact and must never suppress the server snapshot.
-            if (!cursor.bootstrapCompleted) {
-                require(cursor.lastCursor == 0L) { "BOOTSTRAP_REQUIRED_CURSOR_NOT_ZERO" }
+            // Bootstrap completion is explicit. Repair a missing CUSTOMER identity map
+            // even when PRODUCT identities already exist or the initial bootstrap completed.
+            // VENDEUR receives no customer projection by design, so it must not trigger this repair.
+            val needsCustomerIdentityBootstrap = session.role != UserRole.VENDEUR &&
+                database.remoteEntityIdentityDao().countByEntityType(
+                    com.example.data.local.entity.RemoteEntityIdentityEntity.CUSTOMER
+                ) == 0
+            if (!cursor.bootstrapCompleted || needsCustomerIdentityBootstrap) {
+                require(cursor.lastCursor == 0L || cursor.bootstrapCompleted) {
+                    "BOOTSTRAP_REQUIRED_CURSOR_NOT_ZERO"
+                }
                 val unresolvedReconciliations = database.outboxReconciliationDao().getOpenRecords()
                 require(
                     outboxSnapshot.none { it.status in setOf("PENDING", "SYNCING", "FAILED", "CONFLICT", "REJECTED") } &&
