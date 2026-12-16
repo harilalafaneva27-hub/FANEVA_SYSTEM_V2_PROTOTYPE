@@ -190,17 +190,10 @@ internal class WorkerV1SyncCoordinator(
             val quarantinedCount = outboxSnapshot.count { it.status == "CONFLICT" || it.status == "REJECTED" }
             var pending = outboxSnapshot
                 .filter { it.status == "PENDING" || it.status == "FAILED" }
-            // Bootstrap completion is explicit. Repair a missing CUSTOMER identity map
-            // even when PRODUCT identities already exist or the initial bootstrap completed.
-            // VENDEUR receives no customer projection by design, so it must not trigger this repair.
-            val needsCustomerIdentityBootstrap = session.role != UserRole.VENDEUR &&
-                database.remoteEntityIdentityDao().countByEntityType(
-                    com.example.data.local.entity.RemoteEntityIdentityEntity.CUSTOMER
-                ) == 0
-            if (!cursor.bootstrapCompleted || needsCustomerIdentityBootstrap) {
-                require(cursor.lastCursor == 0L || cursor.bootstrapCompleted) {
-                    "BOOTSTRAP_REQUIRED_CURSOR_NOT_ZERO"
-                }
+            // Bootstrap completion is explicit. A LOCAL_CREATED product/customer identity
+            // may exist before first contact and must never suppress the server snapshot.
+            if (!cursor.bootstrapCompleted) {
+                require(cursor.lastCursor == 0L) { "BOOTSTRAP_REQUIRED_CURSOR_NOT_ZERO" }
                 val unresolvedReconciliations = database.outboxReconciliationDao().getOpenRecords()
                 require(
                     outboxSnapshot.none { it.status in setOf("PENDING", "SYNCING", "FAILED", "CONFLICT", "REJECTED") } &&
@@ -385,14 +378,42 @@ internal class WorkerV1SyncCoordinator(
                         "WORKER_PULL_FINAL_CURSOR_BEHIND_WATERMARK"
                     }
                 }
-                applier.applyPullPage(
-                    events = page.events,
-                    afterCursor = pullCursor,
-                    nextCursor = page.nextCursor,
-                    highWatermark = pinnedHighWatermark,
-                    authorizedStoreIds = session.allowedStoreIds,
-                    vendor = session.role == UserRole.VENDEUR
-                )
+                try {
+                    applier.applyPullPage(
+                        events = page.events,
+                        afterCursor = pullCursor,
+                        nextCursor = page.nextCursor,
+                        highWatermark = pinnedHighWatermark,
+                        authorizedStoreIds = session.allowedStoreIds,
+                        vendor = session.role == UserRole.VENDEUR
+                    )
+                } catch (error: Exception) {
+                    // A partially populated identity map can outlive a completed bootstrap.
+                    // Repair it only for the precise missing-CUSTOMER condition, then replay
+                    // the same page at the unchanged cursor. All writes remain transactional.
+                    if (error.message != "REMOTE_IDENTITY_REQUIRED_CUSTOMER" ||
+                        session.role == UserRole.VENDEUR) throw error
+                    val snapshot = readTransport.bootstrap(origin)
+                    require(snapshot.storeIds.toSet() == session.allowedStoreIds) {
+                        "BOOTSTRAP_STORE_GRANTS_MISMATCH"
+                    }
+                    require(snapshot.cursor >= pullCursor) { "BOOTSTRAP_CURSOR_BEHIND_LOCAL" }
+                    applier.applyBootstrap(
+                        snapshot.raw.getJSONObject("snapshot"),
+                        pullCursor,
+                        snapshot.storeIds,
+                        session.allowedStoreIds,
+                        vendor = false
+                    )
+                    applier.applyPullPage(
+                        events = page.events,
+                        afterCursor = pullCursor,
+                        nextCursor = page.nextCursor,
+                        highWatermark = pinnedHighWatermark,
+                        authorizedStoreIds = session.allowedStoreIds,
+                        vendor = false
+                    )
+                }
                 pullCursor = page.nextCursor
                 if (!page.hasMore) {
                     completedAllPages = true
