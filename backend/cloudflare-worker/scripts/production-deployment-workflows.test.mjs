@@ -30,5 +30,6 @@ test("Production Worker deployment is manual, isolated and maintenance-only", ()
   assert.match(deploy, /SELECT name FROM d1_migrations ORDER BY name/);
   assert.match(deploy, /wrangler deploy --config/);
   assert.doesNotMatch(deploy, /FANEVA_PRODUCTION_MAINTENANCE_MODE = "false"/);
-  assert.doesNotMatch(deploy, /60017657-0fd2-43c7-89d4-cad3be6ebaec|db0a27e3-898c-4116-8730-7bd1da0a1a10/);
+  assert.match(deploy, /test "\$PRODUCTION_D1_ID" != "60017657-0fd2-43c7-89d4-cad3be6ebaec"/);
+  assert.match(deploy, /test "\$PRODUCTION_D1_ID" != "db0a27e3-898c-4116-8730-7bd1da0a1a10"/);
 });
