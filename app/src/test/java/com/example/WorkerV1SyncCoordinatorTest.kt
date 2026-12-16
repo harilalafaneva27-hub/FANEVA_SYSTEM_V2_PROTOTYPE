@@ -270,7 +270,7 @@ class WorkerV1SyncCoordinatorTest {
         assertEquals(100L, db.syncCursorDao().getCursor()!!.lastCursor)
     }
 
-    @Test fun completed_bootstrap_repairs_missing_customer_identity_before_pull() = runBlocking {
+    @Test fun completed_bootstrap_repairs_missing_customer_identity_when_pull_requires_it() = runBlocking {
         seedPullIdentity()
         db.syncCursorDao().saveCursor(SyncCursorEntity(lastCursor = 51L, bootstrapCompleted = true))
 
@@ -290,9 +290,19 @@ class WorkerV1SyncCoordinatorTest {
             .put("products", JSONArray())
             .put("customers", JSONArray().put(customer))
             .put("stocks", JSONArray())
+        val customerAccountEvent = JSONObject()
+            .put("cursor", 52L)
+            .put("storeId", "A1")
+            .put("entityType", "CUSTOMER_ACCOUNT")
+            .put("entityId", customerServerId)
+            .put("payload", JSONObject()
+                .put("version", 1L)
+                .put("payload", JSONObject()
+                    .put("storeId", "A1")
+                    .put("creditLimitMga", 0L)
+                    .put("status", "ACTIVE")))
 
         var bootstrapCalls = 0
-        var pullSawCustomerIdentity = false
         val push = object : WorkerV1PushGateway {
             override suspend fun pushWithVersions(
                 url: String,
@@ -318,7 +328,7 @@ class WorkerV1SyncCoordinatorTest {
                     products = emptyList(),
                     customers = listOf(customer),
                     stocks = emptyList(),
-                    cursor = 60L,
+                    cursor = 52L,
                     storeIds = listOf("A1"),
                     raw = JSONObject().put("snapshot", snapshot)
                 )
@@ -329,20 +339,13 @@ class WorkerV1SyncCoordinatorTest {
                 limit: Int,
                 storeId: String?,
                 throughCursor: Long?
-            ): WorkerV1ReadGateway.PullPage {
-                pullSawCustomerIdentity =
-                    db.remoteEntityIdentityDao().getByServerId(
-                        RemoteEntityIdentityEntity.CUSTOMER,
-                        customerServerId
-                    ) != null
-                return WorkerV1ReadGateway.PullPage(
-                    events = emptyList(),
-                    nextCursor = 60L,
-                    highWatermark = 60L,
-                    hasMore = false,
-                    raw = JSONObject()
-                )
-            }
+            ) = WorkerV1ReadGateway.PullPage(
+                events = if (afterCursor == 51L) listOf(customerAccountEvent) else emptyList(),
+                nextCursor = 52L,
+                highWatermark = 52L,
+                hasMore = false,
+                raw = JSONObject()
+            )
         }
         val coordinator = WorkerV1SyncCoordinator(
             context = ApplicationProvider.getApplicationContext(),
@@ -357,9 +360,11 @@ class WorkerV1SyncCoordinatorTest {
         val success = result as? SyncPushResult.Success
             ?: throw AssertionError("Expected repaired bootstrap and pull, got $result")
         assertEquals(1, bootstrapCalls)
-        assertTrue("Customer identity must exist before Pull begins", pullSawCustomerIdentity)
-        assertEquals(60L, success.updatedCursor)
-        assertEquals(60L, db.syncCursorDao().getCursor()!!.lastCursor)
+        val customerIdentity = db.remoteEntityIdentityDao()
+            .getByServerId(RemoteEntityIdentityEntity.CUSTOMER, customerServerId)
+        assertTrue("Missing customer identity must be imported before page replay", customerIdentity != null)
+        assertEquals(52L, success.updatedCursor)
+        assertEquals(52L, db.syncCursorDao().getCursor()!!.lastCursor)
         assertTrue(db.syncCursorDao().getCursor()!!.bootstrapCompleted)
     }
 
