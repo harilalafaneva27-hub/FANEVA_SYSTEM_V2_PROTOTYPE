@@ -33,53 +33,78 @@ async function select(sql, params = []) {
   assert.ok(Array.isArray(result) && result.length === 1 && result[0].success === true, "D1 SELECT failed");
   return result[0].results ?? [];
 }
+function extractCustomerRefs(event) {
+  let payload;
+  try { payload = JSON.parse(event.payload_json ?? "{}"); } catch { return []; }
+  const refs = [
+    event.entity_type === "CUSTOMER" || event.entity_type === "CUSTOMER_ACCOUNT" ? event.entity_id : null,
+    payload.customerId,
+    payload.customer_id,
+    payload.payload?.customerId,
+    payload.payload?.customer_id,
+  ];
+  return [...new Set(refs.filter(value => typeof value === "string" && value.length > 0))];
+}
 async function main() {
   const identity = await api(`/accounts/${ACCOUNT_ID}/d1/database/${DATABASE_ID}`);
   assert.equal(identity.uuid, DATABASE_ID);
   assert.equal(identity.name, DATABASE_NAME);
   console.log("TARGET_IDENTITY=PASS");
 
+  // Select only identity and relationship fields; never retrieve customer names,
+  // phone numbers, addresses, payment notes, monetary amounts, or raw payloads.
   const customers = await select(
-    "SELECT customer_id,display_name,phone,address,credit_limit_mga,version,created_at,updated_at FROM business_customers ORDER BY customer_id"
+    "SELECT customer_id,version FROM business_customers ORDER BY customer_id"
   );
   const accounts = await select(
-    "SELECT customer_id,store_id,credit_limit_mga,status,version,created_at,updated_at FROM business_customer_store_accounts ORDER BY store_id,customer_id"
+    "SELECT customer_id,store_id,status,version FROM business_customer_store_accounts ORDER BY store_id,customer_id"
   );
   const events = await select(
-    "SELECT cursor,event_id,store_id,entity_type,entity_id,event_type,payload_json,created_at FROM sync_events WHERE entity_type IN ('CUSTOMER','CUSTOMER_ACCOUNT','SALE','DEBT_PAYMENT') ORDER BY cursor LIMIT 500"
+    "SELECT cursor,event_id,store_id,entity_type,entity_id,event_type,payload_json FROM sync_events WHERE entity_type IN ('CUSTOMER','CUSTOMER_ACCOUNT','SALE','DEBT_PAYMENT') ORDER BY cursor LIMIT 500"
   );
   const sales = await select(
-    "SELECT sale_id,sale_number,store_id,customer_id,sale_type,total_mga,paid_mga,remaining_mga,status,created_at FROM business_sales ORDER BY created_at,sale_id LIMIT 500"
+    "SELECT sale_id,store_id,customer_id,sale_type,status FROM business_sales ORDER BY sale_id LIMIT 500"
   );
   const payments = await select(
-    "SELECT payment_id,customer_id,store_id,amount_mga,payment_method,created_at FROM business_debt_payments ORDER BY created_at,payment_id LIMIT 500"
+    "SELECT payment_id,customer_id,store_id FROM business_debt_payments ORDER BY payment_id LIMIT 500"
   );
   const ledger = await select(
-    "SELECT ledger_entry_id,customer_id,store_id,sale_id,payment_id,entry_type,delta_mga,created_at FROM business_customer_ledger ORDER BY created_at,ledger_entry_id LIMIT 500"
+    "SELECT ledger_entry_id,customer_id,store_id,sale_id,payment_id,entry_type FROM business_customer_ledger ORDER BY ledger_entry_id LIMIT 500"
   );
-  const missingSaleCustomers = sales.filter(x => x.sale_type === "CREDIT" && (!x.customer_id || !customers.some(c => c.customer_id === x.customer_id)));
-  const missingPaymentCustomers = payments.filter(x => !customers.some(c => c.customer_id === x.customer_id));
-  const eventCustomerIds = new Set();
-  for (const e of events) {
-    try {
-      const p = JSON.parse(e.payload_json ?? "{}");
-      for (const v of [e.entity_type === "CUSTOMER" || e.entity_type === "CUSTOMER_ACCOUNT" ? e.entity_id : null,
-        p.customerId, p.payload?.customerId, p.payload?.entityId]) {
-        if (typeof v === "string" && v.length) eventCustomerIds.add(v);
-      }
-    } catch { /* preserve malformed payload in raw event output for inspection */ }
-  }
-  const eventIdsWithoutMaster = [...eventCustomerIds].filter(id => !customers.some(c => c.customer_id === id));
-  console.log("AUDIT_CUSTOMERS=" + JSON.stringify(customers));
-  console.log("AUDIT_CUSTOMER_ACCOUNTS=" + JSON.stringify(accounts));
-  console.log("AUDIT_CUSTOMER_RELATED_EVENTS=" + JSON.stringify(events));
-  console.log("AUDIT_SALES=" + JSON.stringify(sales));
-  console.log("AUDIT_DEBT_PAYMENTS=" + JSON.stringify(payments));
-  console.log("AUDIT_CUSTOMER_LEDGER=" + JSON.stringify(ledger));
-  console.log("AUDIT_CREDIT_SALES_WITH_MISSING_CUSTOMER_MASTER=" + JSON.stringify(missingSaleCustomers));
+
+  const customerIds = new Set(customers.map(row => row.customer_id));
+  const missingCreditSales = sales
+    .filter(row => row.sale_type === "CREDIT" && (!row.customer_id || !customerIds.has(row.customer_id)))
+    .map(row => ({ saleId: row.sale_id, storeId: row.store_id, customerId: row.customer_id ?? null, status: row.status }));
+  const missingPaymentCustomers = payments
+    .filter(row => !customerIds.has(row.customer_id))
+    .map(row => ({ paymentId: row.payment_id, storeId: row.store_id, customerId: row.customer_id }));
+  const eventRefs = events.flatMap(event => extractCustomerRefs(event).map(customerId => ({
+    cursor: event.cursor, eventId: event.event_id, storeId: event.store_id,
+    entityType: event.entity_type, entityId: event.entity_id,
+    eventType: event.event_type, customerId
+  })));
+  const missingEventRefs = eventRefs.filter(row => !customerIds.has(row.customerId));
+  const eventSummary = events.map(event => ({
+    cursor: event.cursor, eventId: event.event_id, storeId: event.store_id,
+    entityType: event.entity_type, entityId: event.entity_id, eventType: event.event_type
+  }));
+
+  console.log("AUDIT_COUNTS=" + JSON.stringify({
+    customers: customers.length, customerAccounts: accounts.length,
+    customerRelatedEvents: events.length, sales: sales.length,
+    debtPayments: payments.length, customerLedgerEntries: ledger.length
+  }));
+  console.log("AUDIT_CUSTOMER_IDS=" + JSON.stringify(customers.map(row => row.customer_id)));
+  console.log("AUDIT_CUSTOMER_ACCOUNT_LINKS=" + JSON.stringify(accounts));
+  console.log("AUDIT_CUSTOMER_RELATED_EVENT_INDEX=" + JSON.stringify(eventSummary));
+  console.log("AUDIT_EVENT_CUSTOMER_REFERENCES=" + JSON.stringify(eventRefs));
+  console.log("AUDIT_CREDIT_SALES_WITH_MISSING_CUSTOMER_MASTER=" + JSON.stringify(missingCreditSales));
   console.log("AUDIT_PAYMENTS_WITH_MISSING_CUSTOMER_MASTER=" + JSON.stringify(missingPaymentCustomers));
-  console.log("AUDIT_EVENT_CUSTOMER_IDS_WITHOUT_MASTER=" + JSON.stringify(eventIdsWithoutMaster));
+  console.log("AUDIT_EVENT_CUSTOMER_REFERENCES_WITHOUT_MASTER=" + JSON.stringify(missingEventRefs));
+  console.log("AUDIT_LEDGER_RELATIONSHIPS=" + JSON.stringify(ledger));
   console.log("AUDIT_SQL_MODE=SELECT_ONLY");
+  console.log("AUDIT_PERSONAL_DATA_OUTPUT=MINIMIZED");
   console.log("AUDIT_COMPLETED=PASS");
 }
-main().catch(error => { console.error(error instanceof Error ? error.stack : String(error)); process.exitCode = 1; });
+main().catch(error => { console.error(error instanceof Error ? error.message : String(error)); process.exitCode = 1; });
