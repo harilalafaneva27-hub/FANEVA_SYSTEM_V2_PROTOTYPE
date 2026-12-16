@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { validateProductionIdentity, assertExactProductionMigrations, assertSelectOnly, assertProductionWorkerBindings, EXPECTED_MIGRATIONS } from "./production-readonly-preflight.mjs";
+import { validateProductionIdentity, assertExactProductionMigrations, assertSelectOnly, assertProductionWorkerBindings, assertProductionRuntimeResponses, EXPECTED_MIGRATIONS } from "./production-readonly-preflight.mjs";
 
 const accountId = "b348dbb1c44604771fe12727de99b560";
 const validId = "11111111-2222-4333-8444-555555555555";
@@ -52,4 +52,25 @@ test("Production Worker must bind the exact Production D1 and stay in maintenanc
     binding.name === "FANEVA_ENVIRONMENT" ? { ...binding, text: "staging" } : binding), databaseId));
   assert.throws(() => assertProductionWorkerBindings(bindings.map(binding =>
     binding.name === "FANEVA_PRODUCTION_MAINTENANCE_MODE" ? { ...binding, text: "false" } : binding), databaseId));
+});
+
+test("Production runtime health and readiness must prove correct identity and maintenance mode", () => {
+  const health = {
+    ok: true,
+    service: "faneva-v2-production",
+    environment: "production",
+    maintenanceMode: true,
+  };
+  const ready = {
+    ok: true,
+    service: "faneva-v2-production",
+    environment: "production",
+    database: "ready",
+    migrations: "verified",
+    maintenanceMode: true,
+  };
+  assert.doesNotThrow(() => assertProductionRuntimeResponses(health, ready));
+  assert.throws(() => assertProductionRuntimeResponses({ ...health, maintenanceMode: false }, ready));
+  assert.throws(() => assertProductionRuntimeResponses(health, { ...ready, database: "not_ready" }));
+  assert.throws(() => assertProductionRuntimeResponses(health, { ...ready, environment: "staging" }));
 });
