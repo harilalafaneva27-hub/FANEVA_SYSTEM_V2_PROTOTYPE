@@ -27,10 +27,10 @@ async function request(path, init = {}) {
 }
 
 function assertSelectOnly(sql) {
-  const normalized = sql.trim().replace(/;\\s*$/, "");
-  assert.match(normalized, /^SELECT\\b/i);
+  const normalized = sql.trim().replace(/;\s*$/, "");
+  assert.match(normalized, /^SELECT\b/i);
   assert.ok(!normalized.includes(";"), "Multiple SQL statements forbidden");
-  assert.doesNotMatch(normalized, /\\b(INSERT|UPDATE|DELETE|REPLACE|DROP|ALTER|CREATE|TRUNCATE|VACUUM|ATTACH|DETACH|REINDEX|PRAGMA)\\b/i);
+  assert.doesNotMatch(normalized, /\b(INSERT|UPDATE|DELETE|REPLACE|DROP|ALTER|CREATE|TRUNCATE|VACUUM|ATTACH|DETACH|REINDEX|PRAGMA)\b/i);
 }
 async function select(id, sql) {
   assertSelectOnly(sql);
@@ -105,7 +105,7 @@ async function main() {
     });
   }
 
-  writeFileSync("candidate-d1-deep-audit.json", JSON.stringify(report, null, 2) + "\\n");
+  writeFileSync("candidate-d1-deep-audit.json", JSON.stringify(report, null, 2) + "\n");
   const lines = [
     "# FANEVA V2 — three candidate D1 deep read-only audit",
     "",
@@ -120,7 +120,7 @@ async function main() {
     "This audit reports counts, status groupings, timestamps and migration names only. It does not select usernames, password hashes, session tokens, device keys, customer data or business row contents.",
     "It does not query historical traffic or external integrations. No deletion decision is made.",
   ];
-  if (process.env.GITHUB_STEP_SUMMARY) appendFileSync(process.env.GITHUB_STEP_SUMMARY, lines.join("\\n"));
+  if (process.env.GITHUB_STEP_SUMMARY) appendFileSync(process.env.GITHUB_STEP_SUMMARY, lines.join("\n"));
   console.log("CANDIDATE_D1_DEEP_AUDIT=PASS");
   console.log("CANDIDATES_AUDITED=" + report.candidates.length);
   console.log("D1_WRITES=0");
