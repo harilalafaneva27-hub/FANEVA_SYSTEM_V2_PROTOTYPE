@@ -11,6 +11,9 @@ interface RemoteEntityIdentityDao {
     @Query("SELECT COUNT(*) FROM remote_entity_identities")
     suspend fun countAll(): Int
 
+    @Query("SELECT COUNT(*) FROM remote_entity_identities WHERE entityType = :entityType")
+    suspend fun countByEntityType(entityType: String): Int
+
     @Query(
         "SELECT * FROM remote_entity_identities " +
             "WHERE entityType = :entityType AND localId = :localId LIMIT 1"
