@@ -31,7 +31,7 @@ The live workflow requires exact disposable database name/UUID confirmations, `a
 
 ## Wrangler configuration
 
-`wrangler.toml` pins the approved V2 Staging Worker and Staging D1 name. `wrangler.production.toml` separately pins `faneva-v2-production-api` and `faneva-v2-production-db`, disables workers.dev and preview URLs, and keeps Production maintenance mode enabled. Its D1 UUID is intentionally a placeholder until a separately authorized Production D1 is created and its identity is independently verified. The Production config must never reuse the Staging or Disposable D1. Do not run `wrangler deploy` as part of offline checks.
+`wrangler.toml` pins the approved V2 Staging Worker and Staging D1 name. `wrangler.production.toml` separately pins `faneva-v2-production-api` and `faneva-v2-production-db`, enables its dedicated `workers.dev` endpoint, disables preview URLs, and keeps Production maintenance mode enabled. The Production D1 UUID remains a placeholder until the isolated database is created and its UUID independently verified. Its D1 UUID is intentionally a placeholder until a separately authorized Production D1 is created and its identity is independently verified. The Production config must never reuse the Staging or Disposable D1. Do not run `wrangler deploy` as part of offline checks.
 
 ## Staging migration and first ADMIN bootstrap
 
