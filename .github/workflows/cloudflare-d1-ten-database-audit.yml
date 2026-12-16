@@ -33,7 +33,7 @@ jobs:
           awk '/^          node --input-type=module <<.NODE./ {capture=1; next} /^          NODE$/ && capture {exit} capture {sub(/^          /, ""); print}' .github/workflows/cloudflare-d1-ten-database-audit.yml > "$RUNNER_TEMP/d1-audit-script.mjs"
           test -s "$RUNNER_TEMP/d1-audit-script.mjs"
           node --check "$RUNNER_TEMP/d1-audit-script.mjs"
-          test "$(grep -cE '^\\["faneva-v2-' "$RUNNER_TEMP/d1-audit-script.mjs")" -eq 10
+          test "$(grep -cE '^\["faneva-v2-' "$RUNNER_TEMP/d1-audit-script.mjs")" -eq 10
           ! grep -Eiq 'method: "(PUT|PATCH|DELETE)"|/d1/database/.*/(export|import)|wrangler deploy|DROP TABLE|DELETE FROM|INSERT INTO|UPDATE ' "$RUNNER_TEMP/d1-audit-script.mjs"
           echo "Embedded script syntax and read-only static guards: PASS"
 
