@@ -17,7 +17,7 @@ test("verifies D1 name and UUID before querying tables", () => {
 });
 
 test("enforces SELECT-only SQL and zero-write invariants", () => {
-  assert.ok(source.includes("assert.match(normalized, /^SELECT\\\\b/i)"));
+  assert.ok(source.includes("assert.match(normalized, /^SELECT\\b/i)"));
   assert.ok(source.includes("Multiple SQL statements forbidden"));
   assert.ok(source.includes("Read-only invariant: rows_written"));
   assert.ok(source.includes("Read-only invariant: changes"));
