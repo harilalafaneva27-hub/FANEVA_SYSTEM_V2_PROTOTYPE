@@ -23,7 +23,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          test "${GITHUB_REF_NAME}" = "audit/cloudflare-d1-insights-audit-permissions-2026-12-16"
+          test "${GITHUB_REF_NAME}" = "fix/cloudflare-permission-diagnostic-node-esm-2026-12-16"
           test -n "$CLOUDFLARE_API_TOKEN"
           test "$CLOUDFLARE_ACCOUNT_ID" = "b348dbb1c44604771fe12727de99b560"
           echo "Isolated diagnostic branch and token presence verified."
@@ -33,7 +33,7 @@ jobs:
         run: |
           set -euo pipefail
           node <<'NODE'
-          const fs = require('node:fs');
+          import fs from 'node:fs';
           const api = 'https://api.cloudflare.com/client/v4';
           const account = process.env.CLOUDFLARE_ACCOUNT_ID;
           const token = process.env.CLOUDFLARE_API_TOKEN;
