@@ -10,6 +10,7 @@ on:
       - feature/product-edit-delete
       - production-candidate-2026-12-15
       - prepare-production-worker-isolation-2026-12-15
+      - fix/customer-identity-bootstrap-recovery-2026-12-16
   pull_request:
     branches:
       - main
