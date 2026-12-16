@@ -133,7 +133,7 @@ jobs:
 
           const actualById = new Map(inventory.map(db => [db.uuid, db]));
           const expectedIds = new Set(expected.map(([, id]) => id));
-          const exactInventoryMatch = expected.length === 10 &&
+          const exactInventoryMatch = expected.length === 10 && inventory.length === 10 &&
             expected.every(([name, id]) => actualById.get(id)?.name === name) &&
             expectedIds.size === 10;
 
