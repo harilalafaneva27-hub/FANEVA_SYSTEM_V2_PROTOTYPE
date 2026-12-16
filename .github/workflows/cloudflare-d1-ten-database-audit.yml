@@ -1,0 +1,319 @@
+name: Cloudflare All 10 D1 Databases Audit (Read-only)
+
+on:
+  push:
+    branches:
+      - audit/cloudflare-all-10-d1-readonly-2026-12-16
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: cloudflare-all-10-d1-readonly-audit
+  cancel-in-progress: false
+
+jobs:
+  validate:
+    name: Validate the read-only audit workflow and embedded script
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "22.21.1"
+      - name: Check embedded JavaScript syntax and read-only guards
+        shell: bash
+        run: |
+          set -euo pipefail
+          awk '/^          node --input-type=module <<.NODE./ {capture=1; next} /^          NODE$/ && capture {exit} capture {sub(/^          /, ""); print}' .github/workflows/cloudflare-d1-ten-database-audit.yml > "$RUNNER_TEMP/d1-audit-script.mjs"
+          test -s "$RUNNER_TEMP/d1-audit-script.mjs"
+          node --check "$RUNNER_TEMP/d1-audit-script.mjs"
+          test "$(grep -cE '^[[:space:]]*\["faneva-v2-' "$RUNNER_TEMP/d1-audit-script.mjs")" -eq 10
+          ! grep -Eiq 'method: "(PUT|PATCH|DELETE)"|/d1/database/.*/(export|import)|wrangler deploy|DROP TABLE|DELETE FROM|INSERT INTO|UPDATE ' "$RUNNER_TEMP/d1-audit-script.mjs"
+          echo "Embedded script syntax and read-only static guards: PASS"
+
+  audit:
+    name: Audit exact ten D1 databases without changing them
+    needs: validate
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/audit/cloudflare-all-10-d1-readonly-2026-12-16'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    environment: faneva-v2-production
+    steps:
+      - name: Checkout the audited source revision
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Verify Node runtime
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "22.21.1"
+      - name: Read-only audit all ten D1 databases
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_PRODUCTION_D1_READ_TOKEN }}
+          CLOUDFLARE_WORKER_READ_TOKEN: ${{ secrets.CLOUDFLARE_PRODUCTION_WORKER_READ_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.FANEVA_V2_PRODUCTION_ACCOUNT_ID }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$CLOUDFLARE_ACCOUNT_ID" = "b348dbb1c44604771fe12727de99b560"
+          test -n "$CLOUDFLARE_API_TOKEN"
+          node --input-type=module <<'NODE'
+          import { appendFileSync, writeFileSync } from "node:fs";
+          import { execFileSync } from "node:child_process";
+
+          const account = process.env.CLOUDFLARE_ACCOUNT_ID;
+          const token = process.env.CLOUDFLARE_API_TOKEN;
+          const workerToken = process.env.CLOUDFLARE_WORKER_READ_TOKEN;
+          const api = "https://api.cloudflare.com/client/v4";
+          const expected = [
+            ["faneva-v2-disposable-47779880941-1", "60017657-0fd2-43c7-89d4-cad3be6ebaec"],
+            ["faneva-v2-disposable-46154399479-1", "6ea4e62c-d611-4217-a198-bb88d276b1e9"],
+            ["faneva-v2-disposable-20261128-test03", "9123b4c4-49b5-411a-a583-a1b3d65aab0d"],
+            ["faneva-v2-disposable-20261128-test02", "81760fc4-8540-4bb9-baf6-81c2a7f4237c"],
+            ["faneva-v2-disposable-46070296564-1", "0bdd3a3c-aa2b-4bf5-ad54-6f9cb92de467"],
+            ["faneva-v2-disposable-46068256371-1", "35bc65fb-2574-4d45-a9e2-0a197b8c9fd3"],
+            ["faneva-v2-disposable-46055147554-1", "398245e4-b98b-4348-a5d4-57b67cefda83"],
+            ["faneva-v2-disposable-45625947807-1", "ee5ef563-b154-4e7f-aa4d-d25928b130f0"],
+            ["faneva-v2-disposable-20261121", "6463c2a0-62bd-4ca7-834c-e5fedd8e5d98"],
+            ["faneva-v2-staging-db", "db0a27e3-898c-4116-8730-7bd1da0a1a10"]
+          ];
+          const protectedIds = new Set([
+            "60017657-0fd2-43c7-89d4-cad3be6ebaec",
+            "db0a27e3-898c-4116-8730-7bd1da0a1a10"
+          ]);
+          const headers = { authorization: "Bearer " + token, "content-type": "application/json" };
+
+          async function request(path, options = {}) {
+            const response = await fetch(api + path, { ...options, headers });
+            const body = await response.json().catch(() => ({}));
+            if (!response.ok || body.success !== true) {
+              const codes = (body.errors ?? []).map(e => e.code).filter(Boolean).join(",");
+              throw new Error("Cloudflare API request failed (HTTP " + response.status + "; codes=" + (codes || "not-provided") + ").");
+            }
+            return body;
+          }
+
+          async function select(databaseId, sql) {
+            // D1 SQL queries use HTTP POST; only fixed, generated SELECT statements
+            // are sent, authenticated with a D1 Read token.
+            const body = await request("/accounts/" + account + "/d1/database/" + databaseId + "/query", {
+              method: "POST",
+              body: JSON.stringify({ sql })
+            });
+            const item = body.result?.[0];
+            if (!item || item.success !== true) throw new Error("D1 SELECT query did not return success.");
+            const meta = item.meta ?? {};
+            if ((meta.rows_written ?? 0) !== 0 || (meta.changes ?? 0) !== 0) {
+              throw new Error("Read-only invariant failed: D1 reported a write or change.");
+            }
+            return { rows: item.results ?? [], meta };
+          }
+
+          function repoReferences(value) {
+            try {
+              const output = execFileSync("git", ["grep", "-n", "-I", "-F", "--", value,
+                ":!.github/workflows/cloudflare-d1-ten-database-audit.yml"], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
+              return output.trim().split("\n").filter(Boolean).slice(0, 100);
+            } catch (error) {
+              if (error.status === 1) return [];
+              throw error;
+            }
+          }
+
+          const inventory = [];
+          for (let page = 1, totalPages = 1; page <= totalPages; page++) {
+            const body = await request("/accounts/" + account + "/d1/database?page=" + page + "&per_page=100");
+            inventory.push(...(body.result ?? []));
+            totalPages = body.result_info?.total_pages ?? 1;
+          }
+
+          const actualById = new Map(inventory.map(db => [db.uuid, db]));
+          const expectedIds = new Set(expected.map(([, id]) => id));
+          const exactInventoryMatch = expected.length === 10 && inventory.length === 10 &&
+            expected.every(([name, id]) => actualById.get(id)?.name === name) &&
+            expectedIds.size === 10;
+
+          const workerBindingsByD1 = new Map();
+          const workerBindingAudit = { status: "TOKEN_NOT_CONFIGURED", scriptsChecked: 0, error: null };
+          if (workerToken) {
+            try {
+              const workerHeaders = { authorization: "Bearer " + workerToken, "content-type": "application/json" };
+              async function workerGet(path) {
+                const response = await fetch(api + path, { headers: workerHeaders });
+                const body = await response.json().catch(() => ({}));
+                if (!response.ok || body.success !== true) {
+                  throw new Error("Worker Scripts Read permission unavailable (HTTP " + response.status + ").");
+                }
+                return body;
+              }
+              const scripts = [];
+              for (let page = 1, totalPages = 1; page <= totalPages; page++) {
+                const body = await workerGet("/accounts/" + account + "/workers/scripts?page=" + page + "&per_page=100");
+                scripts.push(...(body.result ?? []));
+                totalPages = body.result_info?.total_pages ?? 1;
+              }
+              workerBindingAudit.scriptsChecked = scripts.length;
+              for (const script of scripts) {
+                const scriptName = script.id ?? script.name;
+                if (!scriptName) continue;
+                const settings = await workerGet("/accounts/" + account + "/workers/scripts/" +
+                  encodeURIComponent(scriptName) + "/settings");
+                for (const binding of settings.result?.bindings ?? []) {
+                  if (binding.type !== "d1") continue;
+                  const databaseId = binding.database_id ?? binding.id;
+                  if (!databaseId) continue;
+                  if (!workerBindingsByD1.has(databaseId)) workerBindingsByD1.set(databaseId, []);
+                  workerBindingsByD1.get(databaseId).push({ worker: scriptName, binding: binding.name ?? null });
+                }
+              }
+              workerBindingAudit.status = "COMPLETE";
+            } catch (error) {
+              workerBindingAudit.status = "UNAVAILABLE";
+              workerBindingAudit.error = String(error.message ?? error);
+            }
+          }
+
+          const report = {
+            audit: "Cloudflare D1 account-wide ten-database read-only audit",
+            generatedAt: new Date().toISOString(),
+            accountId: account,
+            expectedDatabaseCount: expected.length,
+            cloudflareDatabaseCount: inventory.length,
+            exactInventoryMatch,
+            workerBindingAudit,
+            access: { tokenScope: "D1 Read", workerTokenScope: "Workers Scripts Read", sqlStatements: "SELECT only", writes: 0, migrations: 0, exports: 0, deletes: 0 },
+            databases: []
+          };
+
+          for (const [name, id] of expected) {
+            const listed = actualById.get(id);
+            const entry = {
+              name, uuid: id,
+              protected: protectedIds.has(id),
+              identityVerified: listed?.name === name,
+              metadata: null,
+              schema: { tables: [], views: [], indexes: [] },
+              rowCounts: {},
+              totalRows: null,
+              queryMetrics: { rowsRead: 0, rowsWritten: 0, changes: 0 },
+              repositoryReferences: { name: repoReferences(name), uuid: repoReferences(id) },
+              liveWorkerBindings: workerBindingsByD1.get(id) ?? [],
+              status: "NOT_AUDITED",
+              deletionAssessment: "NO_DELETE_DECISION"
+            };
+
+            if (!entry.identityVerified) {
+              entry.status = "IDENTITY_MISMATCH_OR_NOT_FOUND";
+              report.databases.push(entry);
+              continue;
+            }
+
+            try {
+              const metadata = await request("/accounts/" + account + "/d1/database/" + id);
+              const db = metadata.result;
+              if (db.uuid !== id || db.name !== name) throw new Error("D1 metadata identity mismatch.");
+              entry.metadata = {
+                createdAt: db.created_at ?? null,
+                version: db.version ?? null,
+                jurisdiction: db.jurisdiction ?? null,
+                fileSizeBytes: db.file_size ?? db.size ?? null
+              };
+
+              const schema = await select(id,
+                "SELECT type, name, tbl_name, sql FROM sqlite_schema " +
+                "WHERE name NOT LIKE 'sqlite_%' ORDER BY type, name");
+              for (const row of schema.rows) {
+                const item = { name: row.name, tableName: row.tbl_name, definition: row.sql };
+                if (row.type === "table") entry.schema.tables.push(item);
+                else if (row.type === "view") entry.schema.views.push(item);
+                else if (row.type === "index") entry.schema.indexes.push(item);
+              }
+              entry.queryMetrics.rowsRead += Number(schema.meta.rows_read ?? 0);
+              entry.queryMetrics.rowsWritten += Number(schema.meta.rows_written ?? 0);
+              entry.queryMetrics.changes += Number(schema.meta.changes ?? 0);
+
+              let totalRows = 0;
+              let allCountsSucceeded = true;
+              for (const table of entry.schema.tables) {
+                const quoted = '"' + table.name.replaceAll('"', '""') + '"';
+                try {
+                  const count = await select(id, "SELECT COUNT(*) AS row_count FROM " + quoted);
+                  const value = Number(count.rows?.[0]?.row_count);
+                  if (!Number.isSafeInteger(value) || value < 0) throw new Error("Invalid COUNT result.");
+                  entry.rowCounts[table.name] = value;
+                  totalRows += value;
+                  entry.queryMetrics.rowsRead += Number(count.meta.rows_read ?? 0);
+                  entry.queryMetrics.rowsWritten += Number(count.meta.rows_written ?? 0);
+                  entry.queryMetrics.changes += Number(count.meta.changes ?? 0);
+                } catch (error) {
+                  allCountsSucceeded = false;
+                  entry.rowCounts[table.name] = "COUNT_UNAVAILABLE";
+                  entry.rowCountError = String(error.message ?? error);
+                }
+              }
+              entry.totalRows = allCountsSucceeded ? totalRows : null;
+              entry.status = allCountsSucceeded ? "AUDIT_COMPLETE" : "PARTIAL_COUNT_AUDIT";
+              const sourceRefs = entry.repositoryReferences.name.length + entry.repositoryReferences.uuid.length;
+              if (entry.protected) {
+                entry.deletionAssessment = "KEEP_PROTECTED_STAGING_OR_PRIMARY_DISPOSABLE";
+              } else if (!exactInventoryMatch) {
+                entry.deletionAssessment = "NO_DELETE_DECISION_INVENTORY_MISMATCH";
+              } else if (allCountsSucceeded && totalRows === 0 && sourceRefs === 0 &&
+                workerBindingAudit.status === "COMPLETE" && entry.liveWorkerBindings.length === 0) {
+                entry.deletionAssessment = "CANDIDATE_FOR_MANUAL_REVIEW_ONLY";
+              } else {
+                entry.deletionAssessment = "RETAIN_OR_INVESTIGATE";
+              }
+            } catch (error) {
+              entry.status = "AUDIT_ERROR";
+              entry.error = String(error.message ?? error);
+              entry.deletionAssessment = "NO_DELETE_DECISION";
+            }
+            report.databases.push(entry);
+          }
+
+          const allAudited = report.databases.length === 10 &&
+            report.databases.every(db => db.identityVerified && db.status === "AUDIT_COMPLETE");
+          report.auditComplete = exactInventoryMatch && allAudited;
+          report.deletionSafetyNote =
+            "No database is deleted or modified. Live Worker bindings are checked only when the optional Workers Scripts Read token succeeds. Historical traffic and external integrations are not queried. A candidate is only for manual review, never automatic deletion.";
+
+          writeFileSync("d1-ten-database-audit.json", JSON.stringify(report, null, 2) + "\n");
+          const lines = [
+            "# FANEVA V2 — Cloudflare D1 audit",
+            "",
+            "- Exact inventory match: **" + (exactInventoryMatch ? "PASS" : "FAIL") + "**",
+            "- Audited successfully: **" + report.databases.filter(db => db.status === "AUDIT_COMPLETE").length + "/10**",
+            "- Access: **D1 Read token; fixed SELECT statements only**",
+            "- Live Worker binding audit: **" + workerBindingAudit.status + "** (" + workerBindingAudit.scriptsChecked + " scripts checked)",
+            "- Writes / migrations / exports / deletions: **0**",
+            "",
+            "| Database | Tables | Total rows | Repo refs | Live Worker bindings | Assessment |",
+            "|---|---:|---:|---:|---:|---|"
+          ];
+          for (const db of report.databases) {
+            const refs = db.repositoryReferences.name.length + db.repositoryReferences.uuid.length;
+            lines.push("| " + db.name + " | " + db.schema.tables.length + " | " +
+              (db.totalRows ?? "unknown") + " | " + refs + " | " + db.liveWorkerBindings.length + " | " + db.deletionAssessment + " |");
+          }
+          lines.push("", "**Limitation:** historical traffic and external integrations are not queried. If Worker binding audit is unavailable, no D1 can become a deletion candidate. CANDIDATE_FOR_MANUAL_REVIEW_ONLY is not authorization to delete.", "");
+          appendFileSync(process.env.GITHUB_STEP_SUMMARY, lines.join("\n"));
+          if (!report.auditComplete) {
+            console.error("Audit incomplete or Cloudflare inventory differs from the ten supplied identities. No deletion assessment is actionable.");
+            process.exitCode = 1;
+          }
+          NODE
+      - name: Upload metadata audit report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: faneva-v2-d1-ten-database-readonly-audit-${{ github.run_id }}
+          path: d1-ten-database-audit.json
+          if-no-files-found: warn
+          retention-days: 7
