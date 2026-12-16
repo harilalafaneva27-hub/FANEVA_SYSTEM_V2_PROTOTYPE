@@ -48,8 +48,8 @@ jobs:
           PRODUCTION_D1_ID: ${{ vars.FANEVA_V2_PRODUCTION_D1_ID }}
         run: |
           set -euo pipefail
-          sed "s/REPLACE_WITH_VERIFIED_PRODUCTION_DATABASE_ID/$PRODUCTION_D1_ID/" backend/cloudflare-worker/wrangler.production.toml > "$RUNNER_TEMP/wrangler.production.toml"
-          ! grep -q 'REPLACE_WITH_VERIFIED' "$RUNNER_TEMP/wrangler.production.toml"
+          sed "s/REPLACE_WITH_VERIFIED_PRODUCTION_DATABASE_ID/$PRODUCTION_D1_ID/" backend/cloudflare-worker/wrangler.production.toml > "backend/cloudflare-worker/wrangler.production.generated.toml"
+          ! grep -q 'REPLACE_WITH_VERIFIED' "backend/cloudflare-worker/wrangler.production.generated.toml"
       - name: Verify Production D1 identity and completed migration baseline (read-only)
         env:
           CLOUDFLARE_ACCOUNT_ID: ${{ vars.FANEVA_V2_PRODUCTION_ACCOUNT_ID }}
@@ -79,7 +79,7 @@ jobs:
         run: |
           set -euo pipefail
           test -n "$CLOUDFLARE_API_TOKEN"
-          npx wrangler deploy --config "$RUNNER_TEMP/wrangler.production.toml"
+          npx wrangler deploy --config "backend/cloudflare-worker/wrangler.production.generated.toml"
       - name: Record deployment URL for read-only verification
         run: |
           echo "Worker deployment command completed. Verify https://faneva-v2-production-api.fanyaina29.workers.dev with the Production read-only preflight before any activation." >> "$GITHUB_STEP_SUMMARY"
