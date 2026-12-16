@@ -79,7 +79,8 @@ jobs:
         run: |
           set -euo pipefail
           test -n "$CLOUDFLARE_API_TOKEN"
-          npx wrangler deploy --config "backend/cloudflare-worker/wrangler.production.generated.toml"
+          npx wrangler deploy --config wrangler.production.generated.toml
+          rm -f wrangler.production.generated.toml
       - name: Record deployment URL for read-only verification
         run: |
           echo "Worker deployment command completed. Verify https://faneva-v2-production-api.fanyaina29.workers.dev with the Production read-only preflight before any activation." >> "$GITHUB_STEP_SUMMARY"
