@@ -1,0 +1,64 @@
+name: FANEVA V2 Production Worker Deploy (Maintenance Only)
+
+on:
+  workflow_dispatch:
+    inputs:
+      confirmation:
+        description: Type DEPLOY_FANEVA_V2_PRODUCTION_WORKER_MAINTENANCE to deploy with maintenance mode ON
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: faneva-v2-production-worker-deploy
+  cancel-in-progress: false
+
+jobs:
+  deploy-production-worker:
+    if: github.ref == 'refs/heads/prepare-production-worker-isolation-2026-12-15' && inputs.confirmation == 'DEPLOY_FANEVA_V2_PRODUCTION_WORKER_MAINTENANCE'
+    runs-on: ubuntu-latest
+    environment: faneva-v2-production
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Install pinned Wrangler
+        working-directory: backend/cloudflare-worker
+        run: npm ci
+      - name: Validate exact Production identity and maintenance configuration
+        env:
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.FANEVA_V2_PRODUCTION_ACCOUNT_ID }}
+          PRODUCTION_D1_ID: ${{ vars.FANEVA_V2_PRODUCTION_D1_ID }}
+        run: |
+          set -euo pipefail
+          test "$CLOUDFLARE_ACCOUNT_ID" = "b348dbb1c44604771fe12727de99b560"
+          [[ "$PRODUCTION_D1_ID" =~ ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$ ]]
+          test "$PRODUCTION_D1_ID" != "60017657-0fd2-43c7-89d4-cad3be6ebaec"
+          test "$PRODUCTION_D1_ID" != "db0a27e3-898c-4116-8730-7bd1da0a1a10"
+          grep -q '^workers_dev = true$' backend/cloudflare-worker/wrangler.production.toml
+          grep -q '^preview_urls = false$' backend/cloudflare-worker/wrangler.production.toml
+          grep -q '^FANEVA_PRODUCTION_MAINTENANCE_MODE = "true"$' backend/cloudflare-worker/wrangler.production.toml
+      - name: Render isolated Wrangler config with verified D1 UUID
+        env:
+          PRODUCTION_D1_ID: ${{ vars.FANEVA_V2_PRODUCTION_D1_ID }}
+        run: |
+          set -euo pipefail
+          sed "s/REPLACE_WITH_VERIFIED_PRODUCTION_DATABASE_ID/$PRODUCTION_D1_ID/" backend/cloudflare-worker/wrangler.production.toml > "$RUNNER_TEMP/wrangler.production.toml"
+          ! grep -q 'REPLACE_WITH_VERIFIED' "$RUNNER_TEMP/wrangler.production.toml"
+      - name: Deploy Production Worker in maintenance mode
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_PRODUCTION_WORKER_DEPLOY_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.FANEVA_V2_PRODUCTION_ACCOUNT_ID }}
+        working-directory: backend/cloudflare-worker
+        run: |
+          set -euo pipefail
+          test -n "$CLOUDFLARE_API_TOKEN"
+          npx wrangler deploy --config "$RUNNER_TEMP/wrangler.production.toml"
+      - name: Record deployment URL for read-only verification
+        run: |
+          echo "Worker deployment command completed. Verify https://faneva-v2-production-api.fanyaina29.workers.dev with the Production read-only preflight before any activation." >> "$GITHUB_STEP_SUMMARY"
