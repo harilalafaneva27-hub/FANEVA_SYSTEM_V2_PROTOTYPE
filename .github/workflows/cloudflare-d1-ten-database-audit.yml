@@ -282,7 +282,7 @@ jobs:
             report.databases.every(db => db.identityVerified && db.status === "AUDIT_COMPLETE");
           report.auditComplete = exactInventoryMatch && allAudited;
           report.deletionSafetyNote =
-            "No database is deleted or modified. Repository text matches do not prove live Worker bindings, and this workflow does not inspect live Worker bindings or historical traffic. A candidate is only for manual review, never automatic deletion.";
+            "No database is deleted or modified. Live Worker bindings are checked only when the optional Workers Scripts Read token succeeds. Historical traffic and external integrations are not queried. A candidate is only for manual review, never automatic deletion.";
 
           writeFileSync("d1-ten-database-audit.json", JSON.stringify(report, null, 2) + "\n");
           const lines = [
