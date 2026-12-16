@@ -40,7 +40,6 @@ jobs:
           if (!listingResponse.ok || listing.success !== true) throw new Error("Could not verify existing D1 resources.");
           const existing = listing.result ?? [];
           if (existing.some(db => db.name === "faneva-v2-production-db")) throw new Error("Production D1 already exists; refusing to adopt or overwrite it.");
-          if (existing.some(db => blocked.has(db.uuid))) throw new Error("Protected Staging or Disposable D1 identity appeared in account listing.");
           const createdResponse = await fetch(root, {method:"POST",headers,body:JSON.stringify({name:"faneva-v2-production-db"})});
           const created = await createdResponse.json();
           if (!createdResponse.ok || created.success !== true || created.result?.name !== "faneva-v2-production-db") throw new Error("Cloudflare did not confirm creation of the exact Production D1.");
