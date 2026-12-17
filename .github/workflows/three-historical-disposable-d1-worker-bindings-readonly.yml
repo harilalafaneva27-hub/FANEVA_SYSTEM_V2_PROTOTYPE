@@ -29,12 +29,13 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: 22
-      - name: Validate script and read-only credential
+      - name: Validate script and run regression tests
         shell: bash
         run: |
           set -euo pipefail
           test -n "$CLOUDFLARE_WORKER_READ_TOKEN"
           test -n "$CLOUDFLARE_ACCOUNT_ID"
           node --check backend/cloudflare-worker/scripts/three-historical-disposable-d1-worker-bindings-readonly.mjs
+          node --test backend/cloudflare-worker/scripts/three-historical-disposable-d1-worker-bindings-readonly.test.mjs
       - name: Inspect every Worker settings object (read-only)
         run: node backend/cloudflare-worker/scripts/three-historical-disposable-d1-worker-bindings-readonly.mjs
