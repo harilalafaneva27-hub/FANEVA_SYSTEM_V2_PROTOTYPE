@@ -54,7 +54,7 @@ jobs:
               const codes = errors.map(x => x.code || 'unknown').join(',');
               const detail = [...errors, ...messages]
                 .map(x => typeof x?.message === 'string'
-                  ? x.message.replace(/[\\r\\n\\t]+/g, ' ').slice(0, 240)
+                  ? x.message.replace(/[\r\n\t]+/g, ' ').slice(0, 240)
                   : '')
                 .filter(Boolean)
                 .join(' | ');
