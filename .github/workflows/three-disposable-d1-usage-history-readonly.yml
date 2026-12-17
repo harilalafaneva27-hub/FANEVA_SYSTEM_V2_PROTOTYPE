@@ -23,7 +23,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          test "${GITHUB_REF_NAME}" = "fix/d1-insights-usage-audit-readonly-2026-12-16"
+          test "${GITHUB_REF_NAME}" = "fix/d1-usage-audit-correct-third-uuid-2026-12-17"
           test -n "$CLOUDFLARE_API_TOKEN"
           test "$CLOUDFLARE_ACCOUNT_ID" = "b348dbb1c44604771fe12727de99b560"
           echo "Dedicated audit branch and scoped token present."
@@ -40,7 +40,7 @@ jobs:
           const candidates = [
             { name: 'faneva-v2-disposable-20261128-test02', id: '81760fc4-8540-4bb9-baf6-81c2a7f4237c' },
             { name: 'faneva-v2-disposable-46070296564-1', id: '0bdd3a3c-aa2b-4bf5-ad54-6f9cb92de467' },
-            { name: 'faneva-v2-disposable-46055147554-1', id: '398245e4-8540-4bb5-ad54-6f9cb92de467' },
+            { name: 'faneva-v2-disposable-46055147554-1', id: '398245e4-b98b-4348-a5d4-57b67cefda83' },
           ];
           async function get(path) {
             const response = await fetch(api + path, {
@@ -71,6 +71,13 @@ jobs:
           auditStart.setUTCMonth(auditStart.getUTCMonth() - 17);
           const auditStartText = auditStart.toISOString();
           const auditEndText = now.toISOString();
+          // Verify each exact D1 identity before querying usage or audit history.
+          for (const db of candidates) {
+            const identity = await get('/accounts/' + account + '/d1/database/' + db.id);
+            if (identity.result?.uuid !== db.id || identity.result?.name !== db.name) {
+              throw new Error('D1 identity mismatch; refusing to continue for ' + db.name);
+            }
+          }
           const usageParams = new URLSearchParams({
             order_by: 'queries',
             since: usageStart,
