@@ -23,7 +23,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          test "${GITHUB_REF_NAME}" = "audit/three-disposable-d1-usage-history-2026-12-16"
+          test "${GITHUB_REF_NAME}" = "fix/d1-insights-usage-audit-readonly-2026-12-16"
           test -n "$CLOUDFLARE_API_TOKEN"
           test "$CLOUDFLARE_ACCOUNT_ID" = "b348dbb1c44604771fe12727de99b560"
           echo "Dedicated audit branch and scoped token present."
@@ -33,14 +33,14 @@ jobs:
         run: |
           set -euo pipefail
           node <<'NODE'
-          const fs = require('node:fs');
+          import fs from 'node:fs';
           const account = process.env.CLOUDFLARE_ACCOUNT_ID;
           const token = process.env.CLOUDFLARE_API_TOKEN;
           const api = 'https://api.cloudflare.com/client/v4';
           const candidates = [
             { name: 'faneva-v2-disposable-20261128-test02', id: '81760fc4-8540-4bb9-baf6-81c2a7f4237c' },
             { name: 'faneva-v2-disposable-46070296564-1', id: '0bdd3a3c-aa2b-4bf5-ad54-6f9cb92de467' },
-            { name: 'faneva-v2-disposable-46055147554-1', id: '398245e4-8540-4bb9-baf6-81c2a7f4237c' },
+            { name: 'faneva-v2-disposable-46055147554-1', id: '398245e4-8540-4bb5-ad54-6f9cb92de467' },
           ];
           async function get(path) {
             const response = await fetch(api + path, {
@@ -49,8 +49,18 @@ jobs:
             });
             const body = await response.json().catch(() => ({}));
             if (!response.ok || body.success !== true) {
-              const codes = (body.errors || []).map(x => x.code || 'unknown').join(',');
-              throw new Error('Cloudflare read API failed: HTTP ' + response.status + ' codes=' + (codes || 'unknown'));
+              const errors = Array.isArray(body.errors) ? body.errors : [];
+              const messages = Array.isArray(body.messages) ? body.messages : [];
+              const codes = errors.map(x => x.code || 'unknown').join(',');
+              const detail = [...errors, ...messages]
+                .map(x => typeof x?.message === 'string'
+                  ? x.message.replace(/[\r\n\t]+/g, ' ').slice(0, 240)
+                  : '')
+                .filter(Boolean)
+                .join(' | ');
+              throw new Error('Cloudflare read API failed: HTTP ' + response.status +
+                ' codes=' + (codes || 'none') +
+                ' detail=' + (detail || 'not-provided'));
             }
             return body;
           }
@@ -58,14 +68,23 @@ jobs:
           const usageStart = new Date(now.getTime() - 31 * 86400000).toISOString();
           const usageEnd = now.toISOString();
           const auditStart = new Date(now);
-          auditStart.setUTCMonth(auditStart.getUTCMonth() - 18);
+          auditStart.setUTCMonth(auditStart.getUTCMonth() - 17);
           const auditStartText = auditStart.toISOString();
           const auditEndText = now.toISOString();
+          const usageParams = new URLSearchParams({
+            order_by: 'queries',
+            since: usageStart,
+            until: usageEnd,
+            limit: '1000',
+          });
+          // This endpoint returns account-wide usage; database_id is not a supported query parameter.
+          const usage = await get('/accounts/' + account + '/d1/insights/databases?' + usageParams.toString());
+          const usageRows = usage.result || [];
           const report = {
             generatedAt: now.toISOString(),
             accountId: account,
             mode: 'READ_ONLY',
-            windows: { d1Usage: { since: usageStart, until: usageEnd, maxDays: 31 }, resourceAudit: { since: auditStartText, before: auditEndText, maxMonths: 18 } },
+            windows: { d1Usage: { since: usageStart, until: usageEnd, maxDays: 31 }, resourceAudit: { since: auditStartText, before: auditEndText, maxMonths: 17 } },
             candidates: [],
             writes: 0,
             migrationsApplied: 0,
@@ -73,10 +92,7 @@ jobs:
             deletionDecision: 'NOT_AUTHORIZED_BY_THIS_AUDIT',
           };
           for (const db of candidates) {
-            const usagePath = '/accounts/' + account + '/d1/insights/databases?order_by=queries&since=' +
-              encodeURIComponent(usageStart) + '&until=' + encodeURIComponent(usageEnd) + '&database_id=' + encodeURIComponent(db.id);
-            const usage = await get(usagePath);
-            const matchingUsage = (usage.result || []).filter(x => x.database_id === db.id);
+            const matchingUsage = usageRows.filter(x => x.database_id === db.id);
             let cursor = null;
             let pages = 0;
             let auditEvents = [];
@@ -94,16 +110,12 @@ jobs:
               auditEvents.push(...rows.map(x => ({
                 time: x.action?.time || null,
                 actionType: x.action?.type || null,
-                actionDescription: x.action?.description || null,
                 actionResult: x.action?.result || null,
                 resourceId: x.resource?.id || null,
                 resourceProduct: x.resource?.product || null,
                 resourceType: x.resource?.type || null,
                 method: x.raw?.method || null,
                 statusCode: x.raw?.status_code ?? null,
-                requestPath: x.raw?.uri || null,
-                actorType: x.actor?.type || null,
-                actorContext: x.actor?.context || null,
               })));
               cursor = logs.result_info?.cursor || null;
               pages++;
@@ -134,7 +146,8 @@ jobs:
             '',
             '- Read-only API calls only; no SQL, writes, migrations, deployments, or deletions.',
             '- D1 usage window: last 31 days (Cloudflare D1 analytics retention).',
-            '- Resource audit window: last 18 months (Cloudflare Audit Logs v2 retention).',
+            '- Resource audit window: last 17 months (inside Cloudflare Audit Logs v2 18-month retention boundary).',
+            '- Audit event details exclude actor context, request URI, emails, and IP addresses.',
             '',
             '| D1 | Queries (31d) | Rows read | Rows written | Audit events (18mo) | Assessment |',
             '|---|---:|---:|---:|---:|---|',

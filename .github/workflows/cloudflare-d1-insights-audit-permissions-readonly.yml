@@ -23,7 +23,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          test "${GITHUB_REF_NAME}" = "fix/cloudflare-permission-diagnostic-node-esm-2026-12-16"
+          test "${GITHUB_REF_NAME}" = "fix/d1-insights-usage-audit-readonly-2026-12-16"
           test -n "$CLOUDFLARE_API_TOKEN"
           test "$CLOUDFLARE_ACCOUNT_ID" = "b348dbb1c44604771fe12727de99b560"
           echo "Isolated diagnostic branch and token presence verified."
@@ -37,7 +37,6 @@ jobs:
           const api = 'https://api.cloudflare.com/client/v4';
           const account = process.env.CLOUDFLARE_ACCOUNT_ID;
           const token = process.env.CLOUDFLARE_API_TOKEN;
-          const databaseId = '81760fc4-8540-4bb9-baf6-81c2a7f4237c';
           const now = new Date();
           const since = new Date(now.getTime() - 24 * 60 * 60 * 1000).toISOString();
           const until = now.toISOString();
@@ -74,8 +73,9 @@ jobs:
             }
           }
 
-          const usageParams = new URLSearchParams({ order_by: 'queries', since, until, database_id: databaseId });
-          const auditParams = new URLSearchParams({ since, before: until, resource_id: databaseId, limit: '1', direction: 'desc' });
+          // The /databases endpoint does not accept database_id. Filter its result locally in the full audit.
+          const usageParams = new URLSearchParams({ order_by: 'queries', since, until, limit: '1000' });
+          const auditParams = new URLSearchParams({ since, before: until, limit: '1', direction: 'desc' });
           const results = [];
           results.push(await probe('D1_INSIGHTS', '/accounts/' + account + '/d1/insights/databases?' + usageParams.toString()));
           results.push(await probe('ACCOUNT_AUDIT_LOGS_V2', '/accounts/' + account + '/logs/audit?' + auditParams.toString()));
