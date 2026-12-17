@@ -7,6 +7,9 @@ on:
       - "backend/cloudflare-worker/scripts/staging-d1-readonly-preflight.sh"
       - "backend/cloudflare-worker/wrangler.toml"
       - ".github/workflows/staging-d1-readonly-preflight.yml"
+      - ".github/workflows/three-historical-disposable-d1-worker-bindings-readonly.yml"
+      - "backend/cloudflare-worker/scripts/three-historical-disposable-d1-worker-bindings-readonly.mjs"
+      - "backend/cloudflare-worker/scripts/three-historical-disposable-d1-worker-bindings-readonly.test.mjs"
   push:
     branches:
       - feature/product-edit-delete
@@ -37,6 +40,11 @@ jobs:
           persist-credentials: false
       - name: Validate preflight shell syntax
         run: bash -n backend/cloudflare-worker/scripts/staging-d1-readonly-preflight.sh
+      - name: Validate historical disposable D1 Worker binding audit tests (offline)
+        run: |
+          set -euo pipefail
+          node --check backend/cloudflare-worker/scripts/three-historical-disposable-d1-worker-bindings-readonly.mjs
+          node --test backend/cloudflare-worker/scripts/three-historical-disposable-d1-worker-bindings-readonly.test.mjs
       - name: Validate separate credential references
         shell: bash
         run: |
