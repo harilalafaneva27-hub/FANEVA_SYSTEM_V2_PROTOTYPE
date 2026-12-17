@@ -8,11 +8,11 @@ const ids = [
   "398245e4-b98b-4348-a5d4-57b67cefda83",
 ];
 
-test("matches all three exact historical D1 UUIDs", () => {
+test("matches canonical database_id and legacy id fields for exact D1 UUIDs", () => {
   const result = findTargetBindings([
-    { name: "worker-a", bindings: [{ type: "d1", id: ids[0] }, { type: "kv_namespace", id: ids[1] }] },
-    { name: "worker-b", bindings: [{ type: "d1", id: ids[1] }, { type: "d1", id: ids[2] }] },
-    { name: "unrelated", bindings: [{ type: "d1", id: "60017657-0fd2-43c7-89d4-cad3be6ebaec" }] },
+    { name: "worker-a", bindings: [{ type: "d1", database_id: ids[0] }, { type: "kv_namespace", id: ids[1] }] },
+    { name: "worker-b", bindings: [{ type: "d1", database_id: ids[1] }, { type: "d1", id: ids[2] }] },
+    { name: "unrelated", bindings: [{ type: "d1", database_id: "60017657-0fd2-43c7-89d4-cad3be6ebaec" }] },
   ]);
   assert.deepEqual(result[ids[0]], ["worker-a"]);
   assert.deepEqual(result[ids[1]], ["worker-b"]);
@@ -26,4 +26,8 @@ test("returns empty matches only after complete supplied inventory", () => {
 
 test("fails closed when bindings are unavailable", () => {
   assert.throws(() => findTargetBindings([{ name: "worker" }]), /Bindings missing/);
+});
+
+test("fails closed when a D1 binding has no database identifier", () => {
+  assert.throws(() => findTargetBindings([{ name: "worker", bindings: [{ type: "d1", name: "DB" }] }]), /D1 database identifier missing/);
 });
