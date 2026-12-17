@@ -118,6 +118,8 @@ jobs:
                 time: x.action?.time || null,
                 actionType: x.action?.type || null,
                 actionResult: x.action?.result || null,
+                actorId: x.actor?.id || null,
+                actorType: x.actor?.type || null,
                 resourceId: x.resource?.id || null,
                 resourceProduct: x.resource?.product || null,
                 resourceType: x.resource?.type || null,
