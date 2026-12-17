@@ -88,6 +88,14 @@ jobs:
             "60017657-0fd2-43c7-89d4-cad3be6ebaec",
             "db0a27e3-898c-4116-8730-7bd1da0a1a10"
           ]);
+          // These three D1s have verified historical Cloudflare Audit Log activity.
+          // Keep them out of even the manual-retirement-candidate classification
+          // until a separate dependency/owner review explicitly clears the history.
+          const historicalActivityIds = new Set([
+            "81760fc4-8540-4bb9-baf6-81c2a7f4237c",
+            "0bdd3a3c-aa2b-4bf5-ad54-6f9cb92de467",
+            "398245e4-b98b-4348-a5d4-57b67cefda83"
+          ]);
           const headers = { authorization: "Bearer " + token, "content-type": "application/json" };
 
           async function request(path, options = {}) {
@@ -197,6 +205,10 @@ jobs:
             const entry = {
               name, uuid: id,
               protected: protectedIds.has(id),
+              historicalActivityKnown: historicalActivityIds.has(id),
+              historicalActivityEvidence: historicalActivityIds.has(id)
+                ? "Cloudflare Audit Logs: 937 events observed through 2026-12-17; see usage-history audit run 49981427909"
+                : null,
               identityVerified: listed?.name === name,
               metadata: null,
               schema: { tables: [], views: [], indexes: [] },
@@ -271,6 +283,8 @@ jobs:
               const sourceRefs = entry.repositoryReferences.name.length + entry.repositoryReferences.uuid.length;
               if (entry.protected) {
                 entry.deletionAssessment = "KEEP_PROTECTED_STAGING_OR_PRIMARY_DISPOSABLE";
+              } else if (entry.historicalActivityKnown) {
+                entry.deletionAssessment = "RETAIN_HISTORICAL_ACTIVITY_DEPENDENCY_REVIEW_REQUIRED";
               } else if (!exactInventoryMatch) {
                 entry.deletionAssessment = "NO_DELETE_DECISION_INVENTORY_MISMATCH";
               } else if (allCountsSucceeded && totalRows === 0 && sourceRefs === 0 &&
@@ -291,7 +305,7 @@ jobs:
             report.databases.every(db => db.identityVerified && db.status === "AUDIT_COMPLETE");
           report.auditComplete = exactInventoryMatch && allAudited;
           report.deletionSafetyNote =
-            "No database is deleted or modified. Live Worker bindings are checked only when the optional Workers Scripts Read token succeeds. Historical traffic and external integrations are not queried. A candidate is only for manual review, never automatic deletion.";
+            "No database is deleted or modified. Live Worker bindings are checked only when the optional Workers Scripts Read token succeeds. Historical traffic and external integrations are not queried by this workflow. The three D1s with known historical activity are forced to RETAIN_HISTORICAL_ACTIVITY_DEPENDENCY_REVIEW_REQUIRED and cannot be classified as manual-retirement candidates by this report. A candidate is only for manual review, never automatic deletion.";
 
           writeFileSync("d1-ten-database-audit.json", JSON.stringify(report, null, 2) + "\n");
           const lines = [
@@ -303,15 +317,16 @@ jobs:
             "- Live Worker binding audit: **" + workerBindingAudit.status + "** (" + workerBindingAudit.scriptsChecked + " scripts checked)",
             "- Writes / migrations / exports / deletions: **0**",
             "",
-            "| Database | Tables | Total rows | Repo refs | Live Worker bindings | Assessment |",
+            "| Database | Tables | Total rows | Repo refs | Live Worker bindings | Historical activity known | Assessment |",
             "|---|---:|---:|---:|---:|---|"
           ];
           for (const db of report.databases) {
             const refs = db.repositoryReferences.name.length + db.repositoryReferences.uuid.length;
             lines.push("| " + db.name + " | " + db.schema.tables.length + " | " +
-              (db.totalRows ?? "unknown") + " | " + refs + " | " + db.liveWorkerBindings.length + " | " + db.deletionAssessment + " |");
+              (db.totalRows ?? "unknown") + " | " + refs + " | " + db.liveWorkerBindings.length + " | " +
+              (db.historicalActivityKnown ? "YES" : "not flagged") + " | " + db.deletionAssessment + " |");
           }
-          lines.push("", "**Limitation:** historical traffic and external integrations are not queried. If Worker binding audit is unavailable, no D1 can become a deletion candidate. CANDIDATE_FOR_MANUAL_REVIEW_ONLY is not authorization to delete.", "");
+          lines.push("", "**Limitation:** this workflow does not query historical traffic or external integrations. The three D1s with known historical activity remain RETAIN_HISTORICAL_ACTIVITY_DEPENDENCY_REVIEW_REQUIRED. If Worker binding audit is unavailable, no D1 can become a deletion candidate. CANDIDATE_FOR_MANUAL_REVIEW_ONLY is not authorization to delete.", "");
           appendFileSync(process.env.GITHUB_STEP_SUMMARY, lines.join("\n"));
           if (!report.auditComplete) {
             console.error("Audit incomplete or Cloudflare inventory differs from the ten supplied identities. No deletion assessment is actionable.");
