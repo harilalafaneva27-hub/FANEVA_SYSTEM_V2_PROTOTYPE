@@ -49,8 +49,18 @@ jobs:
             });
             const body = await response.json().catch(() => ({}));
             if (!response.ok || body.success !== true) {
-              const codes = (body.errors || []).map(x => x.code || 'unknown').join(',');
-              throw new Error('Cloudflare read API failed: HTTP ' + response.status + ' codes=' + (codes || 'unknown'));
+              const errors = Array.isArray(body.errors) ? body.errors : [];
+              const messages = Array.isArray(body.messages) ? body.messages : [];
+              const codes = errors.map(x => x.code || 'unknown').join(',');
+              const detail = [...errors, ...messages]
+                .map(x => typeof x?.message === 'string'
+                  ? x.message.replace(/[\\r\\n\\t]+/g, ' ').slice(0, 240)
+                  : '')
+                .filter(Boolean)
+                .join(' | ');
+              throw new Error('Cloudflare read API failed: HTTP ' + response.status +
+                ' codes=' + (codes || 'none') +
+                ' detail=' + (detail || 'not-provided'));
             }
             return body;
           }
