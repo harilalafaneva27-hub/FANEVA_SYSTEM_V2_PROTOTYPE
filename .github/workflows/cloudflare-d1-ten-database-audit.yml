@@ -5,6 +5,7 @@ on:
     branches:
       - audit/cloudflare-all-10-d1-readonly-2026-12-16
       - fix/d1-audit-skip-cloudflare-internal-table-2026-12-16
+      - fix/d1-audit-retirement-historical-activity-guard-2026-12-17
   workflow_dispatch:
 
 permissions:
