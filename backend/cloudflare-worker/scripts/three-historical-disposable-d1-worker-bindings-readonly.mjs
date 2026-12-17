@@ -51,13 +51,13 @@ async function main() {
   const base = `/accounts/${account}`;
 
   // Require pagination metadata; never report a partial script inventory as complete.
-  const first = await request(`${base}/workers/scripts?per_page=100&page=1`);
+  const first = await request(`${base}/workers/scripts-search?per_page=100&page=1`);
   assert.ok(Array.isArray(first.result), "Worker inventory result is invalid");
   const pages = Number(first.result_info?.total_pages);
   assert.ok(Number.isSafeInteger(pages) && pages >= 1, "Worker inventory pagination metadata missing");
   const scripts = [...first.result];
   for (let page = 2; page <= pages; page++) {
-    const next = await request(`${base}/workers/scripts?per_page=100&page=${page}`);
+    const next = await request(`${base}/workers/scripts-search?per_page=100&page=${page}`);
     assert.ok(Array.isArray(next.result), `Worker inventory page ${page} is invalid`);
     scripts.push(...next.result);
   }
@@ -65,7 +65,7 @@ async function main() {
 
   const inspected = [];
   for (const item of scripts) {
-    const scriptName = item.id ?? item.script_name;
+    const scriptName = item.script_name;
     assert.equal(typeof scriptName, "string", "Worker script identifier missing");
     const settings = await request(`${base}/workers/scripts/${encodeURIComponent(scriptName)}/settings`);
     const bindings = settings.result?.bindings;
