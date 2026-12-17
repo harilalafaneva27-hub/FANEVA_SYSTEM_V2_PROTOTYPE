@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { findTargetBindings } from "./three-historical-disposable-d1-worker-bindings-readonly.mjs";
+import { findTargetBindings, nextInventoryPage } from "./three-historical-disposable-d1-worker-bindings-readonly.mjs";
 
 const ids = [
   "81760fc4-8540-4bb9-baf6-81c2a7f4237c",
@@ -30,4 +30,24 @@ test("fails closed when bindings are unavailable", () => {
 
 test("fails closed when a D1 binding has no database identifier", () => {
   assert.throws(() => findTargetBindings([{ name: "worker", bindings: [{ type: "d1", name: "DB" }] }]), /D1 database identifier missing/);
+});
+
+test("uses total_pages when Cloudflare supplies pagination metadata", () => {
+  assert.equal(nextInventoryPage({ page: 1, pageLength: 100, totalPages: 3 }), 2);
+  assert.equal(nextInventoryPage({ page: 3, pageLength: 100, totalPages: 3 }), null);
+});
+
+test("derives page count from total_count and per_page when total_pages is absent", () => {
+  assert.equal(nextInventoryPage({ page: 1, pageLength: 100, totalCount: 201, perPage: 100 }), 2);
+  assert.equal(nextInventoryPage({ page: 3, pageLength: 1, totalCount: 201, perPage: 100 }), null);
+});
+
+test("continues through full pages and stops at a short page when result_info is omitted", () => {
+  assert.equal(nextInventoryPage({ page: 1, pageLength: 100 }), 2);
+  assert.equal(nextInventoryPage({ page: 2, pageLength: 100 }), 3);
+  assert.equal(nextInventoryPage({ page: 3, pageLength: 37 }), null);
+});
+
+test("does not claim completion after a full page without pagination metadata", () => {
+  assert.equal(nextInventoryPage({ page: 1, pageLength: 100 }), 2);
 });

@@ -8,6 +8,21 @@ const TARGETS = Object.freeze([
   { name: "faneva-v2-disposable-46055147554-1", id: "398245e4-b98b-4348-a5d4-57b67cefda83" },
 ]);
 
+
+export function nextInventoryPage({ page, pageLength, pageSize = 100, totalPages, totalCount, perPage }) {
+  if (Number.isSafeInteger(totalPages) && totalPages >= 1) {
+    return page < totalPages ? page + 1 : null;
+  }
+  if (Number.isSafeInteger(totalCount) && totalCount >= 0 &&
+      Number.isSafeInteger(perPage) && perPage > 0) {
+    const pages = Math.max(1, Math.ceil(totalCount / perPage));
+    return page < pages ? page + 1 : null;
+  }
+  // Some valid API responses omit result_info. Continue while the page is full;
+  // a short page is the only safe end marker when no count metadata is present.
+  return pageLength === pageSize ? page + 1 : null;
+}
+
 export function findTargetBindings(scripts) {
   assert.ok(Array.isArray(scripts), "Worker script inventory must be an array");
   const results = Object.fromEntries(TARGETS.map(target => [target.id, []]));
@@ -50,16 +65,33 @@ async function main() {
   assert.match(account, /^[0-9a-f]{32}$/i, "Invalid Cloudflare account ID");
   const base = `/accounts/${account}`;
 
-  // Require pagination metadata; never report a partial script inventory as complete.
-  const first = await request(`${base}/workers/scripts-search?per_page=100&page=1`);
+  // Cloudflare documents result_info as optional. Use its counts when available;
+  // otherwise continue until a short page proves the inventory is exhausted.
+  const pageSize = 100;
+  const first = await request(`${base}/workers/scripts-search?per_page=${pageSize}&page=1`);
   assert.ok(Array.isArray(first.result), "Worker inventory result is invalid");
-  const pages = Number(first.result_info?.total_pages);
-  assert.ok(Number.isSafeInteger(pages) && pages >= 1, "Worker inventory pagination metadata missing");
   const scripts = [...first.result];
-  for (let page = 2; page <= pages; page++) {
-    const next = await request(`${base}/workers/scripts-search?per_page=100&page=${page}`);
-    assert.ok(Array.isArray(next.result), `Worker inventory page ${page} is invalid`);
+  let page = 1;
+  let pageLength = first.result.length;
+  let nextPage = nextInventoryPage({
+    page, pageLength, pageSize,
+    totalPages: first.result_info?.total_pages,
+    totalCount: first.result_info?.total_count,
+    perPage: first.result_info?.per_page,
+  });
+  while (nextPage !== null) {
+    assert.ok(nextPage <= 1000, "Worker inventory exceeded the 1000-page safety limit");
+    const next = await request(`${base}/workers/scripts-search?per_page=${pageSize}&page=${nextPage}`);
+    assert.ok(Array.isArray(next.result), `Worker inventory page ${nextPage} is invalid`);
     scripts.push(...next.result);
+    page = nextPage;
+    pageLength = next.result.length;
+    nextPage = nextInventoryPage({
+      page, pageLength, pageSize,
+      totalPages: next.result_info?.total_pages,
+      totalCount: next.result_info?.total_count,
+      perPage: next.result_info?.per_page,
+    });
   }
   assert.ok(scripts.length > 0, "No Worker scripts returned; absence cannot be asserted");
 
