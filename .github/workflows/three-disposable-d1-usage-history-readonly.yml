@@ -23,7 +23,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          test "${GITHUB_REF_NAME}" = "fix/d1-usage-audit-correct-third-uuid-2026-12-17"
+          test "${GITHUB_REF_NAME}" = "audit/d1-usage-actor-attribution-readonly-2026-12-17"
           test -n "$CLOUDFLARE_API_TOKEN"
           test "$CLOUDFLARE_ACCOUNT_ID" = "b348dbb1c44604771fe12727de99b560"
           echo "Dedicated audit branch and scoped token present."
