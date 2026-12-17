@@ -68,7 +68,7 @@ jobs:
           const usageStart = new Date(now.getTime() - 31 * 86400000).toISOString();
           const usageEnd = now.toISOString();
           const auditStart = new Date(now);
-          auditStart.setUTCMonth(auditStart.getUTCMonth() - 18);
+          auditStart.setUTCMonth(auditStart.getUTCMonth() - 17);
           const auditStartText = auditStart.toISOString();
           const auditEndText = now.toISOString();
           const usageParams = new URLSearchParams({
@@ -84,7 +84,7 @@ jobs:
             generatedAt: now.toISOString(),
             accountId: account,
             mode: 'READ_ONLY',
-            windows: { d1Usage: { since: usageStart, until: usageEnd, maxDays: 31 }, resourceAudit: { since: auditStartText, before: auditEndText, maxMonths: 18 } },
+            windows: { d1Usage: { since: usageStart, until: usageEnd, maxDays: 31 }, resourceAudit: { since: auditStartText, before: auditEndText, maxMonths: 17 } },
             candidates: [],
             writes: 0,
             migrationsApplied: 0,
@@ -146,7 +146,7 @@ jobs:
             '',
             '- Read-only API calls only; no SQL, writes, migrations, deployments, or deletions.',
             '- D1 usage window: last 31 days (Cloudflare D1 analytics retention).',
-            '- Resource audit window: last 18 months (Cloudflare Audit Logs v2 retention).',
+            '- Resource audit window: last 17 months (inside Cloudflare Audit Logs v2 18-month retention boundary).',
             '- Audit event details exclude actor context, request URI, emails, and IP addresses.',
             '',
             '| D1 | Queries (31d) | Rows read | Rows written | Audit events (18mo) | Assessment |',
