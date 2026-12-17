@@ -1,0 +1,40 @@
+name: FANEVA V2 Three Historical Disposable D1 Worker Binding Audit (Read-only)
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: faneva-v2-three-historical-d1-worker-bindings-readonly
+  cancel-in-progress: false
+
+jobs:
+  audit:
+    name: Inspect all Worker D1 bindings against three exact historical D1 UUIDs
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: faneva-v2-staging
+    env:
+      CLOUDFLARE_WORKER_READ_TOKEN: ${{ secrets.CLOUDFLARE_WORKER_READ_TOKEN }}
+      CLOUDFLARE_ACCOUNT_ID: ${{ vars.FANEVA_V2_STAGING_ACCOUNT_ID }}
+    steps:
+      - name: Checkout selected commit
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Validate script and read-only credential
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -n "$CLOUDFLARE_WORKER_READ_TOKEN"
+          test -n "$CLOUDFLARE_ACCOUNT_ID"
+          node --check backend/cloudflare-worker/scripts/three-historical-disposable-d1-worker-bindings-readonly.mjs
+      - name: Inspect every Worker settings object (read-only)
+        run: node backend/cloudflare-worker/scripts/three-historical-disposable-d1-worker-bindings-readonly.mjs
