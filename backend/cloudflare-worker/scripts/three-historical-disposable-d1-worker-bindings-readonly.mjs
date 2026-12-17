@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { pathToFileURL } from "node:url";
 
 const API = "https://api.cloudflare.com/client/v4";
 const TARGETS = Object.freeze([
@@ -14,8 +15,13 @@ export function findTargetBindings(scripts) {
     assert.ok(script && typeof script.name === "string", "Worker name missing");
     assert.ok(Array.isArray(script.bindings), `Bindings missing for Worker ${script.name}`);
     for (const binding of script.bindings) {
-      if (binding?.type !== "d1" || typeof binding.id !== "string") continue;
-      if (Object.hasOwn(results, binding.id)) results[binding.id].push(script.name);
+      if (binding?.type !== "d1") continue;
+      // Cloudflare's canonical D1 field is database_id; id is deprecated but
+      // accepted for older response shapes.
+      const databaseId = binding.database_id ?? binding.id;
+      assert.ok(typeof databaseId === "string" && databaseId.length > 0,
+        `D1 database identifier missing for Worker ${script.name}`);
+      if (Object.hasOwn(results, databaseId)) results[databaseId].push(script.name);
     }
   }
   return results;
@@ -46,9 +52,10 @@ async function main() {
 
   // Require pagination metadata; never report a partial script inventory as complete.
   const first = await request(`${base}/workers/scripts?per_page=100&page=1`);
+  assert.ok(Array.isArray(first.result), "Worker inventory result is invalid");
   const pages = Number(first.result_info?.total_pages);
   assert.ok(Number.isSafeInteger(pages) && pages >= 1, "Worker inventory pagination metadata missing");
-  const scripts = [...(first.result ?? [])];
+  const scripts = [...first.result];
   for (let page = 2; page <= pages; page++) {
     const next = await request(`${base}/workers/scripts?per_page=100&page=${page}`);
     assert.ok(Array.isArray(next.result), `Worker inventory page ${page} is invalid`);
@@ -58,11 +65,12 @@ async function main() {
 
   const inspected = [];
   for (const item of scripts) {
-    assert.equal(typeof item.id, "string", "Worker script identifier missing");
-    const settings = await request(`${base}/workers/scripts/${encodeURIComponent(item.id)}/settings`);
+    const scriptName = item.id ?? item.script_name;
+    assert.equal(typeof scriptName, "string", "Worker script identifier missing");
+    const settings = await request(`${base}/workers/scripts/${encodeURIComponent(scriptName)}/settings`);
     const bindings = settings.result?.bindings;
-    assert.ok(Array.isArray(bindings), `Bindings unavailable for Worker ${item.id}; audit incomplete`);
-    inspected.push({ name: item.id, bindings });
+    assert.ok(Array.isArray(bindings), `Bindings unavailable for Worker ${scriptName}; audit incomplete`);
+    inspected.push({ name: scriptName, bindings });
   }
 
   const matches = findTargetBindings(inspected);
@@ -79,7 +87,7 @@ async function main() {
   console.log("NO_WORKER_DEPLOYMENT=YES");
 }
 
-if (import.meta.url === new URL(process.argv[1], "file:").href) {
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   main().catch(error => {
     console.error(error instanceof Error ? error.message : String(error));
     process.exitCode = 1;
