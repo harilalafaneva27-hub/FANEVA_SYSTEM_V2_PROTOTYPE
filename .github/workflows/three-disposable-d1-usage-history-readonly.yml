@@ -23,7 +23,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          test "${GITHUB_REF_NAME}" = "fix/d1-usage-audit-correct-third-uuid-2026-12-17"
+          test "${GITHUB_REF_NAME}" = "audit/d1-actor-id-type-readonly-2026-12-17"
           test -n "$CLOUDFLARE_API_TOKEN"
           test "$CLOUDFLARE_ACCOUNT_ID" = "b348dbb1c44604771fe12727de99b560"
           echo "Dedicated audit branch and scoped token present."
@@ -154,7 +154,7 @@ jobs:
             '- Read-only API calls only; no SQL, writes, migrations, deployments, or deletions.',
             '- D1 usage window: last 31 days (Cloudflare D1 analytics retention).',
             '- Resource audit window: last 17 months (inside Cloudflare Audit Logs v2 18-month retention boundary).',
-            '- Audit event details exclude actor context, request URI, emails, and IP addresses.',
+            '- Audit event details include actor ID and actor type only; actor email, IP address, token identifiers, user agent, and request URI are excluded.',
             '',
             '| D1 | Queries (31d) | Rows read | Rows written | Audit events (18mo) | Assessment |',
             '|---|---:|---:|---:|---:|---|',
