@@ -78,6 +78,16 @@ jobs:
               throw new Error('D1 identity mismatch; refusing to continue for ' + db.name);
             }
           }
+          // Optional identity comparison: GET /user only; never retain or emit profile fields.
+          let authenticatedTokenUserId = null;
+          let userEndpointStatus = 'not_checked';
+          try {
+            const profile = await get('/user');
+            authenticatedTokenUserId = profile.result?.id || null;
+            userEndpointStatus = authenticatedTokenUserId ? 'available' : 'available_without_id';
+          } catch (error) {
+            userEndpointStatus = 'unavailable_or_not_permitted';
+          }
           const usageParams = new URLSearchParams({
             order_by: 'queries',
             since: usageStart,
@@ -143,6 +153,15 @@ jobs:
               })),
               auditWindow: { since: auditStartText, before: auditEndText },
               auditEventCount: auditEvents.length,
+              actorIdentityComparison: {
+                tokenUserEndpoint: userEndpointStatus,
+                allEventsMatchAuthenticatedTokenUser: authenticatedTokenUserId && auditEvents.length
+                  ? auditEvents.every(event => event.actorId === authenticatedTokenUserId)
+                  : null,
+                matchedEventCount: authenticatedTokenUserId
+                  ? auditEvents.filter(event => event.actorId === authenticatedTokenUserId).length
+                  : null,
+              },
               auditEvents,
               assessment: matchingUsage.length || auditEvents.length
                 ? 'HISTORICAL_ACTIVITY_FOUND_REVIEW_BEFORE_RETIREMENT'
@@ -157,6 +176,7 @@ jobs:
             '- D1 usage window: last 31 days (Cloudflare D1 analytics retention).',
             '- Resource audit window: last 17 months (inside Cloudflare Audit Logs v2 18-month retention boundary).',
             '- Audit event details include actor ID and actor type only; actor email, IP address, token identifiers, user agent, and request URI are excluded.',
+            '- Optional GET /user comparison records only whether actor IDs match the authenticated token user; no profile fields are retained or emitted.',
             '',
             '| D1 | Queries (31d) | Rows read | Rows written | Audit events (18mo) | Assessment |',
             '|---|---:|---:|---:|---:|---|',
