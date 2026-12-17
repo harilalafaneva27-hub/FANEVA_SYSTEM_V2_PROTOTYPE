@@ -23,7 +23,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          test "${GITHUB_REF_NAME}" = "fix/d1-usage-audit-correct-third-uuid-2026-12-17"
+          test "${GITHUB_REF_NAME}" = "audit/d1-usage-actor-attribution-readonly-2026-12-17"
           test -n "$CLOUDFLARE_API_TOKEN"
           test "$CLOUDFLARE_ACCOUNT_ID" = "b348dbb1c44604771fe12727de99b560"
           echo "Dedicated audit branch and scoped token present."
@@ -117,11 +117,19 @@ jobs:
               auditEvents.push(...rows.map(x => ({
                 time: x.action?.time || null,
                 actionType: x.action?.type || null,
+                actionDescription: x.action?.description || null,
                 actionResult: x.action?.result || null,
+                actorType: x.actor?.type || null,
+                actorId: x.actor?.id || null,
+                actorContext: x.actor?.context || null,
+                actorTokenId: x.actor?.token_id || null,
+                actorTokenName: x.actor?.token_name || null,
                 resourceId: x.resource?.id || null,
                 resourceProduct: x.resource?.product || null,
                 resourceType: x.resource?.type || null,
+                resourceScope: x.resource?.scope || null,
                 method: x.raw?.method || null,
+                requestPath: typeof x.raw?.uri === 'string' ? x.raw.uri.split('?')[0] : null,
                 statusCode: x.raw?.status_code ?? null,
               })));
               cursor = logs.result_info?.cursor || null;
