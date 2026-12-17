@@ -134,6 +134,16 @@ jobs:
                 resourceProduct: x.resource?.product || null,
                 resourceType: x.resource?.type || null,
                 method: x.raw?.method || null,
+                // Keep only the URL pathname; never retain query strings, fragments, or request parameters.
+                requestPath: (() => {
+                  const rawUri = x.raw?.uri || x.raw?.url || null;
+                  if (typeof rawUri !== 'string' || !rawUri) return null;
+                  try {
+                    return new URL(rawUri, 'https://cloudflare-audit.invalid').pathname.slice(0, 300);
+                  } catch {
+                    return null;
+                  }
+                })(),
                 statusCode: x.raw?.status_code ?? null,
               })));
               cursor = logs.result_info?.cursor || null;
@@ -175,7 +185,7 @@ jobs:
             '- Read-only API calls only; no SQL, writes, migrations, deployments, or deletions.',
             '- D1 usage window: last 31 days (Cloudflare D1 analytics retention).',
             '- Resource audit window: last 17 months (inside Cloudflare Audit Logs v2 18-month retention boundary).',
-            '- Audit event details include actor ID and actor type only; actor email, IP address, token identifiers, user agent, and request URI are excluded.',
+            '- Audit event details include actor ID/type, HTTP method/status, and request pathname only. Query strings, fragments, request parameters, actor email, IP address, token identifiers, and user agent are excluded.',
             '- Optional GET /user comparison records only whether actor IDs match the authenticated token user; no profile fields are retained or emitted.',
             '',
             '| D1 | Queries (31d) | Rows read | Rows written | Audit events (18mo) | Assessment |',
