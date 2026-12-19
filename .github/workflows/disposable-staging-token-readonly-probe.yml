@@ -82,7 +82,10 @@ jobs:
             const report = {
               tokenValuePrinted: false,
               accountIdPrinted: false,
+              // No D1 SQL/data reads are performed; the D1 API list is metadata only.
               d1Reads: 0,
+              d1MetadataListRequests: 0,
+              workersScriptMetadataListRequests: 0,
               d1Writes: 0,
               migrations: 0,
               workerDeployments: 0,
@@ -102,6 +105,8 @@ jobs:
               ]);
               report.d1ListRead = d1;
               report.workersScriptsListRead = workers;
+              report.d1MetadataListRequests = 1;
+              report.workersScriptMetadataListRequests = 1;
             } else {
               report.interpretation =
                 'Token verification did not return HTTP 200 with success=true; resource probes were skipped. No resource names or credential values were printed.';
