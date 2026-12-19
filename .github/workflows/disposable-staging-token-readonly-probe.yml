@@ -1,0 +1,116 @@
+name: FANEVA V2 Disposable Staging Token Read-Only Probe
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: faneva-v2-disposable-staging-token-readonly-probe
+  cancel-in-progress: false
+
+jobs:
+  readonly-probe:
+    if: github.ref == 'refs/heads/audit/disposable-staging-token-permission-probe-2026-12-19'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    environment: disposable-staging
+    env:
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+    steps:
+      - name: Verify protected credentials without printing values
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -n "$CLOUDFLARE_API_TOKEN"
+          [[ "$CLOUDFLARE_ACCOUNT_ID" =~ ^[0-9a-fA-F]{32}$ ]]
+          echo "Credentials present; values are not printed."
+
+      - name: Verify token and test read-only D1 and Workers visibility
+        shell: bash
+        run: |
+          set -euo pipefail
+          node <<'NODE'
+          const token = process.env.CLOUDFLARE_API_TOKEN;
+          const accountId = process.env.CLOUDFLARE_ACCOUNT_ID;
+          const base = 'https://api.cloudflare.com/client/v4';
+          const headers = {
+            authorization: 'Bearer ' + token,
+            accept: 'application/json',
+          };
+
+          async function probe(label, url) {
+            try {
+              const response = await fetch(url, {
+                method: 'GET',
+                headers,
+                signal: AbortSignal.timeout(20000),
+              });
+              const body = await response.json().catch(() => ({}));
+              const errors = Array.isArray(body.errors) ? body.errors : [];
+              const result = Array.isArray(body.result) ? body.result : null;
+              return {
+                probe: label,
+                httpStatus: response.status,
+                cloudflareSuccess: body.success === true,
+                access: response.ok && body.success === true ? 'READ_ALLOWED' :
+                  response.status === 401 || response.status === 403 ? 'READ_DENIED_OR_TOKEN_REJECTED' :
+                  'ERROR',
+                errorCodes: errors.map(item => String(item.code ?? 'unknown')),
+                visibleItemsOnFirstPage: result === null ? null : result.length,
+              };
+            } catch (error) {
+              return {
+                probe: label,
+                access: 'REQUEST_FAILED',
+                errorType: error?.name || 'Error',
+              };
+            }
+          }
+
+          (async () => {
+            const verify = await probe(
+              'TOKEN_VERIFY',
+              base + '/user/tokens/verify'
+            );
+
+            const verifyActive = verify.cloudflareSuccess === true &&
+              verify.httpStatus === 200;
+
+            const report = {
+              tokenValuePrinted: false,
+              accountIdPrinted: false,
+              d1Reads: 0,
+              d1Writes: 0,
+              migrations: 0,
+              workerDeployments: 0,
+              deletions: 0,
+              tokenVerification: verify,
+              d1ListRead: null,
+              workersScriptsListRead: null,
+              interpretation: 'GET-only checks; this does not prove D1 Edit or Workers Scripts Edit permission.',
+            };
+
+            if (verifyActive) {
+              const [d1, workers] = await Promise.all([
+                probe('D1_DATABASE_LIST_READ',
+                  base + '/accounts/' + accountId + '/d1/database?per_page=1'),
+                probe('WORKERS_SCRIPTS_LIST_READ',
+                  base + '/accounts/' + accountId + '/workers/scripts'),
+              ]);
+              report.d1ListRead = d1;
+              report.workersScriptsListRead = workers;
+            } else {
+              report.interpretation =
+                'Token verification did not return HTTP 200 with success=true; resource probes were skipped. No resource names or credential values were printed.';
+            }
+
+            console.log(JSON.stringify(report, null, 2));
+            if (!verifyActive) process.exitCode = 1;
+          })().catch(error => {
+            console.error('PROBE_FAILED=' + (error?.name || 'Error'));
+            process.exitCode = 1;
+          });
+          NODE
