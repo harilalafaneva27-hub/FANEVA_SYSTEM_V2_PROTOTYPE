@@ -1,0 +1,88 @@
+name: FANEVA V2 Production Existing D1 Inventory (Read-only)
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: faneva-v2-production-existing-d1-inventory
+  cancel-in-progress: false
+
+jobs:
+  inventory:
+    name: Inventory D1 databases and Worker D1 bindings (GET-only)
+    if: github.ref == 'refs/heads/prepare-production-worker-isolation-2026-12-15'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: faneva-v2-production
+    env:
+      CLOUDFLARE_ACCOUNT_ID: ${{ vars.FANEVA_V2_PRODUCTION_ACCOUNT_ID }}
+      CLOUDFLARE_D1_READ_TOKEN: ${{ secrets.CLOUDFLARE_PRODUCTION_D1_READ_TOKEN }}
+      CLOUDFLARE_WORKER_READ_TOKEN: ${{ secrets.CLOUDFLARE_PRODUCTION_WORKER_READ_TOKEN }}
+    steps:
+      - name: Validate read-only configuration
+        shell: bash
+        run: |
+          set -euo pipefail
+          : "${CLOUDFLARE_ACCOUNT_ID:?Missing FANEVA_V2_PRODUCTION_ACCOUNT_ID variable}"
+          : "${CLOUDFLARE_D1_READ_TOKEN:?Missing CLOUDFLARE_PRODUCTION_D1_READ_TOKEN secret}"
+          : "${CLOUDFLARE_WORKER_READ_TOKEN:?Missing CLOUDFLARE_PRODUCTION_WORKER_READ_TOKEN secret}"
+          [[ "$CLOUDFLARE_ACCOUNT_ID" =~ ^[a-f0-9]{32}$ ]]
+
+      - name: Inventory existing D1 and Worker bindings using GET only
+        shell: bash
+        run: |
+          set -euo pipefail
+          node --input-type=module <<'NODE'
+          const account = process.env.CLOUDFLARE_ACCOUNT_ID;
+          const base = "https://api.cloudflare.com/client/v4";
+          async function get(path, token) {
+            const response = await fetch(base + path, {
+              method: "GET",
+              headers: { authorization: "Bearer " + token },
+              signal: AbortSignal.timeout(20000)
+            });
+            const body = await response.json();
+            if (!response.ok || body.success !== true) {
+              throw new Error("Cloudflare GET failed: HTTP " + response.status + " path=" + path);
+            }
+            return body.result;
+          }
+
+          const databases = await get("/accounts/" + account + "/d1/database", process.env.CLOUDFLARE_D1_READ_TOKEN);
+          if (!Array.isArray(databases)) throw new Error("D1 inventory response is not an array");
+          console.log("D1_DATABASE_INVENTORY_BEGIN");
+          for (const db of databases) {
+            console.log(JSON.stringify({
+              name: db.name ?? null,
+              uuid: db.uuid ?? null,
+              version: db.version ?? null,
+              num_tables: db.num_tables ?? null,
+              file_size: db.file_size ?? null
+            }));
+          }
+          console.log("D1_DATABASE_INVENTORY_END");
+
+          const workers = await get("/accounts/" + account + "/workers/scripts", process.env.CLOUDFLARE_WORKER_READ_TOKEN);
+          if (!Array.isArray(workers)) throw new Error("Worker inventory response is not an array");
+          console.log("WORKER_D1_BINDINGS_BEGIN");
+          for (const worker of workers) {
+            const settings = await get(
+              "/accounts/" + account + "/workers/scripts/" + encodeURIComponent(worker.id) + "/settings",
+              process.env.CLOUDFLARE_WORKER_READ_TOKEN
+            );
+            const bindings = settings?.bindings;
+            if (!Array.isArray(bindings)) throw new Error("Worker bindings unavailable for " + worker.id);
+            for (const binding of bindings.filter(item => item.type === "d1")) {
+              console.log(JSON.stringify({
+                worker: worker.id,
+                binding: binding.name ?? null,
+                database_id: binding.database_id ?? binding.id ?? null
+              }));
+            }
+          }
+          console.log("WORKER_D1_BINDINGS_END");
+          console.log("AUDIT_MODE=READ_ONLY; HTTP_METHODS=GET; D1_SQL=0; WRITES=0; MIGRATIONS=0; DEPLOYS=0; DELETES=0");
+          NODE
