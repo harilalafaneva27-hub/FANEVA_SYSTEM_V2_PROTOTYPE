@@ -1,4 +1,4 @@
-name: FANEVA V2 Disposable Staging Token Read-Only Probe
+name: FANEVA V2 Disposable Staging Split Read-Only Token Probe
 
 on:
   workflow_dispatch:
@@ -7,45 +7,45 @@ permissions:
   contents: read
 
 concurrency:
-  group: faneva-v2-disposable-staging-token-readonly-probe
+  group: faneva-v2-disposable-staging-split-readonly-token-probe
   cancel-in-progress: false
 
 jobs:
   readonly-probe:
-    if: github.ref == 'refs/heads/audit/disposable-staging-token-permission-probe-2026-12-19'
+    if: github.ref == 'refs/heads/audit/disposable-staging-split-readonly-token-probe-2026-12-22'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     environment: disposable-staging
     env:
-      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      CLOUDFLARE_D1_READ_TOKEN: ${{ secrets.CLOUDFLARE_D1_READ_TOKEN }}
+      CLOUDFLARE_WORKER_READ_TOKEN: ${{ secrets.CLOUDFLARE_WORKER_READ_TOKEN }}
       CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
     steps:
       - name: Verify protected credentials without printing values
         shell: bash
         run: |
           set -euo pipefail
-          test -n "$CLOUDFLARE_API_TOKEN"
+          test -n "$CLOUDFLARE_D1_READ_TOKEN"
+          test -n "$CLOUDFLARE_WORKER_READ_TOKEN"
           [[ "$CLOUDFLARE_ACCOUNT_ID" =~ ^[0-9a-fA-F]{32}$ ]]
-          echo "Credentials present; values are not printed."
+          echo "Dedicated read-only credentials are present; values are not printed."
 
-      - name: Verify token and test read-only D1 and Workers visibility
+      - name: Probe D1 and Workers independently with dedicated read-only tokens
         shell: bash
         run: |
           set -euo pipefail
           node <<'NODE'
-          const token = process.env.CLOUDFLARE_API_TOKEN;
           const accountId = process.env.CLOUDFLARE_ACCOUNT_ID;
           const base = 'https://api.cloudflare.com/client/v4';
-          const headers = {
-            authorization: 'Bearer ' + token,
-            accept: 'application/json',
-          };
 
-          async function probe(label, url) {
+          async function probe(label, token, url) {
             try {
               const response = await fetch(url, {
                 method: 'GET',
-                headers,
+                headers: {
+                  authorization: 'Bearer ' + token,
+                  accept: 'application/json',
+                },
                 signal: AbortSignal.timeout(20000),
               });
               const body = await response.json().catch(() => ({}));
@@ -71,49 +71,65 @@ jobs:
           }
 
           (async () => {
-            const verify = await probe(
-              'TOKEN_VERIFY',
-              base + '/user/tokens/verify'
-            );
+            const d1Token = process.env.CLOUDFLARE_D1_READ_TOKEN;
+            const workerToken = process.env.CLOUDFLARE_WORKER_READ_TOKEN;
 
-            const verifyActive = verify.cloudflareSuccess === true &&
-              verify.httpStatus === 200;
+            const [d1Verify, workerVerify] = await Promise.all([
+              probe('D1_TOKEN_VERIFY', d1Token, base + '/user/tokens/verify'),
+              probe('WORKER_TOKEN_VERIFY', workerToken, base + '/user/tokens/verify'),
+            ]);
 
             const report = {
-              tokenValuePrinted: false,
+              tokenValuesPrinted: false,
               accountIdPrinted: false,
-              // No D1 SQL/data reads are performed; the D1 API list is metadata only.
-              d1Reads: 0,
+              d1SqlDataReads: 0,
               d1MetadataListRequests: 0,
               workersScriptMetadataListRequests: 0,
               d1Writes: 0,
               migrations: 0,
               workerDeployments: 0,
               deletions: 0,
-              tokenVerification: verify,
+              d1TokenVerification: d1Verify,
+              workerTokenVerification: workerVerify,
               d1ListRead: null,
               workersScriptsListRead: null,
-              interpretation: 'GET-only checks; this does not prove D1 Edit or Workers Scripts Edit permission.',
+              interpretation: 'Only GET requests are made. No D1 SQL/data reads, writes, migrations, deployments, or deletions.',
             };
 
-            if (verifyActive) {
-              const [d1, workers] = await Promise.all([
-                probe('D1_DATABASE_LIST_READ',
-                  base + '/accounts/' + accountId + '/d1/database?per_page=1'),
-                probe('WORKERS_SCRIPTS_LIST_READ',
-                  base + '/accounts/' + accountId + '/workers/scripts'),
-              ]);
-              report.d1ListRead = d1;
-              report.workersScriptsListRead = workers;
-              report.d1MetadataListRequests = 1;
-              report.workersScriptMetadataListRequests = 1;
-            } else {
-              report.interpretation =
-                'Token verification did not return HTTP 200 with success=true; resource probes were skipped. No resource names or credential values were printed.';
+            const d1Active = d1Verify.cloudflareSuccess === true &&
+              d1Verify.httpStatus === 200;
+            const workerActive = workerVerify.cloudflareSuccess === true &&
+              workerVerify.httpStatus === 200;
+
+            const requests = [];
+            if (d1Active) {
+              requests.push(
+                probe('D1_DATABASE_METADATA_LIST_READ', d1Token,
+                  base + '/accounts/' + accountId + '/d1/database?per_page=1')
+                  .then(result => {
+                    report.d1ListRead = result;
+                    report.d1MetadataListRequests = 1;
+                  })
+              );
+            }
+            if (workerActive) {
+              requests.push(
+                probe('WORKERS_SCRIPTS_METADATA_LIST_READ', workerToken,
+                  base + '/accounts/' + accountId + '/workers/scripts')
+                  .then(result => {
+                    report.workersScriptsListRead = result;
+                    report.workersScriptMetadataListRequests = 1;
+                  })
+              );
             }
 
+            await Promise.all(requests);
             console.log(JSON.stringify(report, null, 2));
-            if (!verifyActive) process.exitCode = 1;
+            if (!d1Active || !workerActive ||
+                report.d1ListRead?.access !== 'READ_ALLOWED' ||
+                report.workersScriptsListRead?.access !== 'READ_ALLOWED') {
+              process.exitCode = 1;
+            }
           })().catch(error => {
             console.error('PROBE_FAILED=' + (error?.name || 'Error'));
             process.exitCode = 1;
