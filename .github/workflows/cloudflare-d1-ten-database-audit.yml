@@ -6,6 +6,7 @@ on:
       - audit/cloudflare-all-10-d1-readonly-2026-12-16
       - fix/d1-audit-skip-cloudflare-internal-table-2026-12-16
       - fix/d1-audit-retirement-historical-activity-guard-2026-12-17
+      - diagnostic/d1-7500-error-details
   workflow_dispatch:
 
 permissions:
@@ -41,7 +42,7 @@ jobs:
   audit:
     name: Audit exact ten D1 databases without changing them
     needs: validate
-    if: github.event_name == 'workflow_dispatch' && (github.ref == 'refs/heads/audit/cloudflare-all-10-d1-readonly-2026-12-16' || github.ref == 'refs/heads/fix/d1-audit-skip-cloudflare-internal-table-2026-12-16')
+    if: github.event_name == 'workflow_dispatch' && (github.ref == 'refs/heads/audit/cloudflare-all-10-d1-readonly-2026-12-16' || github.ref == 'refs/heads/fix/d1-audit-skip-cloudflare-internal-table-2026-12-16' || github.ref == 'refs/heads/diagnostic/d1-7500-error-details')
     runs-on: ubuntu-latest
     timeout-minutes: 20
     environment: faneva-v2-production
