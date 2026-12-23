@@ -32,7 +32,7 @@ jobs:
     name: Export and verify encrypted backup of the pinned disposable D1
     runs-on: ubuntu-latest
     timeout-minutes: 20
-    environment: faneva-v2-staging
+    environment: faneva-v2-disposable-backup
     defaults:
       run:
         working-directory: backend/cloudflare-worker
