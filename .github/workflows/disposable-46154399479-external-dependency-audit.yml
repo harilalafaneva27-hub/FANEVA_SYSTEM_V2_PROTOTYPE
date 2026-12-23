@@ -89,8 +89,9 @@ jobs:
             }))});
           }
 
-          const zones=await paged("/zones",zoneToken,"Zone inventory");
-          if(zones.length===0) console.log("ZONE_INVENTORY_EMPTY=No zones are visible in the token scope; there are no zone-scoped Worker Routes to enumerate.");
+          const zones=await paged("/zones?account.id="+encodeURIComponent(account),zoneToken,"Account-scoped Zone inventory");
+          if(zones.length===0) console.log("ZONE_INVENTORY_EMPTY=No zones returned for the explicitly pinned Cloudflare account ID.");
+          console.log("ZONE_INVENTORY_ACCOUNT_FILTER="+account);
           const routes=[];
           for(const zone of zones){
             if(typeof zone.id!=="string"||!zone.id) throw new Error("Zone record has no id");
@@ -115,7 +116,7 @@ jobs:
             conclusions:{
               worker_binding_inventory:"COMPLETE",
               cron_trigger_inventory:"COMPLETE",
-              zone_route_inventory:zones.length===0?"NO_ZONES_IN_TOKEN_SCOPE":"COMPLETE",
+              zone_route_inventory:zones.length===0?"NO_ZONES_IN_ACCOUNT_FILTER":"COMPLETE",
               target_d1_direct_worker_binding:targetWorkers.length===0?"NOT_FOUND":"FOUND",
               external_consumers:"NOT_PROVABLE_FROM_CLOUDFLARE_WORKER_METADATA_ALONE",
               deletion_eligible:false
@@ -132,7 +133,7 @@ jobs:
             "- Direct Worker D1 binding: "+report.conclusions.target_d1_direct_worker_binding,
             "- Worker binding inventory: COMPLETE",
             "- Cron Trigger inventory: COMPLETE",
-            "- Zone Route inventory: "+(zones.length===0?"NO ZONES VISIBLE IN TOKEN SCOPE (0 zone routes to enumerate)":"COMPLETE"),
+            "- Zone Route inventory: "+(zones.length===0?"NO ZONES RETURNED FOR PINNED ACCOUNT ID":"COMPLETE"),
             "- External consumers: NOT PROVABLE from Cloudflare Worker metadata alone",
             "- Deletion eligibility: NO — remains HOLD pending external-consumer and operator dependency evidence",
             "",
