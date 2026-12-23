@@ -22,7 +22,7 @@ concurrency:
 
 jobs:
   independent-restore:
-    if: github.ref_name == 'safety/restore-46154399479-encrypted-backup'
+    if: github.ref_name == 'feature/product-edit-delete'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     environment: disposable-backup-readonly
@@ -38,7 +38,7 @@ jobs:
           set -euo pipefail
           [[ "$BACKUP_RUN_ID" =~ ^[0-9]+$ ]]
           [[ "$CONFIRM_BACKUP_RUN_ID" == "$BACKUP_RUN_ID" ]]
-          [[ "$GITHUB_REF_NAME" == "safety/restore-46154399479-encrypted-backup" ]]
+          [[ "$GITHUB_REF_NAME" == "feature/product-edit-delete" ]]
           : "${FANEVA_V2_BACKUP_PASSPHRASE:?Missing protected backup passphrase}"
           if (( ${#FANEVA_V2_BACKUP_PASSPHRASE} < 32 )); then
             echo "Backup passphrase is shorter than policy." >&2
@@ -74,9 +74,9 @@ jobs:
             --repo "$GITHUB_REPOSITORY" \
             --name "$artifact_name" \
             --dir "$RUNNER_TEMP/independent-restore/input"
-          mapfile -t encrypted_files < <(find "$RUNNER_TEMP/independent-restore/input" -maxdepth 1 -type f -name '*.sql.gpg' -printf '%f\\n')
+          mapfile -t encrypted_files < <(find "$RUNNER_TEMP/independent-restore/input" -maxdepth 1 -type f -name '*.sql.gpg' -printf '%f\n')
           test "${#encrypted_files[@]}" -eq 1
-          printf 'GPG_FILE=%s\\n' "${encrypted_files[0]}" >> "$GITHUB_ENV"
+          printf 'GPG_FILE=%s\n' "${encrypted_files[0]}" >> "$GITHUB_ENV"
           test "$(find "$RUNNER_TEMP/independent-restore/input" -maxdepth 1 -type f -name 'SHA256SUMS' | wc -l)" -eq 1
           test "$(find "$RUNNER_TEMP/independent-restore/input" -maxdepth 1 -type f -name 'IDENTITY.txt' | wc -l)" -eq 1
 
