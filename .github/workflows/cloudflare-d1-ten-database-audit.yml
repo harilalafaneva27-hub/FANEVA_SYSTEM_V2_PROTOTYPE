@@ -6,6 +6,7 @@ on:
       - audit/cloudflare-all-10-d1-readonly-2026-12-16
       - fix/d1-audit-skip-cloudflare-internal-table-2026-12-16
       - fix/d1-audit-retirement-historical-activity-guard-2026-12-17
+      - diagnostic/d1-7500-error-details
   workflow_dispatch:
 
 permissions:
@@ -41,7 +42,7 @@ jobs:
   audit:
     name: Audit exact ten D1 databases without changing them
     needs: validate
-    if: github.event_name == 'workflow_dispatch' && (github.ref == 'refs/heads/audit/cloudflare-all-10-d1-readonly-2026-12-16' || github.ref == 'refs/heads/fix/d1-audit-skip-cloudflare-internal-table-2026-12-16')
+    if: github.event_name == 'workflow_dispatch' && (github.ref == 'refs/heads/audit/cloudflare-all-10-d1-readonly-2026-12-16' || github.ref == 'refs/heads/fix/d1-audit-skip-cloudflare-internal-table-2026-12-16' || github.ref == 'refs/heads/diagnostic/d1-7500-error-details')
     runs-on: ubuntu-latest
     timeout-minutes: 20
     environment: faneva-v2-production
@@ -104,7 +105,11 @@ jobs:
             const body = await response.json().catch(() => ({}));
             if (!response.ok || body.success !== true) {
               const codes = (body.errors ?? []).map(e => e.code).filter(Boolean).join(",");
-              throw new Error("Cloudflare API request failed (HTTP " + response.status + "; codes=" + (codes || "not-provided") + ").");
+              const messages = [...(body.errors ?? []), ...(body.messages ?? [])]
+                .map(e => String(e.message ?? "").trim()).filter(Boolean).join(" | ").slice(0, 500);
+              throw new Error("Cloudflare API request failed (HTTP " + response.status +
+                "; codes=" + (codes || "not-provided") +
+                "; message=" + (messages || "not-provided") + ").");
             }
             return body;
           }
@@ -254,6 +259,7 @@ jobs:
 
               let totalRows = 0;
               let allCountsSucceeded = true;
+              const countErrors = [];
               // Cloudflare-managed D1 internal table: retain it in schema metadata,
               // but do not issue an application row-count query against it.
               const cloudflareInternalTables = new Set(["_cf_KV"]);
@@ -276,9 +282,12 @@ jobs:
                 } catch (error) {
                   allCountsSucceeded = false;
                   entry.rowCounts[table.name] = "COUNT_UNAVAILABLE";
-                  entry.rowCountError = String(error.message ?? error);
+                  const detail = String(error.message ?? error).slice(0, 500);
+                  entry.rowCountError = detail;
+                  if (countErrors.length < 5) countErrors.push({ table: table.name, error: detail });
                 }
               }
+              entry.countErrors = countErrors;
               entry.totalRows = allCountsSucceeded ? totalRows : null;
               entry.status = allCountsSucceeded ? "AUDIT_COMPLETE" : "PARTIAL_COUNT_AUDIT";
               const sourceRefs = entry.repositoryReferences.name.length + entry.repositoryReferences.uuid.length;
