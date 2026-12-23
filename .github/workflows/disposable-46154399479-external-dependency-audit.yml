@@ -1,0 +1,158 @@
+name: FANEVA V2 Disposable 46154399479 External Dependency Audit (Read Only)
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: faneva-v2-disposable-46154399479-external-dependency-audit
+  cancel-in-progress: false
+
+jobs:
+  external-dependency-audit:
+    name: Inventory Worker bindings, Cron Triggers, and Zone Routes
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    environment: diagnostic-readonly
+    env:
+      CLOUDFLARE_ACCOUNT_ID: ${{ vars.FANEVA_V2_STAGING_ACCOUNT_ID }}
+      CLOUDFLARE_WORKER_READ_TOKEN: ${{ secrets.CLOUDFLARE_WORKER_READ_TOKEN }}
+      CLOUDFLARE_ZONE_ROUTE_READ_TOKEN: ${{ secrets.CLOUDFLARE_ZONE_ROUTE_READ_TOKEN }}
+      TARGET_D1_NAME: faneva-v2-disposable-46154399479-1
+      TARGET_D1_ID: 6ea4e62c-d611-4217-a198-bb88d276b1e9
+    steps:
+      - name: Validate isolated read-only credentials
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$CLOUDFLARE_ACCOUNT_ID" == "b348dbb1c44604771fe12727de99b560" ]]
+          [[ -n "$CLOUDFLARE_WORKER_READ_TOKEN" ]]
+          [[ -n "$CLOUDFLARE_ZONE_ROUTE_READ_TOKEN" ]] || {
+            echo "::error::Missing CLOUDFLARE_ZONE_ROUTE_READ_TOKEN. Required permissions: Account Workers Scripts Read on CLOUDFLARE_WORKER_READ_TOKEN; Zone Read + Workers Routes Read on CLOUDFLARE_ZONE_ROUTE_READ_TOKEN, scoped to all zones in this account."
+            exit 2
+          }
+          echo "READ_ONLY_CREDENTIALS_PRESENT=YES"
+          echo "TARGET_D1_IDENTITY_PINNED=YES"
+
+      - name: Inventory Cloudflare Workers and external attachment points (GET only)
+        shell: bash
+        run: |
+          set -euo pipefail
+          node --input-type=module <<'NODE'
+          import { writeFile } from "node:fs/promises";
+          const account=process.env.CLOUDFLARE_ACCOUNT_ID;
+          const workerToken=process.env.CLOUDFLARE_WORKER_READ_TOKEN;
+          const zoneToken=process.env.CLOUDFLARE_ZONE_ROUTE_READ_TOKEN;
+          const base="https://api.cloudflare.com/client/v4";
+          async function get(path,token,label){
+            const response=await fetch(base+path,{method:"GET",headers:{authorization:"Bearer "+token},signal:AbortSignal.timeout(30000)});
+            const body=await response.json().catch(()=>({}));
+            if(!response.ok||body.success!==true) {
+              const codes=(body.errors??[]).map(x=>String(x.code??"")+" "+String(x.message??"")).join("; ").slice(0,400);
+              throw new Error(label+" failed HTTP "+response.status+" "+path+" "+codes);
+            }
+            return body;
+          }
+          async function paged(path,token,label){
+            const all=[];
+            for(let page=1;page<=100;page++){
+              const suffix=(path.includes("?")?"&":"?")+"page="+page+"&per_page=100";
+              const body=await get(path+suffix,token,label);
+              if(!Array.isArray(body.result)) throw new Error(label+" returned no result array");
+              all.push(...body.result);
+              const pages=Number(body.result_info?.total_pages??page);
+              if(page>=pages) return all;
+              if(body.result.length===0) throw new Error(label+" pagination ended unexpectedly");
+            }
+            throw new Error(label+" exceeded 100 pages");
+          }
+
+          const scripts=await paged("/accounts/"+account+"/workers/scripts",workerToken,"Worker script inventory");
+          if(scripts.length===0) throw new Error("No Worker scripts returned; cannot prove absence of Workers");
+          const workers=[];
+          for(const script of scripts){
+            const name=script.id;
+            if(typeof name!=="string"||!name) throw new Error("Worker script has no stable id");
+            const [settings,schedules]=await Promise.all([
+              get("/accounts/"+account+"/workers/scripts/"+encodeURIComponent(name)+"/settings",workerToken,"Worker settings "+name),
+              get("/accounts/"+account+"/workers/scripts/"+encodeURIComponent(name)+"/schedules",workerToken,"Worker schedules "+name)
+            ]);
+            if(!Array.isArray(settings.result?.bindings)) throw new Error("Worker settings bindings missing: "+name);
+            if(!Array.isArray(schedules.result?.schedules)) throw new Error("Worker schedules array missing: "+name);
+            const d1Bindings=settings.result.bindings.filter(x=>x.type==="d1").map(x=>({
+              name:x.name??null,database_id:x.database_id??x.id??null
+            }));
+            workers.push({name,d1Bindings,cronTriggers:schedules.result.schedules.map(x=>({
+              cron:x.cron,created_on:x.created_on??null,modified_on:x.modified_on??null
+            }))});
+          }
+
+          const zones=await paged("/zones",zoneToken,"Zone inventory");
+          if(zones.length===0) throw new Error("No zones returned; cannot prove route inventory complete");
+          const routes=[];
+          for(const zone of zones){
+            if(typeof zone.id!=="string"||!zone.id) throw new Error("Zone record has no id");
+            const routeBody=await get("/zones/"+zone.id+"/workers/routes",zoneToken,"Worker routes for zone "+zone.name);
+            if(!Array.isArray(routeBody.result)) throw new Error("Worker route result missing for zone "+zone.name);
+            for(const route of routeBody.result) routes.push({
+              zone_name:zone.name,zone_id:zone.id,route_id:route.id,pattern:route.pattern,script:route.script??null
+            });
+          }
+
+          const targetId=process.env.TARGET_D1_ID;
+          const targetWorkers=workers.filter(w=>w.d1Bindings.some(b=>b.database_id===targetId));
+          const report={
+            audit:"FANEVA_V2_DISPOSABLE_46154399479_EXTERNAL_DEPENDENCY_AUDIT",
+            account_id:account,
+            target_d1:{name:process.env.TARGET_D1_NAME,uuid:targetId},
+            inventory:{worker_count:workers.length,zone_count:zones.length,route_count:routes.length,
+              cron_trigger_count:workers.reduce((n,w)=>n+w.cronTriggers.length,0)},
+            target_d1_worker_bindings:targetWorkers.map(w=>({worker:w.name,bindings:w.d1Bindings.filter(b=>b.database_id===targetId)})),
+            workers,
+            routes,
+            conclusions:{
+              worker_binding_inventory:"COMPLETE",
+              cron_trigger_inventory:"COMPLETE",
+              zone_route_inventory:"COMPLETE",
+              target_d1_direct_worker_binding:targetWorkers.length===0?"NOT_FOUND":"FOUND",
+              external_consumers:"NOT_PROVABLE_FROM_CLOUDFLARE_WORKER_METADATA_ALONE",
+              deletion_eligible:false
+            },
+            safety:{http_methods:["GET"],d1_writes:0,migrations:0,worker_deployments:0,route_changes:0,
+              cron_changes:0,secret_changes:0,database_deletions:0}
+          };
+          await writeFile("disposable-46154399479-external-dependency-audit.json",JSON.stringify(report,null,2)+"\n");
+          const lines=[
+            "## Disposable D1 #2 external dependency audit",
+            "",
+            "- Target: "+process.env.TARGET_D1_NAME+" / "+targetId,
+            "- Workers: "+workers.length+"; zones: "+zones.length+"; Worker routes: "+routes.length+"; Cron Triggers: "+report.inventory.cron_trigger_count,
+            "- Direct Worker D1 binding: "+report.conclusions.target_d1_direct_worker_binding,
+            "- Worker binding inventory: COMPLETE",
+            "- Cron Trigger inventory: COMPLETE",
+            "- Zone Route inventory: COMPLETE",
+            "- External consumers: NOT PROVABLE from Cloudflare Worker metadata alone",
+            "- Deletion eligibility: NO — remains HOLD pending external-consumer and operator dependency evidence",
+            "",
+            "| Worker | D1 bindings | Cron Triggers |",
+            "|---|---:|---:|",
+            ...workers.map(w=>"| "+w.name+" | "+w.d1Bindings.length+" | "+w.cronTriggers.length+" |"),
+            "",
+            "**Safety:** GET only. No D1 writes, migrations, Worker deployments, route changes, Cron changes, secret changes, or database deletions."
+          ];
+          await writeFile(process.env.GITHUB_STEP_SUMMARY,lines.join("\n")+"\n");
+          console.log("EXTERNAL_DEPENDENCY_AUDIT=PASS");
+          console.log(JSON.stringify(report.inventory));
+          console.log("TARGET_D1_DIRECT_WORKER_BINDING="+report.conclusions.target_d1_direct_worker_binding);
+          console.log("EXTERNAL_CONSUMERS=NOT_PROVABLE");
+          NODE
+
+      - name: Upload complete read-only dependency inventory
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: disposable-46154399479-external-dependency-audit
+          path: disposable-46154399479-external-dependency-audit.json
+          if-no-files-found: error
+          retention-days: 30
