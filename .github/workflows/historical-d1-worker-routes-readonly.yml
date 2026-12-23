@@ -1,0 +1,60 @@
+name: FANEVA V2 Historical D1 Worker Routes Audit (Read-only)
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - ".github/workflows/historical-d1-worker-routes-readonly.yml"
+      - "backend/cloudflare-worker/scripts/historical-d1-worker-routes-readonly.mjs"
+      - "backend/cloudflare-worker/scripts/historical-d1-worker-routes-readonly.test.mjs"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: faneva-v2-historical-d1-worker-routes-readonly
+  cancel-in-progress: false
+
+jobs:
+  test:
+    name: Syntax and regression tests (no Cloudflare access)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Validate script and run tests
+        run: |
+          set -euo pipefail
+          node --check backend/cloudflare-worker/scripts/historical-d1-worker-routes-readonly.mjs
+          node --test backend/cloudflare-worker/scripts/historical-d1-worker-routes-readonly.test.mjs
+
+  audit:
+    name: Inspect all account Worker Routes (read-only)
+    if: github.event_name == 'workflow_dispatch'
+    needs: test
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: disposable-staging
+    env:
+      CLOUDFLARE_ZONE_ROUTE_READ_TOKEN: ${{ secrets.CLOUDFLARE_ZONE_ROUTE_READ_TOKEN }}
+      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Confirm read-only credentials are configured
+        run: |
+          test -n "$CLOUDFLARE_ZONE_ROUTE_READ_TOKEN"
+          test -n "$CLOUDFLARE_ACCOUNT_ID"
+      - name: Inspect Zones and Worker Routes using GET only
+        run: node backend/cloudflare-worker/scripts/historical-d1-worker-routes-readonly.mjs
