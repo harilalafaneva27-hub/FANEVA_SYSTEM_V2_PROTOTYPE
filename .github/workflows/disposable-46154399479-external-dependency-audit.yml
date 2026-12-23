@@ -1,6 +1,9 @@
 name: FANEVA V2 Disposable 46154399479 External Dependency Audit (Read Only)
 
 on:
+  push:
+    branches:
+      - diagnostic/d1-7500-error-details
   workflow_dispatch:
 
 permissions:
