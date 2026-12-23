@@ -1,0 +1,155 @@
+name: FANEVA V2 Disposable 46154399479 Independent Encrypted Restore
+
+on:
+  workflow_dispatch:
+    inputs:
+      backup_run_id:
+        description: "Verified encrypted backup run ID"
+        required: true
+        type: string
+      confirm_backup_run_id:
+        description: "Re-enter the backup run ID"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: faneva-v2-disposable-46154399479-independent-restore
+  cancel-in-progress: false
+
+jobs:
+  independent-restore:
+    if: github.ref_name == 'safety/restore-46154399479-encrypted-backup'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: disposable-backup-readonly
+    env:
+      BACKUP_RUN_ID: ${{ inputs.backup_run_id }}
+      CONFIRM_BACKUP_RUN_ID: ${{ inputs.confirm_backup_run_id }}
+      BACKUP_ARTIFACT_PREFIX: faneva-v2-disposable-46154399479-encrypted-backup-
+      FANEVA_V2_BACKUP_PASSPHRASE: ${{ secrets.FANEVA_V2_BACKUP_PASSPHRASE }}
+    steps:
+      - name: Validate supplied backup run ID and protected passphrase
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$BACKUP_RUN_ID" =~ ^[0-9]+$ ]]
+          [[ "$CONFIRM_BACKUP_RUN_ID" == "$BACKUP_RUN_ID" ]]
+          [[ "$GITHUB_REF_NAME" == "safety/restore-46154399479-encrypted-backup" ]]
+          : "${FANEVA_V2_BACKUP_PASSPHRASE:?Missing protected backup passphrase}"
+          if (( ${#FANEVA_V2_BACKUP_PASSPHRASE} < 32 )); then
+            echo "Backup passphrase is shorter than policy." >&2
+            exit 2
+          fi
+          echo "Backup run ID format and passphrase presence validated; secret value is not displayed."
+
+      - name: Validate exact successful backup workflow identity
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          run_json="$RUNNER_TEMP/backup-run.json"
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$BACKUP_RUN_ID" > "$run_json"
+          jq -e \
+            --arg branch "safety/disposable-46154399479-encrypted-backup" \
+            --argjson workflow_id 439569264 \
+            '.conclusion == "success" and .event == "workflow_dispatch" and .head_branch == $branch and .workflow_id == $workflow_id' \
+            "$run_json" >/dev/null
+          echo "BACKUP_RUN_IDENTITY_AND_SUCCESS=PASS"
+          rm -f "$run_json"
+
+      - name: Download encrypted artifact from exact backup run
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -m 700 -p "$RUNNER_TEMP/independent-restore/input"
+          artifact_name="${BACKUP_ARTIFACT_PREFIX}${BACKUP_RUN_ID}"
+          gh run download "$BACKUP_RUN_ID" \
+            --repo "$GITHUB_REPOSITORY" \
+            --name "$artifact_name" \
+            --dir "$RUNNER_TEMP/independent-restore/input"
+          mapfile -t encrypted_files < <(find "$RUNNER_TEMP/independent-restore/input" -maxdepth 1 -type f -name '*.sql.gpg' -printf '%f\\n')
+          test "${#encrypted_files[@]}" -eq 1
+          printf 'GPG_FILE=%s\\n' "${encrypted_files[0]}" >> "$GITHUB_ENV"
+          test "$(find "$RUNNER_TEMP/independent-restore/input" -maxdepth 1 -type f -name 'SHA256SUMS' | wc -l)" -eq 1
+          test "$(find "$RUNNER_TEMP/independent-restore/input" -maxdepth 1 -type f -name 'IDENTITY.txt' | wc -l)" -eq 1
+
+      - name: Verify D1 identity and artifact checksum
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/independent-restore/input"
+          grep -Fx 'D1_BACKUP_NAME=faneva-v2-disposable-46154399479-1' IDENTITY.txt
+          grep -Fx 'D1_BACKUP_ID=6ea4e62c-d611-4217-a198-bb88d276b1e9' IDENTITY.txt
+          grep -Fx 'ENCRYPTION=GPG_AES256' IDENTITY.txt
+          mapfile -t manifest_hashes < <(awk 'NF {print $1}' SHA256SUMS)
+          test "${#manifest_hashes[@]}" -eq 1
+          manifest_hash="${manifest_hashes[0]}"
+          [[ "$manifest_hash" =~ ^[0-9a-f]{64}$ ]]
+          actual="$(sha256sum "$GPG_FILE" | cut -d' ' -f1)"
+          [[ "$actual" == "$manifest_hash" ]]
+          echo "ARTIFACT_MANIFEST_SHA256=PASS"
+          echo "ENCRYPTED_FILE_SHA256=PASS"
+
+      - name: Decrypt independently and restore into isolated local SQLite
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          input="$RUNNER_TEMP/independent-restore/input"
+          passfile="$RUNNER_TEMP/independent-restore/passphrase"
+          plaintext="$RUNNER_TEMP/independent-restore/disposable-d1.sql"
+          printf '%s' "$FANEVA_V2_BACKUP_PASSPHRASE" > "$passfile"
+          gpg --batch --yes --no-tty --pinentry-mode loopback \
+            --passphrase-file "$passfile" --decrypt \
+            --output "$plaintext" "$input/$GPG_FILE"
+          test -s "$plaintext"
+          python3 - "$plaintext" <<'PY'
+          import sqlite3, sys
+          from pathlib import Path
+          sql = Path(sys.argv[1]).read_text(encoding="utf-8")
+          if not sql.strip():
+              raise SystemExit("Decrypted SQL is empty")
+          db = sqlite3.connect(":memory:")
+          try:
+              db.executescript(sql)
+              integrity = db.execute("PRAGMA integrity_check").fetchone()[0]
+              if integrity != "ok":
+                  raise SystemExit("SQLite integrity_check failed: " + str(integrity))
+              violations = db.execute("PRAGMA foreign_key_check").fetchall()
+              if violations:
+                  raise SystemExit("Foreign-key violations: " + repr(violations[:10]))
+              objects = db.execute(
+                  "SELECT type,name FROM sqlite_master "
+                  "WHERE name NOT GLOB 'sqlite_*' AND name NOT GLOB '_cf_*' "
+                  "ORDER BY type,name"
+              ).fetchall()
+              tables = [name for kind,name in objects if kind == "table"]
+              if not tables:
+                  raise SystemExit("Restored database has no application tables")
+              rows = 0
+              for table in tables:
+                  quoted = '"' + table.replace('"','""') + '"'
+                  rows += db.execute("SELECT COUNT(*) FROM " + quoted).fetchone()[0]
+              print("LOCAL_SQLITE_INTEGRITY=PASS")
+              print("LOCAL_FOREIGN_KEY_CHECK=PASS")
+              print("RESTORED_SCHEMA_OBJECTS=" + str(len(objects)))
+              print("RESTORED_APPLICATION_TABLES=" + str(len(tables)))
+              print("RESTORED_APPLICATION_ROWS=" + str(rows))
+              print("LOCAL_INDEPENDENT_RESTORE=PASS")
+          finally:
+              db.close()
+          PY
+
+      - name: Remove decrypted backup and passphrase
+        if: always()
+        shell: bash
+        run: |
+          set -euo pipefail
+          rm -rf "$RUNNER_TEMP/independent-restore"
