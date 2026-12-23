@@ -53,12 +53,11 @@ jobs:
         run: |
           set -euo pipefail
           run_json="$RUNNER_TEMP/backup-run.json"
-          gh run view "$BACKUP_RUN_ID" --repo "$GITHUB_REPOSITORY" \
-            --json conclusion,event,headBranch,workflowName > "$run_json"
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$BACKUP_RUN_ID" > "$run_json"
           jq -e \
             --arg branch "safety/disposable-20261121-select-only-backup" \
-            --arg workflow "FANEVA V2 Disposable 20261121 Read-only Allowlist Encrypted Backup" \
-            '.conclusion == "success" and .event == "workflow_dispatch" and .headBranch == $branch and .workflowName == $workflow' \
+            --argjson workflow_id 445383661 \
+            '.conclusion == "success" and .event == "workflow_dispatch" and .head_branch == $branch and .workflow_id == $workflow_id' \
             "$run_json" >/dev/null
           echo "BACKUP_RUN_IDENTITY_AND_SUCCESS=PASS"
           rm -f "$run_json"
