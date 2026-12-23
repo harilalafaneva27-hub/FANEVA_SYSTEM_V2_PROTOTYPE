@@ -32,11 +32,10 @@ jobs:
       BACKUP_ARTIFACT_PREFIX: faneva-v2-disposable-20261121-read-only-encrypted-backup-
       FANEVA_V2_BACKUP_PASSPHRASE: ${{ secrets.FANEVA_V2_BACKUP_PASSPHRASE }}
     steps:
-      - name: Validate exact historical backup and protected passphrase
+      - name: Validate supplied backup run ID and protected passphrase
         shell: bash
         run: |
           set -euo pipefail
-          [[ "$BACKUP_RUN_ID" == "48050421382" ]]
           [[ "$BACKUP_RUN_ID" =~ ^[0-9]+$ ]]
           [[ "$CONFIRM_BACKUP_RUN_ID" == "$BACKUP_RUN_ID" ]]
           [[ "$GITHUB_REF_NAME" == "feature/product-edit-delete" ]]
@@ -45,7 +44,7 @@ jobs:
             echo "Backup passphrase is shorter than policy." >&2
             exit 2
           fi
-          echo "Exact source run and passphrase presence validated; secret value is not displayed."
+          echo "Supplied backup run ID format and passphrase presence validated; secret value is not displayed."
 
       - name: Validate successful backup workflow run
         env:
