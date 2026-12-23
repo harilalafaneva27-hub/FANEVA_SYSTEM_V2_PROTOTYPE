@@ -58,7 +58,7 @@ jobs:
             --json conclusion,event,headBranch,workflowName > "$run_json"
           jq -e \
             --arg branch "safety/disposable-20261121-select-only-backup" \
-            --arg workflow "FANEVA V2 Disposable 20261121 read-only allowlist Encrypted Backup" \
+            --arg workflow "FANEVA V2 Disposable 20261121 Read-only Allowlist Encrypted Backup" \
             '.conclusion == "success" and .event == "workflow_dispatch" and .headBranch == $branch and .workflowName == $workflow' \
             "$run_json" >/dev/null
           echo "BACKUP_RUN_IDENTITY_AND_SUCCESS=PASS"
