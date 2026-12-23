@@ -29,8 +29,7 @@ jobs:
     env:
       BACKUP_RUN_ID: ${{ inputs.backup_run_id }}
       CONFIRM_BACKUP_RUN_ID: ${{ inputs.confirm_backup_run_id }}
-      BACKUP_ARTIFACT_NAME: faneva-v2-disposable-20261121-read-only-encrypted-backup-48050421382
-      EXPECTED_GPG_SHA256: 2bb5c1faa7500ff27ea430e9b66eaac8638f267265fbe922fe242e2bd84a4030
+      BACKUP_ARTIFACT_PREFIX: faneva-v2-disposable-20261121-read-only-encrypted-backup-
       FANEVA_V2_BACKUP_PASSPHRASE: ${{ secrets.FANEVA_V2_BACKUP_PASSPHRASE }}
     steps:
       - name: Validate exact historical backup and protected passphrase
@@ -47,21 +46,39 @@ jobs:
           fi
           echo "Exact source run and passphrase presence validated; secret value is not displayed."
 
-      - name: Download the original encrypted artifact from the backup run
+      - name: Validate successful backup workflow run
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          run_json="$RUNNER_TEMP/backup-run.json"
+          gh run view "$BACKUP_RUN_ID" --repo "$GITHUB_REPOSITORY" \
+            --json conclusion,event,headBranch,workflowName > "$run_json"
+          jq -e \
+            --arg branch "safety/disposable-20261121-select-only-backup" \
+            --arg workflow "FANEVA V2 Disposable 20261121 read-only allowlist Encrypted Backup" \
+            '.conclusion == "success" and .event == "workflow_dispatch" and .headBranch == $branch and .workflowName == $workflow' \
+            "$run_json" >/dev/null
+          echo "BACKUP_RUN_IDENTITY_AND_SUCCESS=PASS"
+          rm -f "$run_json"
+
+      - name: Download the encrypted artifact from the supplied backup run
         env:
           GH_TOKEN: ${{ github.token }}
         shell: bash
         run: |
           set -euo pipefail
           mkdir -m 700 -p "$RUNNER_TEMP/independent-restore/input"
+          artifact_name="${BACKUP_ARTIFACT_PREFIX}${BACKUP_RUN_ID}"
           gh run download "$BACKUP_RUN_ID" \
             --repo "$GITHUB_REPOSITORY" \
-            --name "$BACKUP_ARTIFACT_NAME" \
+            --name "$artifact_name" \
             --dir "$RUNNER_TEMP/independent-restore/input"
-          find "$RUNNER_TEMP/independent-restore/input" -maxdepth 2 -type f -printf '%P\n'
-          mapfile -t encrypted_files < <(find "$RUNNER_TEMP/independent-restore/input" -maxdepth 1 -type f -name '*.sql.gpg' -printf '%f\n')
+          find "$RUNNER_TEMP/independent-restore/input" -maxdepth 2 -type f -printf '%P\\n'
+          mapfile -t encrypted_files < <(find "$RUNNER_TEMP/independent-restore/input" -maxdepth 1 -type f -name '*.sql.gpg' -printf '%f\\n')
           test "${#encrypted_files[@]}" -eq 1
-          printf 'GPG_FILE=%s\n' "${encrypted_files[0]}" >> "$GITHUB_ENV"
+          printf 'GPG_FILE=%s\\n' "${encrypted_files[0]}" >> "$GITHUB_ENV"
           test "$(find "$RUNNER_TEMP/independent-restore/input" -maxdepth 1 -type f -name 'SHA256SUMS' | wc -l)" -eq 1
           test "$(find "$RUNNER_TEMP/independent-restore/input" -maxdepth 1 -type f -name 'IDENTITY.txt' | wc -l)" -eq 1
 
@@ -77,10 +94,9 @@ jobs:
           test "${#manifest_hashes[@]}" -eq 1
           manifest_hash="${manifest_hashes[0]}"
           [[ "$manifest_hash" =~ ^[0-9a-f]{64}$ ]]
-          [[ "$manifest_hash" == "$EXPECTED_GPG_SHA256" ]]
           actual="$(sha256sum "$GPG_FILE" | cut -d' ' -f1)"
           [[ "$actual" == "$manifest_hash" ]]
-          echo "MANIFEST_AND_PINNED_SHA256=PASS"
+          echo "ARTIFACT_MANIFEST_SHA256=PASS"
           echo "ORIGINAL_ARTIFACT_SHA256=PASS"
 
       - name: Decrypt independently and restore into isolated local SQLite
