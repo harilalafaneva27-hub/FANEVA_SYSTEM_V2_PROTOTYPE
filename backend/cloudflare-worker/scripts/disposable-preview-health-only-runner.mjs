@@ -37,7 +37,7 @@ export function makeLocalHealthOnlyWranglerConfig(source) {
 function cleanLocalEnvironment(source) {
   const env = { ...source };
   for (const key of Object.keys(env)) {
-    if (/^CLOUDFLARE_(?:API_TOKEN|REMOTE_PREVIEW_TOKEN|D1_READ_TOKEN|ACCOUNT_ID|WORKER_DEPLOY_TOKEN)$/i.test(key)) {
+    if (/^CLOUDFLARE_/i.test(key) || /^(?:CF_API_TOKEN|CF_API_KEY)$/i.test(key)) {
       delete env[key];
     }
   }
@@ -59,13 +59,13 @@ async function waitForHealth(child) {
 
 async function stopPreview(child) {
   if (!child || child.exitCode !== null) return;
-  try { child.kill("SIGTERM"); } catch {}
+  const signalTree = signal => {\n    try {\n      if (process.platform !== "win32" && child.pid) process.kill(-child.pid, signal);\n      else child.kill(signal);\n    } catch {}\n  };\n  signalTree("SIGTERM");
   await Promise.race([
     new Promise(resolve => child.once("exit", resolve)),
     new Promise(resolve => setTimeout(resolve, 4000)),
   ]);
   if (child.exitCode === null) {
-    try { child.kill("SIGKILL"); } catch {}
+    signalTree("SIGKILL");
   }
 }
 
