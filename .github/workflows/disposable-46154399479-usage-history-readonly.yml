@@ -1,0 +1,219 @@
+name: FANEVA V2 Disposable 46154399479 Usage and Audit History (Read Only)
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: faneva-v2-disposable-46154399479-usage-history-readonly
+  cancel-in-progress: false
+
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: faneva-v2-audit-readonly
+    env:
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_USAGE_AUDIT_READ_TOKEN }}
+      CLOUDFLARE_ACCOUNT_ID: b348dbb1c44604771fe12727de99b560
+      TARGET_D1_NAME: faneva-v2-disposable-46154399479-1
+      TARGET_D1_ID: 6ea4e62c-d611-4217-a198-bb88d276b1e9
+    steps:
+      - name: Enforce isolated branch and exact target identity
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "${GITHUB_REF_NAME}" = "audit/disposable-46154399479-usage-history-readonly-2026-12-24"
+          test -n "$CLOUDFLARE_API_TOKEN"
+          test "$CLOUDFLARE_ACCOUNT_ID" = "b348dbb1c44604771fe12727de99b560"
+          test "$TARGET_D1_NAME" = "faneva-v2-disposable-46154399479-1"
+          test "$TARGET_D1_ID" = "6ea4e62c-d611-4217-a198-bb88d276b1e9"
+          echo "ISOLATED_BRANCH=PASS"
+          echo "EXACT_TARGET_PIN=PASS"
+
+      - name: Query exact D1 identity, account usage, and resource audit history (GET only)
+        shell: bash
+        run: |
+          set -euo pipefail
+          node --input-type=module <<'NODE'
+          import { writeFile } from 'node:fs/promises';
+
+          const api = 'https://api.cloudflare.com/client/v4';
+          const account = process.env.CLOUDFLARE_ACCOUNT_ID;
+          const token = process.env.CLOUDFLARE_API_TOKEN;
+          const target = {
+            name: process.env.TARGET_D1_NAME,
+            id: process.env.TARGET_D1_ID,
+          };
+
+          async function get(path) {
+            const response = await fetch(api + path, {
+              method: 'GET',
+              headers: {
+                authorization: 'Bearer ' + token,
+                accept: 'application/json',
+              },
+              signal: AbortSignal.timeout(25000),
+            });
+            const body = await response.json().catch(() => ({}));
+            if (!response.ok || body.success !== true) {
+              const codes = Array.isArray(body.errors)
+                ? body.errors.map(x => String(x.code ?? 'unknown')).join(',')
+                : 'none';
+              throw new Error('Cloudflare GET failed: HTTP ' + response.status + ' codes=' + codes);
+            }
+            return body;
+          }
+
+          const now = new Date();
+          const usageSince = new Date(now.getTime() - 31 * 86400000).toISOString();
+          const usageUntil = now.toISOString();
+          const auditSinceDate = new Date(now);
+          auditSinceDate.setUTCMonth(auditSinceDate.getUTCMonth() - 17);
+          const auditSince = auditSinceDate.toISOString();
+          const auditBefore = now.toISOString();
+
+          // Fail closed unless the exact database name and UUID match.
+          const identity = await get('/accounts/' + account + '/d1/database/' + target.id);
+          if (identity.result?.uuid !== target.id || identity.result?.name !== target.name) {
+            throw new Error('Exact D1 identity mismatch; audit stopped.');
+          }
+
+          // D1 Insights returns account-wide rows; filter locally by the pinned UUID.
+          const usageParams = new URLSearchParams({
+            order_by: 'queries',
+            since: usageSince,
+            until: usageUntil,
+            limit: '1000',
+          });
+          const usageResponse = await get('/accounts/' + account + '/d1/insights/databases?' + usageParams);
+          const usageRows = Array.isArray(usageResponse.result) ? usageResponse.result : [];
+          const targetUsage = usageRows
+            .filter(row => row.database_id === target.id)
+            .map(row => ({
+              databaseId: row.database_id,
+              databaseName: row.database_name ?? null,
+              queries: row.queries ?? 0,
+              rowsRead: row.rows_read ?? 0,
+              rowsWritten: row.rows_written ?? 0,
+            }));
+
+          // Audit Logs are filtered to the exact D1 resource UUID.
+          let cursor = null;
+          let pages = 0;
+          const events = [];
+          do {
+            const params = new URLSearchParams({
+              since: auditSince,
+              before: auditBefore,
+              resource_id: target.id,
+              limit: '1000',
+              direction: 'asc',
+            });
+            if (cursor) params.set('cursor', cursor);
+            const logs = await get('/accounts/' + account + '/logs/audit?' + params);
+            const rows = Array.isArray(logs.result) ? logs.result : [];
+            events.push(...rows.map(event => {
+              let requestPath = null;
+              const rawUri = event.raw?.uri || event.raw?.url;
+              if (typeof rawUri === 'string' && rawUri) {
+                try {
+                  requestPath = new URL(rawUri, 'https://cloudflare-audit.invalid').pathname.slice(0, 300);
+                } catch {
+                  requestPath = null;
+                }
+              }
+              return {
+                time: event.action?.time ?? null,
+                actionType: event.action?.type ?? null,
+                actionDescription: event.action?.description ?? null,
+                actionResult: event.action?.result ?? null,
+                actorType: event.actor?.type ?? null,
+                actorId: event.actor?.id ?? null,
+                resourceId: event.resource?.id ?? null,
+                resourceProduct: event.resource?.product ?? null,
+                resourceType: event.resource?.type ?? null,
+                method: event.raw?.method ?? null,
+                requestPath,
+                statusCode: event.raw?.status_code ?? null,
+              };
+            }));
+            cursor = logs.result_info?.cursor ?? null;
+            pages++;
+            if (pages > 100) throw new Error('Audit pagination safety cap reached; refusing an incomplete report.');
+            if (rows.length === 0) cursor = null;
+          } while (cursor);
+
+          const report = {
+            audit: 'FANEVA_V2_DISPOSABLE_46154399479_USAGE_AND_AUDIT_HISTORY',
+            generatedAt: now.toISOString(),
+            accountId: account,
+            mode: 'READ_ONLY',
+            targetD1: target,
+            identityVerified: true,
+            windows: {
+              d1Usage: { since: usageSince, until: usageUntil, maxDays: 31 },
+              auditLogs: { since: auditSince, before: auditBefore, maxMonths: 17 },
+            },
+            d1Usage: targetUsage,
+            auditEventCount: events.length,
+            auditEvents: events,
+            assessment: targetUsage.length || events.length
+              ? 'HISTORICAL_ACTIVITY_FOUND_REVIEW_BEFORE_RETIREMENT'
+              : 'NO_ACTIVITY_IN_AVAILABLE_WINDOWS_NOT_PROOF_OF_NO_EXTERNAL_DEPENDENCY',
+            deletionDecision: 'NOT_AUTHORIZED_BY_THIS_AUDIT',
+            safety: {
+              httpMethods: ['GET'],
+              sqlQueries: 0,
+              d1Writes: 0,
+              migrations: 0,
+              workerDeployments: 0,
+              deletions: 0,
+              secretsChanged: 0,
+            },
+          };
+
+          await writeFile(
+            'disposable-46154399479-usage-history-readonly.json',
+            JSON.stringify(report, null, 2) + '\n',
+          );
+
+          const totals = targetUsage.reduce((sum, row) => ({
+            queries: sum.queries + Number(row.queries || 0),
+            rowsRead: sum.rowsRead + Number(row.rowsRead || 0),
+            rowsWritten: sum.rowsWritten + Number(row.rowsWritten || 0),
+          }), { queries: 0, rowsRead: 0, rowsWritten: 0 });
+
+          const summary = [
+            '# Disposable D1 #2 — read-only usage and audit history',
+            '',
+            '- Target: ' + target.name + ' / ' + target.id,
+            '- Exact identity: VERIFIED',
+            '- D1 Insights window: last 31 days; account-wide response filtered locally by exact target UUID.',
+            '- Audit Logs window: last 17 months; filtered by exact target resource UUID.',
+            '- Usage totals: queries=' + totals.queries + ', rows read=' + totals.rowsRead + ', rows written=' + totals.rowsWritten,
+            '- Matching audit events: ' + events.length,
+            '- Assessment: ' + report.assessment,
+            '- No activity in available windows is not proof of no external dependency.',
+            '- No deletion decision is authorized by this workflow.',
+            '',
+            '**Safety:** GET only. No SQL, D1 writes, migrations, Worker deployments, secret changes, or deletions.',
+          ].join('\n');
+          await writeFile(process.env.GITHUB_STEP_SUMMARY, summary + '\n');
+
+          console.log('TARGET_D1_IDENTITY=PASS');
+          console.log('D1_USAGE_AUDIT=PASS');
+          console.log('AUDIT_LOGS_QUERY=PASS');
+          console.log('MATCHING_AUDIT_EVENTS=' + events.length);
+          console.log('D1_WRITES=0 MIGRATIONS=0 WORKER_DEPLOYMENTS=0 DELETIONS=0');
+          NODE
+
+      - name: Upload target-specific read-only report
+        uses: actions/upload-artifact@v4
+        with:
+          name: disposable-46154399479-usage-history-readonly
+          path: disposable-46154399479-usage-history-readonly.json
+          if-no-files-found: error
+          retention-days: 30
