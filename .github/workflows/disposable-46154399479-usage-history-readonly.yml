@@ -74,7 +74,7 @@ jobs:
           const usageSince = new Date(now.getTime() - 31 * 86400000).toISOString();
           const usageUntil = now.toISOString();
           const auditSinceDate = new Date(now);
-          auditSinceDate.setUTCMonth(auditSinceDate.getUTCMonth() - 18);
+          auditSinceDate.setUTCMonth(auditSinceDate.getUTCMonth() - 17);
           const auditSince = auditSinceDate.toISOString();
           const auditBefore = now.toISOString();
 
@@ -158,7 +158,7 @@ jobs:
             identityVerified: true,
             windows: {
               d1Usage: { since: usageSince, until: usageUntil, maxDays: 31 },
-              auditLogs: { since: auditSince, before: auditBefore, maxMonths: 18 },
+              auditLogs: { since: auditSince, before: auditBefore, maxMonths: 17 },
             },
             d1Usage: targetUsage,
             auditEventCount: events.length,
@@ -195,7 +195,7 @@ jobs:
             '- Target: ' + target.name + ' / ' + target.id,
             '- Exact identity: VERIFIED',
             '- D1 Insights window: last 31 days; account-wide response filtered locally by exact target UUID.',
-            '- Audit Logs window: last 18 months; filtered by exact target resource UUID.',
+            '- Audit Logs window: last 17 months (inside Cloudflare's 18-month retention); filtered by exact target resource UUID.',
             '- Usage totals: queries=' + totals.queries + ', rows read=' + totals.rowsRead + ', rows written=' + totals.rowsWritten,
             '- Matching audit events: ' + events.length,
             '- Assessment: ' + report.assessment,
