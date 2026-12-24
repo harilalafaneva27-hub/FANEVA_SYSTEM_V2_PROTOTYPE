@@ -85,9 +85,9 @@ jobs:
               const hasMore = body.result?.has_more === true;
               if (totalPages > 0) {
                 if (page >= totalPages) break;
-              } else if (hasMore) {
-                complete = false;
-                break;
+              } else if (hasMore || items.length === 100) {
+                if (page === 100) complete = false;
+                continue;
               } else {
                 break;
               }
@@ -118,7 +118,10 @@ jobs:
             const seen = new Set();
             for (const version of versionResult.items) {
               const versionId = version.id;
-              if (typeof versionId !== "string" || !versionId || seen.has(versionId)) continue;
+              if (typeof versionId !== "string" || !versionId) {
+                throw new Error("Version record has no stable id for " + name);
+              }
+              if (seen.has(versionId)) continue;
               seen.add(versionId);
               const detailBody = await get(root + "/versions/" + encodeURIComponent(versionId));
               const detail = detailBody.result ?? {};
