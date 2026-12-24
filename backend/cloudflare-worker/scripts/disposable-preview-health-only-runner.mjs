@@ -11,17 +11,17 @@ const URL = `http://127.0.0.1:${PORT}`;
 export function makeLocalHealthOnlyWranglerConfig(source, entrypoint = resolve("src/index.ts")) {
   assert.equal(typeof source, "string", "Source Wrangler config is missing");
   assert.ok(isAbsolute(entrypoint), "Worker entrypoint must be an absolute local path");
-  const workerName = source.match(/^name\\s*=\\s*"([^"]+)"\\s*$/m)?.[1];
-  const main = source.match(/^main\\s*=\\s*"([^"]+)"\\s*$/m)?.[1];
-  const compatibilityDate = source.match(/^compatibility_date\\s*=\\s*"([^"]+)"\\s*$/m)?.[1];
+  const workerName = source.match(/^name\s*=\s*"([^"]+)"\s*$/m)?.[1];
+  const main = source.match(/^main\s*=\s*"([^"]+)"\s*$/m)?.[1];
+  const compatibilityDate = source.match(/^compatibility_date\s*=\s*"([^"]+)"\s*$/m)?.[1];
   assert.equal(workerName, "faneva-v2-staging-api",
     "Source config must identify the approved V2 staging source Worker");
   assert.equal(main, "src/index.ts", "Unexpected Worker entrypoint");
-  assert.match(compatibilityDate ?? "", /^\\d{4}-\\d{2}-\\d{2}$/,
+  assert.match(compatibilityDate ?? "", /^\d{4}-\d{2}-\d{2}$/,
     "Wrangler compatibility date is missing or invalid");
-  assert.equal((source.match(/^\\s*\\[\\[d1_databases\\]\\]\\s*$/gm) ?? []).length, 1,
+  assert.equal((source.match(/^\s*\[\[d1_databases\]\]\s*$/gm) ?? []).length, 1,
     "Expected exactly one source D1 binding before removing it");
-  assert.match(source, /^FANEVA_ENVIRONMENT\\s*=\\s*"staging"\\s*$/m,
+  assert.match(source, /^FANEVA_ENVIRONMENT\s*=\s*"staging"\s*$/m,
     "Source config must be staging-only");
   return [
     'name = "faneva-v2-local-health-only"',
@@ -32,7 +32,7 @@ export function makeLocalHealthOnlyWranglerConfig(source, entrypoint = resolve("
     'FANEVA_ENVIRONMENT = "staging"',
     'FANEVA_STAGING_MAINTENANCE_MODE = "false"',
     "",
-  ].join("\\n");
+  ].join("\n");
 }
 
 function cleanLocalEnvironment(source) {
@@ -103,8 +103,8 @@ async function main() {
     console.log("D1_MIGRATIONS=NONE");
     console.log("CLOUDFLARE_CREDENTIALS_EXPOSED_TO_WRANGLER=NONE");
   } catch (error) {
-    const safeOutput = output.replace(/Bearer\\s+[^\\s"']+/gi, "Bearer [REDACTED]")
-      .replace(/(api[_-]?token|secret|password)(\\s*[:=]\\s*)[^\\s"',;]+/gi, "$1$2[REDACTED]");
+    const safeOutput = output.replace(/Bearer\s+[^\s"']+/gi, "Bearer [REDACTED]")
+      .replace(/(api[_-]?token|secret|password)(\s*[:=]\s*)[^\s"',;]+/gi, "$1$2[REDACTED]");
     console.error("LOCAL_HEALTH_DIAGNOSTIC=" + JSON.stringify({
       failure: error instanceof Error ? error.message : String(error),
       output: safeOutput || "[no Wrangler output]",
