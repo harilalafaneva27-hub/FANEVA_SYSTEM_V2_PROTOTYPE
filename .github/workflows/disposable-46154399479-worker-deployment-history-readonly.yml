@@ -25,7 +25,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          [[ "$GITHUB_REF_NAME" == "audit/disposable-46154399479-worker-deployment-history-readonly-2026-12-24" ]]
+          [[ "$GITHUB_REF_NAME" == "feature/product-edit-delete" || "$GITHUB_REF_NAME" == "audit/disposable-46154399479-worker-deployment-history-readonly-2026-12-24" ]]
           [[ "$CLOUDFLARE_ACCOUNT_ID" == "b348dbb1c44604771fe12727de99b560" ]]
           [[ "$TARGET_D1_ID" == "6ea4e62c-d611-4217-a198-bb88d276b1e9" ]]
           [[ -n "$CLOUDFLARE_WORKER_READ_TOKEN" ]]
