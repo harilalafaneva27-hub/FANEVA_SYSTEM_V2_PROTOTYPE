@@ -59,7 +59,13 @@ async function waitForHealth(child) {
 
 async function stopPreview(child) {
   if (!child || child.exitCode !== null) return;
-  const signalTree = signal => {\n    try {\n      if (process.platform !== "win32" && child.pid) process.kill(-child.pid, signal);\n      else child.kill(signal);\n    } catch {}\n  };\n  signalTree("SIGTERM");
+  const signalTree = signal => {
+    try {
+      if (process.platform !== "win32" && child.pid) process.kill(-child.pid, signal);
+      else child.kill(signal);
+    } catch {}
+  };
+  signalTree("SIGTERM");
   await Promise.race([
     new Promise(resolve => child.once("exit", resolve)),
     new Promise(resolve => setTimeout(resolve, 4000)),
