@@ -1,30 +1,7 @@
-name: FANEVA V2 Disposable D1 Preview Health Only
+name: FANEVA V2 Disposable Preview Health Only
 
 on:
   workflow_dispatch:
-    inputs:
-      environment:
-        description: "Must remain STAGING"
-        required: true
-        type: choice
-        options:
-          - staging
-      database_name:
-        description: "Exact approved disposable D1 name"
-        required: true
-        type: string
-      database_id:
-        description: "Exact approved disposable D1 UUID"
-        required: true
-        type: string
-      confirm_database_name:
-        description: "Re-enter the exact disposable D1 name"
-        required: true
-        type: string
-      confirm_database_id:
-        description: "Re-enter the exact disposable D1 UUID"
-        required: true
-        type: string
 
 permissions:
   contents: read
@@ -35,23 +12,13 @@ concurrency:
 
 jobs:
   preview-health-only:
-    if: inputs.environment == 'staging'
-    name: Verify local Worker health with isolated remote disposable D1 binding
+    if: github.ref == 'refs/heads/feature/product-edit-delete'
+    name: Verify local Worker health without Cloudflare credentials or D1
     runs-on: ubuntu-latest
-    timeout-minutes: 15
-    environment: faneva-v2-staging
+    timeout-minutes: 10
     defaults:
       run:
         working-directory: source/backend/cloudflare-worker
-    env:
-      CLOUDFLARE_D1_READ_TOKEN: ${{ secrets.CLOUDFLARE_D1_READ_TOKEN }}
-      CLOUDFLARE_REMOTE_PREVIEW_TOKEN: ${{ secrets.CLOUDFLARE_REMOTE_PREVIEW_TOKEN }}
-      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-      INPUT_ENVIRONMENT: ${{ inputs.environment }}
-      INPUT_DATABASE_NAME: ${{ inputs.database_name }}
-      INPUT_DATABASE_ID: ${{ inputs.database_id }}
-      INPUT_CONFIRM_DATABASE_NAME: ${{ inputs.confirm_database_name }}
-      INPUT_CONFIRM_DATABASE_ID: ${{ inputs.confirm_database_id }}
     steps:
       - name: Checkout selected protected branch commit
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
@@ -63,21 +30,20 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: 22
-      - name: Verify branch, pinned source, and protected credentials
+      - name: Verify branch and pinned source
         shell: bash
         run: |
           set -euo pipefail
           [[ "$GITHUB_REF_NAME" == "feature/product-edit-delete" ]] || {
-            echo "Preview health-only is restricted to feature/product-edit-delete." >&2
+            echo "Local preview health-only is restricted to feature/product-edit-delete." >&2
             exit 29
           }
           test "$(git -C "$GITHUB_WORKSPACE/source" rev-parse HEAD)" = "${{ github.sha }}"
           test -s wrangler.toml
           test -s src/index.ts
           test -s package.json
-          test -n "$CLOUDFLARE_D1_READ_TOKEN"
-          test -n "$CLOUDFLARE_REMOTE_PREVIEW_TOKEN"
-          test -n "$CLOUDFLARE_ACCOUNT_ID"
-          echo "Pinned backend source and protected credentials verified; secrets are not displayed."
-      - name: Run read-only isolated preview health check
+          echo "Pinned backend source verified; no Cloudflare credentials are required."
+      - name: Test local-only preview isolation
+        run: node --test scripts/disposable-preview-health-only-runner.test.mjs
+      - name: Run local-only Worker health check
         run: node scripts/disposable-preview-health-only-runner.mjs
