@@ -1,0 +1,178 @@
+name: FANEVA V2 Disposable 46154399479 Domains Queues and Bindings Audit (Read Only)
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: faneva-v2-disposable-46154399479-domains-queues-bindings-readonly
+  cancel-in-progress: false
+
+jobs:
+  audit:
+    name: Inventory Worker domains, all binding types, and Queues (GET only)
+    if: github.ref_name == 'audit/disposable-46154399479-domains-queues-bindings-readonly-2026-12-24'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: disposable-staging
+    env:
+      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+      CLOUDFLARE_WORKER_READ_TOKEN: ${{ secrets.CLOUDFLARE_WORKER_READ_TOKEN }}
+      CLOUDFLARE_QUEUE_READ_TOKEN: ${{ secrets.CLOUDFLARE_QUEUE_READ_TOKEN }}
+      TARGET_D1_NAME: faneva-v2-disposable-46154399479-1
+      TARGET_D1_ID: 6ea4e62c-d611-4217-a198-bb88d276b1e9
+    steps:
+      - name: Validate pinned account and read-only credentials
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$CLOUDFLARE_ACCOUNT_ID" == "b348dbb1c44604771fe12727de99b560" ]]
+          : "${CLOUDFLARE_WORKER_READ_TOKEN:?Missing CLOUDFLARE_WORKER_READ_TOKEN (Workers Scripts Read)}"
+          : "${CLOUDFLARE_QUEUE_READ_TOKEN:?Missing CLOUDFLARE_QUEUE_READ_TOKEN (Queues Read)}"
+          echo "ACCOUNT_IDENTITY_PINNED=PASS"
+          echo "READ_ONLY_CREDENTIALS_PRESENT=PASS"
+
+      - name: Inventory Worker domains, all Worker binding types, and Queues
+        shell: bash
+        run: |
+          set -euo pipefail
+          node --input-type=module <<'NODE'
+          import { writeFile } from "node:fs/promises";
+          const account = process.env.CLOUDFLARE_ACCOUNT_ID;
+          const workerToken = process.env.CLOUDFLARE_WORKER_READ_TOKEN;
+          const queueToken = process.env.CLOUDFLARE_QUEUE_READ_TOKEN;
+          const targetId = process.env.TARGET_D1_ID;
+          const api = "https://api.cloudflare.com/client/v4";
+
+          async function get(path, token, label) {
+            const response = await fetch(api + path, {
+              method: "GET",
+              headers: { authorization: "Bearer " + token },
+              signal: AbortSignal.timeout(30000)
+            });
+            const body = await response.json().catch(() => ({}));
+            if (!response.ok || body.success !== true) {
+              const detail = (body.errors ?? []).map(e => String(e.code ?? "") + " " + String(e.message ?? "")).join("; ").slice(0, 300);
+              throw new Error(label + " failed HTTP " + response.status + ": " + detail);
+            }
+            return body;
+          }
+
+          async function listAll(path, token, label) {
+            const items = [];
+            for (let page = 1; page <= 100; page++) {
+              const separator = path.includes("?") ? "&" : "?";
+              const body = await get(path + separator + "page=" + page + "&per_page=100", token, label);
+              if (!Array.isArray(body.result)) throw new Error(label + " returned invalid result array");
+              items.push(...body.result);
+              const totalPages = Number(body.result_info?.total_pages ?? page);
+              if (page >= totalPages) return items;
+              if (body.result.length === 0) throw new Error(label + " pagination ended unexpectedly");
+            }
+            throw new Error(label + " exceeded 100 pages");
+          }
+
+          const scripts = await listAll("/accounts/" + account + "/workers/scripts", workerToken, "Worker scripts");
+          if (scripts.length === 0) throw new Error("No Worker scripts returned; refusing to assert an empty inventory");
+          const workers = [];
+          for (const script of scripts) {
+            const name = script.id;
+            if (typeof name !== "string" || !name) throw new Error("Worker script missing stable id");
+            const settings = await get("/accounts/" + account + "/workers/scripts/" + encodeURIComponent(name) + "/settings", workerToken, "Worker settings " + name);
+            if (!Array.isArray(settings.result?.bindings)) throw new Error("Worker settings bindings missing for " + name);
+            const bindings = settings.result.bindings.map(b => ({
+              name: b.name ?? null,
+              type: b.type ?? null,
+              database_id: b.type === "d1" ? (b.database_id ?? b.id ?? null) : null,
+              queue_name: b.type === "queue" ? (b.queue_name ?? null) : null,
+              service: b.type === "service" ? (b.service ?? null) : null,
+              class_name: b.class_name ?? null,
+              namespace_id: b.namespace_id ?? null
+            }));
+            workers.push({ name, bindings });
+          }
+
+          const domains = await listAll("/accounts/" + account + "/workers/domains", workerToken, "Worker domains");
+          const queues = await listAll("/accounts/" + account + "/queues", queueToken, "Queues");
+          const targetBindings = workers.flatMap(w => w.bindings
+            .filter(b => b.type === "d1" && b.database_id === targetId)
+            .map(b => ({ worker: w.name, binding: b.name })));
+          const queueConsumers = workers.flatMap(w => w.bindings
+            .filter(b => b.type === "queue")
+            .map(b => ({ worker: w.name, binding: b.name, queue_name: b.queue_name })));
+          const serviceBindings = workers.flatMap(w => w.bindings
+            .filter(b => b.type === "service")
+            .map(b => ({ worker: w.name, binding: b.name, service: b.service })));
+
+          const report = {
+            audit: "FANEVA_V2_DISPOSABLE_46154399479_DOMAINS_QUEUES_BINDINGS_READONLY",
+            generated_at: new Date().toISOString(),
+            account_id: account,
+            target_d1: { name: process.env.TARGET_D1_NAME, uuid: targetId },
+            inventory: {
+              worker_script_count: workers.length,
+              worker_domain_count: domains.length,
+              queue_count: queues.length,
+              worker_binding_count: workers.reduce((n, w) => n + w.bindings.length, 0),
+              queue_binding_count: queueConsumers.length,
+              service_binding_count: serviceBindings.length
+            },
+            worker_domains: domains.map(d => ({
+              id: d.id ?? null, hostname: d.hostname ?? null, service: d.service ?? null,
+              environment: d.environment ?? null, zone_name: d.zone_name ?? null,
+              enabled: d.enabled ?? null, previews_enabled: d.previews_enabled ?? null
+            })),
+            queues: queues.map(q => ({
+              queue_id: q.queue_id ?? null, queue_name: q.queue_name ?? q.name ?? null,
+              created_on: q.created_on ?? null, modified_on: q.modified_on ?? null
+            })),
+            workers,
+            queue_consumers: queueConsumers,
+            service_bindings: serviceBindings,
+            target_d1_worker_bindings: targetBindings,
+            conclusions: {
+              worker_domain_inventory: "COMPLETE",
+              queue_inventory: "COMPLETE",
+              all_worker_binding_types_inventory: "COMPLETE",
+              target_d1_direct_worker_binding: targetBindings.length ? "FOUND" : "NOT_FOUND",
+              external_consumers: "NOT_PROVABLE_FROM_CLOUDFLARE_ACCOUNT_METADATA_ALONE",
+              deletion_authorized: false
+            },
+            safety: {
+              http_methods: ["GET"], d1_sql_queries: 0, d1_writes: 0, migrations: 0,
+              worker_deployments: 0, routes_changed: 0, domains_changed: 0,
+              queues_changed: 0, secrets_changed: 0, database_deletions: 0
+            }
+          };
+          await writeFile("disposable-46154399479-domains-queues-bindings-audit.json", JSON.stringify(report, null, 2) + "\n");
+          const summary = [
+            "## Disposable D1 #2 — Worker domains, queues, and bindings (read-only)",
+            "",
+            "- Worker scripts: " + workers.length,
+            "- Worker domains: " + domains.length,
+            "- Queues: " + queues.length,
+            "- Worker bindings: " + report.inventory.worker_binding_count,
+            "- Queue consumers: " + queueConsumers.length,
+            "- Service bindings: " + serviceBindings.length,
+            "- Direct binding to target D1: " + report.conclusions.target_d1_direct_worker_binding,
+            "- External consumers: NOT PROVABLE from account metadata alone",
+            "- Deletion: NOT AUTHORIZED; retain target D1",
+            "",
+            "**Safety:** GET only; no D1 SQL or writes, migrations, deployments, domain/route/queue changes, secret changes, or deletions."
+          ];
+          await writeFile(process.env.GITHUB_STEP_SUMMARY, summary.join("\n") + "\n");
+          console.log("DOMAINS_QUEUES_BINDINGS_AUDIT=PASS");
+          console.log(JSON.stringify(report.inventory));
+          console.log("TARGET_D1_DIRECT_WORKER_BINDING=" + report.conclusions.target_d1_direct_worker_binding);
+          console.log("EXTERNAL_CONSUMERS=NOT_PROVABLE");
+          NODE
+
+      - name: Upload complete read-only account metadata report
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: disposable-46154399479-domains-queues-bindings-readonly
+          path: disposable-46154399479-domains-queues-bindings-audit.json
+          if-no-files-found: error
+          retention-days: 30
