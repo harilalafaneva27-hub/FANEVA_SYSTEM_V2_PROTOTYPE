@@ -151,7 +151,7 @@ jobs:
           console.log("EXTERNAL_DEPENDENCY_AUDIT=PASS");
           console.log(JSON.stringify(report.inventory));
           console.log("ZONE_ROUTE_INVENTORY="+report.conclusions.zone_route_inventory);
-console.log("TARGET_D1_DIRECT_WORKER_BINDING="+report.conclusions.target_d1_direct_worker_binding);
+          console.log("TARGET_D1_DIRECT_WORKER_BINDING="+report.conclusions.target_d1_direct_worker_binding);
           console.log("EXTERNAL_CONSUMERS=NOT_PROVABLE");
           NODE
 
