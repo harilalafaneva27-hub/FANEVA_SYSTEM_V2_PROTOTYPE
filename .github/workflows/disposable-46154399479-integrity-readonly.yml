@@ -34,15 +34,15 @@ concurrency:
 
 jobs:
   audit:
-    if: github.ref_name == 'audit/disposable-46154399479-integrity-2026-12-24' && inputs.environment == 'staging'
+    if: github.ref_name == 'fix/disposable-46154399479-integrity-readonly-env' && inputs.environment == 'staging'
     runs-on: ubuntu-latest
     timeout-minutes: 10
-    environment: faneva-v2-staging
+    environment: faneva-v2-production
     defaults:
       run:
         working-directory: source/backend/cloudflare-worker
     env:
-      CLOUDFLARE_D1_READ_TOKEN: ${{ secrets.CLOUDFLARE_D1_READ_TOKEN }}
+      CLOUDFLARE_D1_READ_TOKEN: ${{ secrets.CLOUDFLARE_PRODUCTION_D1_READ_TOKEN }}
       INPUT_ENVIRONMENT: ${{ inputs.environment }}
       INPUT_DATABASE_NAME: ${{ inputs.database_name }}
       INPUT_DATABASE_ID: ${{ inputs.database_id }}
