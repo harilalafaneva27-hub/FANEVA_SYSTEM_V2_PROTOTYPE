@@ -40,7 +40,7 @@ test("rejects an unexpected source Worker, non-absolute entrypoint, or missing D
 
 test("runner has no Cloudflare API, D1 REST, remote preview token, or migration path", async () => {
   const runner = await readFile(new URL("./disposable-preview-health-only-runner.mjs", import.meta.url), "utf8");
-  assert.doesNotMatch(runner, /api\\.cloudflare\\.com|CLOUDFLARE_REMOTE_PREVIEW_TOKEN|CLOUDFLARE_D1_READ_TOKEN|d1\\s+migrations|applyMigrations/i);
+  assert.doesNotMatch(runner, /api\.cloudflare\.com|CLOUDFLARE_REMOTE_PREVIEW_TOKEN|CLOUDFLARE_D1_READ_TOKEN|d1\s+migrations|applyMigrations/i);
   assert.match(runner, /--local/);
   assert.match(runner, /REMOTE_D1_BINDING=NONE/);
   assert.match(runner, /D1_WRITES=NONE/);
