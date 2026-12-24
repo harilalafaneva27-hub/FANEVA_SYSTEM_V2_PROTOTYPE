@@ -1,7 +1,6 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { readFile, rm, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 
@@ -78,12 +77,13 @@ async function stopPreview(child) {
 async function main() {
   const sourceConfig = await readFile("wrangler.toml", "utf8");
   const config = makeLocalHealthOnlyWranglerConfig(sourceConfig);
-  const tempDir = await mkdtemp(join(tmpdir(), "faneva-local-health-only-"));
-  const configPath = join(tempDir, "wrangler.local-health-only.toml");
+  // Keep the temporary config beside wrangler.toml so relative main paths resolve
+  // against the checked-out Worker source tree, not the OS temp directory.
+  const configPath = join(process.cwd(), `.wrangler.local-health-only-${process.pid}.toml`);
   let child = null;
   let output = "";
   try {
-    await writeFile(configPath, config, { mode: 0o600 });
+    await writeFile(configPath, config, { mode: 0o600, flag: "wx" });
     const env = cleanLocalEnvironment(process.env);
     child = spawn("npx", ["--yes", "wrangler@4.168.0", "dev", "--local",
       "--ip", "127.0.0.1", "--port", String(PORT), "--config", configPath], {
@@ -110,7 +110,7 @@ async function main() {
     throw error;
   } finally {
     await stopPreview(child);
-    await rm(tempDir, { recursive: true, force: true });
+    await rm(configPath, { force: true });
   }
   console.log("DISPOSABLE_PREVIEW_HEALTH_ONLY=SUCCESS");
 }
