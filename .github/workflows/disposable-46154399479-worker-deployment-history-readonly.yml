@@ -1,0 +1,225 @@
+name: FANEVA V2 Disposable D1 #2 Worker Deployment History Audit (Read Only)
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: faneva-v2-disposable-46154399479-worker-history-readonly
+  cancel-in-progress: false
+
+jobs:
+  worker-history:
+    name: Read deployment and version history for all inventoried Workers
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    environment: diagnostic-readonly
+    env:
+      CLOUDFLARE_ACCOUNT_ID: ${{ vars.FANEVA_V2_STAGING_ACCOUNT_ID }}
+      CLOUDFLARE_WORKER_READ_TOKEN: ${{ secrets.CLOUDFLARE_WORKER_READ_TOKEN }}
+      TARGET_D1_ID: 6ea4e62c-d611-4217-a198-bb88d276b1e9
+    steps:
+      - name: Validate pinned account, target, and read-only credential
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_REF_NAME" == "audit/disposable-46154399479-worker-deployment-history-readonly-2026-12-24" ]]
+          [[ "$CLOUDFLARE_ACCOUNT_ID" == "b348dbb1c44604771fe12727de99b560" ]]
+          [[ "$TARGET_D1_ID" == "6ea4e62c-d611-4217-a198-bb88d276b1e9" ]]
+          [[ -n "$CLOUDFLARE_WORKER_READ_TOKEN" ]]
+          echo "AUDIT_MODE=READ_ONLY"
+          echo "ACCOUNT_AND_TARGET_IDENTITY=PINNED"
+          echo "SECRET_VALUES=NOT_PRINTED"
+
+      - name: Read Cloudflare Worker deployments and every listed version (GET only)
+        shell: bash
+        run: |
+          set -euo pipefail
+          node --input-type=module <<'NODE'
+          import { writeFile } from "node:fs/promises";
+
+          const account = process.env.CLOUDFLARE_ACCOUNT_ID;
+          const token = process.env.CLOUDFLARE_WORKER_READ_TOKEN;
+          const targetId = process.env.TARGET_D1_ID;
+          const base = "https://api.cloudflare.com/client/v4";
+          const workerNames = [
+            "faneva-v2-argon2id-preview-diagnostic",
+            "faneva-v2-disposable-sync-preview",
+            "faneva-v2-pbkdf2-preview-diagnostic",
+            "faneva-v2-staging-api"
+          ];
+
+          async function get(path) {
+            const response = await fetch(base + path, {
+              method: "GET",
+              headers: { authorization: "Bearer " + token, accept: "application/json" },
+              signal: AbortSignal.timeout(30000)
+            });
+            const body = await response.json().catch(() => ({}));
+            if (!response.ok || body.success !== true) {
+              const detail = (body.errors ?? []).map(x =>
+                String(x.code ?? "") + " " + String(x.message ?? "")
+              ).join("; ").slice(0, 400);
+              throw new Error("GET " + path + " failed HTTP " + response.status + " " + detail);
+            }
+            return body;
+          }
+
+          function listFrom(body, key, label) {
+            if (Array.isArray(body.result)) return body.result;
+            if (Array.isArray(body.result?.[key])) return body.result[key];
+            throw new Error(label + " did not return the expected array");
+          }
+
+          async function readPages(path, key, label) {
+            const all = [];
+            let complete = true;
+            for (let page = 1; page <= 100; page++) {
+              const separator = path.includes("?") ? "&" : "?";
+              const body = await get(path + separator + "page=" + page + "&per_page=100");
+              const items = listFrom(body, key, label);
+              all.push(...items);
+              const totalPages = Number(body.result_info?.total_pages ?? 0);
+              const hasMore = body.result?.has_more === true;
+              if (totalPages > 0) {
+                if (page >= totalPages) break;
+              } else if (hasMore || items.length === 100) {
+                if (page === 100) complete = false;
+                continue;
+              } else {
+                break;
+              }
+              if (page === 100) complete = false;
+            }
+            return { items: all, complete };
+          }
+
+          const workers = [];
+          for (const name of workerNames) {
+            const root = "/accounts/" + account + "/workers/scripts/" + encodeURIComponent(name);
+            const [deploymentResult, versionResult] = await Promise.all([
+              readPages(root + "/deployments", "deployments", "Deployments for " + name),
+              readPages(root + "/versions", "versions", "Versions for " + name)
+            ]);
+
+            const deployments = deploymentResult.items.map(d => ({
+              id: d.id ?? null,
+              created_on: d.created_on ?? d.created_at ?? null,
+              modified_on: d.modified_on ?? null,
+              versions: (d.versions ?? []).map(v => ({
+                version_id: v.version_id ?? v.id ?? null,
+                percentage: v.percentage ?? null
+              }))
+            }));
+
+            const versionDetails = [];
+            const seen = new Set();
+            for (const version of versionResult.items) {
+              const versionId = version.id;
+              if (typeof versionId !== "string" || !versionId) {
+                throw new Error("Version record has no stable id for " + name);
+              }
+              if (seen.has(versionId)) continue;
+              seen.add(versionId);
+              const detailBody = await get(root + "/versions/" + encodeURIComponent(versionId));
+              const detail = detailBody.result ?? {};
+              const bindings = detail.resources?.bindings ?? detail.bindings;
+              if (!Array.isArray(bindings)) {
+                throw new Error("Version binding metadata missing for " + name + " version " + versionId);
+              }
+              const d1Bindings = bindings.filter(x => x.type === "d1").map(x => ({
+                name: x.name ?? null,
+                database_id: x.database_id ?? x.id ?? null
+              }));
+              versionDetails.push({
+                id: versionId,
+                number: detail.number ?? version.number ?? null,
+                created_on: detail.metadata?.created_on ?? version.metadata?.created_on ?? null,
+                source: detail.metadata?.source ?? version.metadata?.source ?? null,
+                d1Bindings,
+                targetD1BindingFound: d1Bindings.some(x => x.database_id === targetId)
+              });
+            }
+
+            workers.push({
+              name,
+              deploymentCount: deployments.length,
+              deploymentHistoryComplete: deploymentResult.complete,
+              versionCount: versionDetails.length,
+              versionHistoryComplete: versionResult.complete,
+              deployments,
+              versions: versionDetails,
+              targetD1BindingFoundInVersionHistory: versionDetails.some(v => v.targetD1BindingFound),
+              versionBindingScanComplete: versionResult.complete && versionDetails.length === seen.size
+            });
+          }
+
+          const complete = workers.length === workerNames.length &&
+            workers.every(w => w.deploymentHistoryComplete && w.versionHistoryComplete && w.versionBindingScanComplete);
+          const report = {
+            audit: "FANEVA_V2_DISPOSABLE_46154399479_WORKER_DEPLOYMENT_HISTORY_READONLY",
+            generatedAt: new Date().toISOString(),
+            accountId: account,
+            targetD1: {
+              name: "faneva-v2-disposable-46154399479-1",
+              uuid: targetId
+            },
+            scope: "Four Workers identified by the preceding complete account Worker inventory; up to 100 records per paginated endpoint where Cloudflare exposes pagination metadata.",
+            workerCount: workers.length,
+            complete,
+            workers,
+            conclusion: {
+              targetD1BindingFoundInListedVersionHistory: workers.some(w => w.targetD1BindingFoundInVersionHistory),
+              historicalVersionBindingAbsenceProven: complete && workers.every(w => !w.targetD1BindingFoundInVersionHistory),
+              externalConsumers: "NOT_PROVABLE_FROM_WORKER_DEPLOYMENT_METADATA_ALONE",
+              deletionAuthorized: false
+            },
+            safety: {
+              cloudflareHttpMethods: ["GET"],
+              d1SqlQueries: 0,
+              d1Writes: 0,
+              migrations: 0,
+              workerDeployments: 0,
+              routeChanges: 0,
+              cronChanges: 0,
+              secretChanges: 0,
+              databaseDeletions: 0
+            }
+          };
+
+          await writeFile("disposable-46154399479-worker-deployment-history-readonly.json",
+            JSON.stringify(report, null, 2) + "\n");
+          const lines = [
+            "## Disposable D1 #2 — Worker deployment history (read-only)",
+            "",
+            "- Target: " + report.targetD1.name + " / " + targetId,
+            "- Workers inspected: " + workers.length,
+            "- History and version binding scan complete: " + (complete ? "YES" : "NO"),
+            "- Target D1 binding found in listed versions: " + report.conclusion.targetD1BindingFoundInListedVersionHistory,
+            "- Historical binding absence proven: " + report.conclusion.historicalVersionBindingAbsenceProven,
+            "- External consumers: NOT PROVABLE from Worker metadata alone",
+            "- Deletion authorization: NO — keep HOLD / RETAIN",
+            "",
+            "| Worker | Deployments | Versions | Target D1 in version history | Scan complete |",
+            "|---|---:|---:|---|---|",
+            ...workers.map(w => "| " + w.name + " | " + w.deploymentCount + " | " + w.versionCount + " | " +
+              (w.targetD1BindingFoundInVersionHistory ? "FOUND" : "not found") + " | " +
+              (w.deploymentHistoryComplete && w.versionHistoryComplete && w.versionBindingScanComplete ? "YES" : "NO") + " |"),
+            "",
+            "**Safety:** Cloudflare GET only. No D1 SQL, writes, migrations, Worker deployments, route/Cron changes, secret changes, or database deletions."
+          ];
+          await writeFile(process.env.GITHUB_STEP_SUMMARY, lines.join("\n") + "\n");
+          console.log("WORKER_DEPLOYMENT_HISTORY_AUDIT=" + (complete ? "COMPLETE" : "PARTIAL"));
+          console.log("TARGET_D1_VERSION_BINDING_FOUND=" + report.conclusion.targetD1BindingFoundInListedVersionHistory);
+          console.log("HISTORICAL_BINDING_ABSENCE_PROVEN=" + report.conclusion.historicalVersionBindingAbsenceProven);
+          NODE
+
+      - name: Upload complete read-only Worker history report
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: disposable-46154399479-worker-deployment-history-readonly
+          path: disposable-46154399479-worker-deployment-history-readonly.json
+          if-no-files-found: error
+          retention-days: 30
