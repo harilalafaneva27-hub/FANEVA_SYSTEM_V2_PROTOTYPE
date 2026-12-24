@@ -70,6 +70,7 @@ jobs:
           function listFrom(body, key, label) {
             if (Array.isArray(body.result)) return body.result;
             if (Array.isArray(body.result?.[key])) return body.result[key];
+            if (Array.isArray(body.result?.items)) return body.result.items;
             throw new Error(label + " did not return the expected array");
           }
 
