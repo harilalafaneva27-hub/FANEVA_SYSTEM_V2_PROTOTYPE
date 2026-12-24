@@ -7,6 +7,7 @@ on:
       - fix/d1-audit-skip-cloudflare-internal-table-2026-12-16
       - fix/d1-audit-retirement-historical-activity-guard-2026-12-17
       - diagnostic/d1-7500-error-details
+      - audit/disposable-46154399479-integrity-2026-12-24
   workflow_dispatch:
 
 permissions:
