@@ -39,7 +39,7 @@ async function api(path, options = {}) {
 }
 async function read(sql) {
   const normalized = String(sql).trim();
-  assert.ok(/^(?:SELECT\\b|PRAGMA\\s+foreign_key_check\\b)/i.test(normalized),
+  assert.ok(/^(?:SELECT\b|PRAGMA\s+foreign_key_check\b)/i.test(normalized),
     "Read-only gate permits SELECT and PRAGMA foreign_key_check only");
   assert.ok(!normalized.includes(";"), "Multiple SQL statements are forbidden");
   const result = await api(`/accounts/${ACCOUNT_ID}/d1/database/${DATABASE_ID}/query`, {
