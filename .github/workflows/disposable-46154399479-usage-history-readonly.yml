@@ -48,7 +48,7 @@ jobs:
             id: process.env.TARGET_D1_ID,
           };
 
-          async function get(path) {
+          async function get(path, label) {
             const response = await fetch(api + path, {
               method: 'GET',
               headers: {
@@ -59,10 +59,13 @@ jobs:
             });
             const body = await response.json().catch(() => ({}));
             if (!response.ok || body.success !== true) {
+              const details = Array.isArray(body.errors)
+                ? body.errors.map(x => String(x.message ?? x.code ?? 'unknown').replace(/[\\r\\n\\t]/g, ' ').slice(0, 240)).join(' | ')
+                : 'no structured errors';
               const codes = Array.isArray(body.errors)
                 ? body.errors.map(x => String(x.code ?? 'unknown')).join(',')
                 : 'none';
-              throw new Error('Cloudflare GET failed: HTTP ' + response.status + ' codes=' + codes);
+              throw new Error(label + ': Cloudflare GET failed: HTTP ' + response.status + ' codes=' + codes + ' details=' + details);
             }
             return body;
           }
@@ -76,7 +79,7 @@ jobs:
           const auditBefore = now.toISOString();
 
           // Fail closed unless the exact database name and UUID match.
-          const identity = await get('/accounts/' + account + '/d1/database/' + target.id);
+          const identity = await get('/accounts/' + account + '/d1/database/' + target.id, 'D1_IDENTITY');
           if (identity.result?.uuid !== target.id || identity.result?.name !== target.name) {
             throw new Error('Exact D1 identity mismatch; audit stopped.');
           }
@@ -88,7 +91,7 @@ jobs:
             until: usageUntil,
             limit: '1000',
           });
-          const usageResponse = await get('/accounts/' + account + '/d1/insights/databases?' + usageParams);
+          const usageResponse = await get('/accounts/' + account + '/d1/insights/databases?' + usageParams, 'D1_INSIGHTS');
           const usageRows = Array.isArray(usageResponse.result) ? usageResponse.result : [];
           const targetUsage = usageRows
             .filter(row => row.database_id === target.id)
@@ -113,7 +116,7 @@ jobs:
               direction: 'asc',
             });
             if (cursor) params.set('cursor', cursor);
-            const logs = await get('/accounts/' + account + '/logs/audit?' + params);
+            const logs = await get('/accounts/' + account + '/logs/audit?' + params, 'AUDIT_LOGS_V2');
             const rows = Array.isArray(logs.result) ? logs.result : [];
             events.push(...rows.map(event => {
               let requestPath = null;
