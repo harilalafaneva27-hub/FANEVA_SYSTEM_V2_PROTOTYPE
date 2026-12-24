@@ -37,6 +37,10 @@ jobs:
           node --check "$RUNNER_TEMP/d1-audit-script.mjs"
           test "$(grep -cE '^[[:space:]]*\["faneva-v2-' "$RUNNER_TEMP/d1-audit-script.mjs")" -eq 10
           ! grep -Eiq 'method: "(PUT|PATCH|DELETE)"|/d1/database/.*/(export|import)|wrangler deploy|DROP TABLE|DELETE FROM|INSERT INTO|UPDATE ' "$RUNNER_TEMP/d1-audit-script.mjs"
+          node --check backend/cloudflare-worker/scripts/disposable-46154399479-integrity-readonly.mjs
+          ! grep -Eiq 'method: "(PUT|PATCH|DELETE)"|DELETE FROM|INSERT INTO|UPDATE |DROP TABLE|ALTER TABLE|wrangler deploy|migrations apply|/d1/database/.*/export' backend/cloudflare-worker/scripts/disposable-46154399479-integrity-readonly.mjs
+          grep -q 'PRAGMA\\\\s+foreign_key_check' backend/cloudflare-worker/scripts/disposable-46154399479-integrity-readonly.mjs
+          echo "Target-specific integrity script syntax and read-only static guards: PASS"
           echo "Embedded script syntax and read-only static guards: PASS"
 
   audit:
