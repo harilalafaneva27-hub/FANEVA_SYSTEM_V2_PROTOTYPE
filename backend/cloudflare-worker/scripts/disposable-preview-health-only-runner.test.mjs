@@ -39,6 +39,8 @@ test("runner has no Cloudflare API, D1 REST, remote preview token, or migration 
   assert.match(runner, /--local/);
   assert.match(runner, /REMOTE_D1_BINDING=NONE/);
   assert.match(runner, /D1_WRITES=NONE/);
+  assert.match(runner, /join\(process\.cwd\(\), `\.wrangler\.local-health-only-/);
+  assert.match(runner, /await rm\(configPath, \{ force: true \}\)/);
 });
 
 test("workflow is manually dispatched and uses no Cloudflare secrets or D1 inputs", async () => {
