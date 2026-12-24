@@ -2,14 +2,15 @@ import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { join, resolve, isAbsolute } from "node:path";
 import { pathToFileURL } from "node:url";
 
 const PORT = 8787;
 const URL = `http://127.0.0.1:${PORT}`;
 
-export function makeLocalHealthOnlyWranglerConfig(source) {
+export function makeLocalHealthOnlyWranglerConfig(source, entrypoint = resolve("src/index.ts")) {
   assert.equal(typeof source, "string", "Source Wrangler config is missing");
+  assert.ok(isAbsolute(entrypoint), "Worker entrypoint must be an absolute local path");
   const workerName = source.match(/^name\s*=\s*"([^"]+)"\s*$/m)?.[1];
   const main = source.match(/^main\s*=\s*"([^"]+)"\s*$/m)?.[1];
   const compatibilityDate = source.match(/^compatibility_date\s*=\s*"([^"]+)"\s*$/m)?.[1];
@@ -24,7 +25,7 @@ export function makeLocalHealthOnlyWranglerConfig(source) {
     "Source config must be staging-only");
   return [
     'name = "faneva-v2-local-health-only"',
-    'main = "src/index.ts"',
+    `main = ${JSON.stringify(entrypoint)}`,
     `compatibility_date = "${compatibilityDate}"`,
     "",
     "[vars]",
@@ -70,14 +71,14 @@ async function stopPreview(child) {
     new Promise(resolve => child.once("exit", resolve)),
     new Promise(resolve => setTimeout(resolve, 4000)),
   ]);
-  if (child.exitCode === null) {
-    signalTree("SIGKILL");
-  }
+  if (child.exitCode === null) signalTree("SIGKILL");
 }
 
 async function main() {
   const sourceConfig = await readFile("wrangler.toml", "utf8");
-  const config = makeLocalHealthOnlyWranglerConfig(sourceConfig);
+  const entrypoint = resolve("src/index.ts");
+  await readFile(entrypoint);
+  const config = makeLocalHealthOnlyWranglerConfig(sourceConfig, entrypoint);
   const tempDir = await mkdtemp(join(tmpdir(), "faneva-local-health-only-"));
   const configPath = join(tempDir, "wrangler.local-health-only.toml");
   let child = null;
@@ -87,6 +88,7 @@ async function main() {
     const env = cleanLocalEnvironment(process.env);
     child = spawn("npx", ["--yes", "wrangler@4.168.0", "dev", "--local",
       "--ip", "127.0.0.1", "--port", String(PORT), "--config", configPath], {
+      cwd: process.cwd(),
       stdio: ["ignore", "pipe", "pipe"],
       detached: process.platform !== "win32",
       env,

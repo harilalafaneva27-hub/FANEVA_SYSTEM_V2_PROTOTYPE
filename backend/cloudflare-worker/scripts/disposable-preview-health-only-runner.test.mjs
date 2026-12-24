@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
+import { isAbsolute, resolve } from "node:path";
 import { makeLocalHealthOnlyWranglerConfig } from "./disposable-preview-health-only-runner.mjs";
 
 const source = [
@@ -19,16 +20,20 @@ const source = [
   'migrations_dir = "migrations"',
 ].join("\n");
 
-test("generates a local-only config with no D1 binding or remote target", () => {
-  const config = makeLocalHealthOnlyWranglerConfig(source);
+test("generates local-only config with an absolute source entrypoint and no D1 target", () => {
+  const entrypoint = resolve("src/index.ts");
+  const config = makeLocalHealthOnlyWranglerConfig(source, entrypoint);
+  assert.ok(isAbsolute(entrypoint));
+  assert.match(config, new RegExp(`^main = "${entrypoint.replace(/[.*+?^${}()|[\\]\\\\]/g, "\\\\$&")}"$`, "m"));
   assert.match(config, /^name = "faneva-v2-local-health-only"$/m);
   assert.match(config, /^FANEVA_ENVIRONMENT = "staging"$/m);
-  assert.doesNotMatch(config, /d1_databases|database_name|database_id|remote\s*=|staging-db/i);
+  assert.doesNotMatch(config, /d1_databases|database_name|database_id|remote\\s*=|staging-db/i);
 });
 
-test("rejects an unexpected source Worker or missing D1 source block", () => {
+test("rejects an unexpected source Worker, non-absolute entrypoint, or missing D1 source block", () => {
   assert.throws(() => makeLocalHealthOnlyWranglerConfig(source.replace(
     'name = "faneva-v2-staging-api"', 'name = "unapproved-worker"')));
+  assert.throws(() => makeLocalHealthOnlyWranglerConfig(source, "src/index.ts"));
   assert.throws(() => makeLocalHealthOnlyWranglerConfig(source.replace(
     "[[d1_databases]]", "[[unsafe_binding]]")));
 });
