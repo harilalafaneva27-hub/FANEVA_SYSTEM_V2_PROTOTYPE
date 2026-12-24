@@ -4,6 +4,7 @@ on:
   push:
     branches:
       - diagnostic/d1-7500-error-details
+      - feature/product-edit-delete
   workflow_dispatch:
 
 permissions:
