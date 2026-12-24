@@ -119,7 +119,7 @@ jobs:
             conclusions:{
               worker_binding_inventory:"COMPLETE",
               cron_trigger_inventory:"COMPLETE",
-              zone_route_inventory:zones.length===0?"NO_ZONES_IN_ACCOUNT_FILTER":"COMPLETE",
+              zone_route_inventory:zones.length===0?"COMPLETE_ZERO_ZONES_RETURNED":"COMPLETE",
               target_d1_direct_worker_binding:targetWorkers.length===0?"NOT_FOUND":"FOUND",
               external_consumers:"NOT_PROVABLE_FROM_CLOUDFLARE_WORKER_METADATA_ALONE",
               deletion_eligible:false
@@ -136,7 +136,7 @@ jobs:
             "- Direct Worker D1 binding: "+report.conclusions.target_d1_direct_worker_binding,
             "- Worker binding inventory: COMPLETE",
             "- Cron Trigger inventory: COMPLETE",
-            "- Zone Route inventory: "+(zones.length===0?"NO ZONES RETURNED FOR PINNED ACCOUNT ID":"COMPLETE"),
+            "- Zone Route inventory: "+report.conclusions.zone_route_inventory,
             "- External consumers: NOT PROVABLE from Cloudflare Worker metadata alone",
             "- Deletion eligibility: NO — remains HOLD pending external-consumer and operator dependency evidence",
             "",
@@ -149,7 +149,8 @@ jobs:
           await writeFile(process.env.GITHUB_STEP_SUMMARY,lines.join("\n")+"\n");
           console.log("EXTERNAL_DEPENDENCY_AUDIT=PASS");
           console.log(JSON.stringify(report.inventory));
-          console.log("TARGET_D1_DIRECT_WORKER_BINDING="+report.conclusions.target_d1_direct_worker_binding);
+          console.log("ZONE_ROUTE_INVENTORY="+report.conclusions.zone_route_inventory);
+console.log("TARGET_D1_DIRECT_WORKER_BINDING="+report.conclusions.target_d1_direct_worker_binding);
           console.log("EXTERNAL_CONSUMERS=NOT_PROVABLE");
           NODE
 
