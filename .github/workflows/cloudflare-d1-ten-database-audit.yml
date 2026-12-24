@@ -90,10 +90,13 @@ jobs:
             "60017657-0fd2-43c7-89d4-cad3be6ebaec",
             "db0a27e3-898c-4116-8730-7bd1da0a1a10"
           ]);
-          // These three D1s have verified historical Cloudflare Audit Log activity.
-          // Keep them out of even the manual-retirement-candidate classification
-          // until a separate dependency/owner review explicitly clears the history.
+          // Historical activity includes Cloudflare Audit Log evidence for the
+          // three databases below and confirmed authenticated live-runner writes
+          // to disposable D1 #2 from GitHub Actions logs (runs listed in the
+          // target-specific integrity audit). Keep all four out of retirement
+          // candidacy until a separate dependency/owner review clears the history.
           const historicalActivityIds = new Set([
+            "6ea4e62c-d611-4217-a198-bb88d276b1e9",
             "81760fc4-8540-4bb9-baf6-81c2a7f4237c",
             "0bdd3a3c-aa2b-4bf5-ad54-6f9cb92de467",
             "398245e4-b98b-4348-a5d4-57b67cefda83"
