@@ -195,7 +195,7 @@ jobs:
             '- Target: ' + target.name + ' / ' + target.id,
             '- Exact identity: VERIFIED',
             '- D1 Insights window: last 31 days; account-wide response filtered locally by exact target UUID.',
-            '- Audit Logs window: last 17 months (inside Cloudflare's 18-month retention); filtered by exact target resource UUID.',
+            '- Audit Logs window: last 17 months (within the 18-month Cloudflare retention period); filtered by exact target resource UUID.',
             '- Usage totals: queries=' + totals.queries + ', rows read=' + totals.rowsRead + ', rows written=' + totals.rowsWritten,
             '- Matching audit events: ' + events.length,
             '- Assessment: ' + report.assessment,
