@@ -1,4 +1,4 @@
-name: FANEVA V2 Create Disposable D1, Apply 0001-0010, Read-only Audit
+name: FANEVA V2 Create Disposable D1, Apply 0001-0012, Read-only Audit
 
 on:
   pull_request:
@@ -13,7 +13,7 @@ on:
   workflow_dispatch:
     inputs:
       confirm_create_disposable_d1:
-        description: "Explicitly authorize provisioning: create one new D1 OR resume the exact existing D1, then apply migrations 0001-0010"
+        description: "Explicitly authorize provisioning: create one new D1 OR resume the exact existing D1, then apply migrations 0001-0012"
         required: true
         type: choice
         default: "NO"
@@ -69,7 +69,7 @@ jobs:
           node --check scripts/d1-schema-audit.mjs
           python3 scripts/build-expected-d1-schema.py > "$RUNNER_TEMP/expected-d1-schema.json"
           python3 -m json.tool "$RUNNER_TEMP/expected-d1-schema.json" >/dev/null
-          test "$(find migrations -maxdepth 1 -type f -name '*.sql' | wc -l)" -eq 10
+          test "$(find migrations -maxdepth 1 -type f -name '*.sql' | wc -l)" -eq 12
           for migration in \
             0001_device_registry.sql \
             0002_owner_bootstrap_sessions.sql \
@@ -80,11 +80,13 @@ jobs:
             0007_auth_password_hash_iterations.sql \
             0008_customer_store_accounts.sql \
             0009_sync_mutation_store_scope.sql \
-            0010_admin_device_recovery.sql; do
+            0010_admin_device_recovery.sql \
+            0011_cash_flow_foundation.sql \
+            0012_cash_flow_transfer_guards.sql; do
             test -s "migrations/$migration"
           done
           grep -Fq 'database_id = "REPLACE_WITH_VERIFIED_STAGING_DATABASE_ID"' wrangler.toml
-          echo "Provisioning script syntax and ten reviewed migration files verified offline."
+          echo "Provisioning script syntax and twelve reviewed migration files verified offline."
 
   provision-migrate-audit:
     if: github.event_name == 'workflow_dispatch' && inputs.confirm_create_disposable_d1 == 'YES'
@@ -135,9 +137,9 @@ jobs:
           fi
           test "$(find migrations -maxdepth 1 -type f -name '*.sql' | wc -l)" -eq 10
           node --check scripts/provision-disposable-d1-and-audit.mjs
-          echo "Source SHA, main staging D1 guard, ten migrations, and protected environment verified; secrets were not printed."
+          echo "Source SHA, main staging D1 guard, twelve migrations, and protected environment verified; secrets were not printed."
 
-      - name: Create new D1, verify identity, apply migrations 0001-0010, and audit read-only
+      - name: Create new D1, verify identity, apply migrations 0001-0012, and audit read-only
         run: node scripts/provision-disposable-d1-and-audit.mjs
 
       - name: Record explicit non-deployment boundary

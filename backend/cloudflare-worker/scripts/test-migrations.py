@@ -19,9 +19,10 @@ EXPECTED_MIGRATIONS = [
     "0009_sync_mutation_store_scope.sql",
     "0010_admin_device_recovery.sql",
     "0011_cash_flow_foundation.sql",
+    "0012_cash_flow_transfer_guards.sql",
 ]
 assert [migration.name for migration in MIGRATIONS] == EXPECTED_MIGRATIONS, (
-    "Expected the exact reviewed D1 migration set 0001-0010"
+    "Unexpected D1 migration set"
 )
 
 db = sqlite3.connect(":memory:")
@@ -383,6 +384,63 @@ must_reject(
                113,'admin_test',113)"""
 )
 
+# Cash-account transfers require an in-store source debit before the matching credit.
+db.execute(
+    """INSERT INTO financial_accounts
+       (account_id,store_id,account_type,account_name,status,created_by,created_at,updated_at)
+       VALUES ('fa_cash_a1','A1','CASH','Caisse A1','ACTIVE','admin_test',114,114)"""
+)
+db.execute(
+    """INSERT INTO financial_transactions
+       (transaction_id,store_id,account_id,transaction_type,direction,amount_mga,
+        payment_method,payment_category,source_type,source_id,idempotency_key,
+        description,status,occurred_at,created_by,created_at)
+       VALUES ('ft_transfer_out','A1','fa_bank_a1','TRANSFER_OUT','OUTFLOW',500,
+               'BANK','BANK','ACCOUNT_TRANSFER','transfer_test','transfer_test:OUT',
+               'Test transfer','CONFIRMED',114,'admin_test',114)"""
+)
+db.execute(
+    """INSERT INTO financial_transactions
+       (transaction_id,store_id,account_id,transaction_type,direction,amount_mga,
+        payment_method,payment_category,source_type,source_id,idempotency_key,
+        description,status,occurred_at,created_by,created_at)
+       VALUES ('ft_transfer_in','A1','fa_cash_a1','TRANSFER_IN','INFLOW',500,
+               'CASH','CASH','ACCOUNT_TRANSFER','transfer_test','transfer_test:IN',
+               'Test transfer','CONFIRMED',114,'admin_test',114)"""
+)
+assert db.execute(
+    "SELECT balance_mga FROM financial_account_balances WHERE account_id='fa_bank_a1'"
+).fetchone()[0] == 1500
+assert db.execute(
+    "SELECT balance_mga FROM financial_account_balances WHERE account_id='fa_cash_a1'"
+).fetchone()[0] == 500
+must_reject(
+    """INSERT INTO financial_transactions
+       (transaction_id,store_id,account_id,transaction_type,direction,amount_mga,
+        payment_method,payment_category,source_type,source_id,idempotency_key,
+        occurred_at,created_by,created_at)
+       VALUES ('ft_transfer_overdraw','A1','fa_bank_a1','TRANSFER_OUT','OUTFLOW',1501,
+               'BANK','BANK','ACCOUNT_TRANSFER','transfer_overdraw','transfer_overdraw:OUT',
+               115,'admin_test',115)"""
+)
+must_reject(
+    """INSERT INTO financial_transactions
+       (transaction_id,store_id,account_id,transaction_type,direction,amount_mga,
+        payment_method,payment_category,source_type,source_id,idempotency_key,
+        occurred_at,created_by,created_at)
+       VALUES ('ft_transfer_unpaired','A1','fa_cash_a1','TRANSFER_IN','INFLOW',100,
+               'CASH','CASH','ACCOUNT_TRANSFER','transfer_missing','transfer_missing:IN',
+               115,'admin_test',115)"""
+)
+must_reject(
+    """INSERT INTO financial_transactions
+       (transaction_id,store_id,account_id,transaction_type,direction,amount_mga,
+        payment_method,payment_category,source_type,source_id,idempotency_key,
+        occurred_at,created_by,created_at)
+       VALUES ('ft_transfer_same_account','A1','fa_bank_a1','TRANSFER_IN','INFLOW',100,
+               'BANK','BANK','ACCOUNT_TRANSFER','transfer_test','transfer_test:IN2',
+               115,'admin_test',115)"""
+)
 # The idempotency ledger is unique per principal + device + caller key.
 db.execute(
     """INSERT INTO sync_mutations

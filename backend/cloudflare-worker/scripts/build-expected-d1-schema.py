@@ -16,11 +16,13 @@ MIGRATIONS = [
     "0008_customer_store_accounts.sql",
     "0009_sync_mutation_store_scope.sql",
     "0010_admin_device_recovery.sql",
+    "0011_cash_flow_foundation.sql",
+    "0012_cash_flow_transfer_guards.sql",
 ]
 
 migration_dir = ROOT / "migrations"
 actual_names = sorted(path.name for path in migration_dir.glob("*.sql"))
-assert actual_names == sorted(MIGRATIONS), "Expected exactly reviewed migrations 0001-0010"
+assert actual_names == sorted(MIGRATIONS), "Expected exactly reviewed migrations 0001-0012"
 
 db = sqlite3.connect(":memory:")
 db.execute("PRAGMA foreign_keys = ON")
