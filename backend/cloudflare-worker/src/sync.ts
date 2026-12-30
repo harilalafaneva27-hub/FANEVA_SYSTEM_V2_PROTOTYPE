@@ -544,9 +544,18 @@ export async function transferFinancialAccount(request: Request, env: SyncEnv): 
   try {
     await env.DB.batch(statements);
   } catch {
-    const raced = await env.DB.prepare(`SELECT COUNT(*) AS count FROM financial_transactions
-      WHERE source_type='ACCOUNT_TRANSFER' AND source_id=?1`).bind(transferId).first<{count:number}>();
-    if ((raced?.count ?? 0) === 2) return json({ status: "APPLIED", transferId, replayed: true });
+    const raced = await env.DB.prepare(`SELECT transaction_type,account_id,amount_mga,store_id,idempotency_key
+      FROM financial_transactions WHERE source_type='ACCOUNT_TRANSFER' AND source_id=?1`)
+      .bind(transferId).all<{transaction_type:string;account_id:string;amount_mga:number;store_id:string;idempotency_key:string}>();
+    const racedRows = raced.results ?? [];
+    const racedOut = racedRows.find(r => r.transaction_type === "TRANSFER_OUT");
+    const racedIn = racedRows.find(r => r.transaction_type === "TRANSFER_IN");
+    if (racedRows.length === 2 && racedOut?.account_id === sourceId && racedIn?.account_id === destinationId &&
+        racedOut.amount_mga === amount && racedIn.amount_mga === amount && racedOut.store_id === storeId &&
+        racedIn.store_id === storeId && racedOut.idempotency_key === transferId + ":OUT" &&
+        racedIn.idempotency_key === transferId + ":IN")
+      return json({ status: "APPLIED", transferId, replayed: true });
+    if (racedRows.length > 0) return json({ error: "IDEMPOTENCY_KEY_REUSED" }, 409);
     const balance = await env.DB.prepare("SELECT balance_mga FROM financial_account_balances WHERE account_id=?1 AND store_id=?2")
       .bind(sourceId,storeId).first<{balance_mga:number}>();
     if ((balance?.balance_mga ?? 0) < amount) return json({ error: "INSUFFICIENT_SOURCE_BALANCE", availableMga: balance?.balance_mga ?? 0 }, 409);
