@@ -65,7 +65,7 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_financial_daily_reopen_pending
 CREATE TRIGGER IF NOT EXISTS trg_financial_daily_reopen_request_role
 BEFORE INSERT ON financial_daily_reopen_requests
 FOR EACH ROW WHEN NOT EXISTS (
-  SELECT 1 FROM auth_principals WHERE principal_id=NEW.requested_by AND role IN ('ADMIN','GERANT') AND status='ACTIVE'
+  SELECT 1 FROM auth_principals WHERE principal_id=NEW.requested_by AND role='GERANT' AND status='ACTIVE'
 )
 BEGIN SELECT RAISE(ABORT,'FINANCIAL_DAILY_REOPEN_REQUEST_ROLE_INVALID'); END;
 CREATE TRIGGER IF NOT EXISTS trg_financial_daily_reopen_request_decision_role

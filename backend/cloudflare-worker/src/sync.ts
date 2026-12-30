@@ -1093,6 +1093,7 @@ export async function openDailyFinancialSessions(request: Request, env: SyncEnv)
 export async function submitDailyFinancialClosing(request: Request, env: SyncEnv): Promise<Response> {
   const session = await dailyScope(request, env);
   if (isResponse(session)) return session;
+  if (session.role !== "GERANT") return json({error:"GERANT_REQUIRED"},403);
   let input: unknown;
   try { input = await request.json(); } catch { return json({ error: "REQUEST_INVALID" }, 400); }
   if (!object(input) || Object.keys(input).some(k => !["sessionId","countedBalanceMga","noMovementConfirmed","closingReason","expectedVersion"].includes(k)) ||
@@ -1203,6 +1204,7 @@ export async function decideDailyFinancialClosing(request: Request, env: SyncEnv
 export async function requestDailyFinancialReopen(request: Request, env: SyncEnv): Promise<Response> {
   const session=await dailyScope(request,env);
   if(isResponse(session)) return session;
+  if(session.role!=="GERANT") return json({error:"GERANT_REQUIRED"},403);
   let input:unknown;
   try { input=await request.json(); } catch { return json({error:"REQUEST_INVALID"},400); }
   if(!object(input) || Object.keys(input).some(k=>!["requestId","sessionId","reason"].includes(k)) ||
