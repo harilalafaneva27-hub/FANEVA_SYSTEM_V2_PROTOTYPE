@@ -1001,6 +1001,9 @@ function previousBusinessDate(date: string): string {
 interface DailySessionRow {
   session_id: string; store_id: string; account_id: string; business_date: string;
   status: string; opening_balance_mga: number; expected_balance_mga: number;
+  opening_status: string; opening_counted_balance_mga: number | null; opening_difference_mga: number | null;
+  opening_confirmed_by: string | null; opening_confirmed_at: number | null;
+  opening_validated_by: string | null; opening_validated_at: number | null; opening_rejection_reason: string;
   counted_balance_mga: number | null; difference_mga: number | null;
   no_movement_confirmed: number; closing_reason: string; correction_reason: string;
   submitted_by: string | null; submitted_at: number | null; validated_by: string | null;
