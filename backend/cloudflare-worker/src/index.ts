@@ -94,7 +94,8 @@ export default {
       const authentication = await verifySignedRequest(request.clone() as unknown as Request, env);
       if (!authentication.ok) return authentication;
       return readFinancialAccounts(request, env);
-    }\n    if (request.method === "POST" && ["/v1/sync/push", "/v1/sync/pull", "/v1/sync/bootstrap"].includes(url.pathname)) {
+    }
+    if (request.method === "POST" && ["/v1/sync/push", "/v1/sync/pull", "/v1/sync/bootstrap"].includes(url.pathname)) {
       // Verify the signed device proof on a clone so the handler can consume the original body.
       const authentication = await verifySignedRequest(request.clone() as unknown as Request, env);
       if (!authentication.ok) return authentication;
