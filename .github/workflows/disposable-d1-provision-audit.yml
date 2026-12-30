@@ -136,11 +136,11 @@ jobs:
           else
             test "${{ inputs.resume_existing_disposable_d1 }}" = "NO"
           fi
-          test "$(find migrations -maxdepth 1 -type f -name '*.sql' | wc -l)" -eq 10
+          test "$(find migrations -maxdepth 1 -type f -name '*.sql' | wc -l)" -eq 13
           node --check scripts/provision-disposable-d1-and-audit.mjs
-          echo "Source SHA, main staging D1 guard, twelve migrations, and protected environment verified; secrets were not printed."
+          echo "Source SHA, main staging D1 guard, thirteen migrations, and protected environment verified; secrets were not printed."
 
-      - name: Create new D1, verify identity, apply migrations 0001-0012, and audit read-only
+      - name: Create new D1, verify identity, apply migrations 0001-0013, and audit read-only
         run: node scripts/provision-disposable-d1-and-audit.mjs
 
       - name: Record explicit non-deployment boundary
