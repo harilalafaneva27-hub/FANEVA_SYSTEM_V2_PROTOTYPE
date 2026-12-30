@@ -591,3 +591,83 @@ export async function readFinancialAccounts(request: Request, env: SyncEnv): Pro
     .all<{account_id:string;store_id:string;account_type:string;account_name:string;status:string;balance_mga:number}>();
   return json({ protocolVersion: 1, accounts: result.results ?? [], storeIds: stores });
 }
+
+
+/** Create one canonical expense and its single linked OUTFLOW atomically. */
+export async function createFinancialExpense(request: Request, env: SyncEnv): Promise<Response> {
+  const session = await getSession(request, env);
+  if (isResponse(session)) return session;
+  if (session.role === "VENDEUR") return json({ error: "PERMISSION_DENIED" }, 403);
+  let input: unknown;
+  try { input = await request.json(); } catch { return json({ error: "REQUEST_INVALID" }, 400); }
+  const allowed = ["storeId","idempotencyKey","accountId","category","amountMga","paymentMethod","description","occurredAt"];
+  const categories = ["LOYER","ELECTRICITE","EAU","INTERNET_TELEPHONE","TRANSPORT","CARBURANT",
+    "SALAIRE","ENTRETIEN_REPARATION","FOURNITURES","FRAIS_BANCAIRES","AUTRES"];
+  const methods = ["CASH","MVOLA","ORANGE_MONEY","AIRTEL_MONEY","CHEQUE","VIREMENT","BANK","OTHER"];
+  if (!object(input) || Object.keys(input).some(k => !allowed.includes(k)) ||
+      typeof input.storeId !== "string" || !STORE_IDS.has(input.storeId) ||
+      typeof input.idempotencyKey !== "string" || !UUID.test(input.idempotencyKey) ||
+      typeof input.accountId !== "string" || !UUID.test(input.accountId) ||
+      typeof input.category !== "string" || !categories.includes(input.category) ||
+      !isMGA(input.amountMga, false) || typeof input.paymentMethod !== "string" || !methods.includes(input.paymentMethod) ||
+      (input.description !== undefined && (typeof input.description !== "string" || input.description.length > 500)) ||
+      (input.occurredAt !== undefined && (!Number.isSafeInteger(input.occurredAt) || Number(input.occurredAt) < 0))) {
+    return json({ error: "FINANCIAL_EXPENSE_PAYLOAD_INVALID" }, 400);
+  }
+  const storeId = input.storeId;
+  if (!session.storeIds.includes(storeId)) return json({ error: "STORE_ACCESS_DENIED" }, 403);
+  const key = input.idempotencyKey;
+  const accountId = input.accountId;
+  const amount = input.amountMga;
+  const method = input.paymentMethod;
+  const description = (input.description as string | undefined)?.trim() ?? "";
+  const occurredAt = (input.occurredAt as number | undefined) ?? Math.floor(Date.now() / 1000);
+  const categoryFor = (m: string): string => ["CHEQUE","VIREMENT","BANK"].includes(m) ? "BANK" : m;
+  const paymentCategory = categoryFor(method);
+  const prior = await env.DB.prepare(`SELECT expense_id,store_id,account_id,category,amount_mga,payment_method,payment_category,description,occurred_at
+    FROM financial_expenses WHERE idempotency_key=?1`).bind(key)
+    .first<{expense_id:string;store_id:string;account_id:string;category:string;amount_mga:number;payment_method:string;payment_category:string;description:string;occurred_at:number}>();
+  if (prior) {
+    if (prior.store_id === storeId && prior.account_id === accountId && prior.category === input.category &&
+        prior.amount_mga === amount && prior.payment_method === method && prior.payment_category === paymentCategory &&
+        prior.description === description && prior.occurred_at === occurredAt)
+      return json({ status: "APPLIED", expenseId: prior.expense_id, replayed: true });
+    return json({ error: "IDEMPOTENCY_KEY_REUSED" }, 409);
+  }
+  const account = await env.DB.prepare(`SELECT account_type,status FROM financial_accounts
+    WHERE account_id=?1 AND store_id=?2`).bind(accountId,storeId)
+    .first<{account_type:string;status:string}>();
+  if (!account) return json({ error: "FINANCIAL_ACCOUNT_NOT_FOUND" }, 404);
+  if (account.status !== "ACTIVE") return json({ error: "FINANCIAL_ACCOUNT_INACTIVE" }, 409);
+  if (account.account_type !== paymentCategory) return json({ error: "PAYMENT_METHOD_ACCOUNT_MISMATCH" }, 409);
+  const expenseId = key;
+  const now = Math.floor(Date.now() / 1000);
+  const transactionId = id("ft_");
+  try {
+    await env.DB.batch([
+      env.DB.prepare(`INSERT INTO financial_expenses
+        (expense_id,store_id,account_id,category,amount_mga,payment_method,payment_category,description,idempotency_key,occurred_at,created_by,created_at)
+        VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12)`)
+        .bind(expenseId,storeId,accountId,input.category,amount,method,paymentCategory,description,key,occurredAt,session.principalId,now),
+      env.DB.prepare(`INSERT INTO financial_transactions
+        (transaction_id,store_id,account_id,transaction_type,direction,amount_mga,payment_method,payment_category,
+         source_type,source_id,idempotency_key,description,status,occurred_at,created_by,created_at)
+        VALUES(?1,?2,?3,'EXPENSE','OUTFLOW',?4,?5,?6,'EXPENSE',?7,?8,?9,'CONFIRMED',?10,?11,?12)`)
+        .bind(transactionId,storeId,accountId,amount,method,paymentCategory,expenseId,key,description,occurredAt,session.principalId,now)
+    ]);
+  } catch (error) {
+    console.error("FINANCIAL_EXPENSE_D1_BATCH_FAILED", error instanceof Error ? error.message : String(error));
+    const raced = await env.DB.prepare(`SELECT expense_id,store_id,account_id,category,amount_mga,payment_method,payment_category,description,occurred_at
+      FROM financial_expenses WHERE idempotency_key=?1`).bind(key)
+      .first<{expense_id:string;store_id:string;account_id:string;category:string;amount_mga:number;payment_method:string;payment_category:string;description:string;occurred_at:number}>();
+    if (raced && raced.store_id === storeId && raced.account_id === accountId && raced.category === input.category &&
+        raced.amount_mga === amount && raced.payment_method === method && raced.description === description && raced.occurred_at === occurredAt)
+      return json({ status: "APPLIED", expenseId: raced.expense_id, replayed: true });
+    return json({ error: "FINANCIAL_EXPENSE_CONFLICT" }, 409);
+  }
+  const count = await env.DB.prepare(`SELECT COUNT(*) AS count FROM financial_transactions
+    WHERE source_type='EXPENSE' AND source_id=?1 AND transaction_type='EXPENSE' AND direction='OUTFLOW' AND status='CONFIRMED'`)
+    .bind(expenseId).first<{count:number}>();
+  if (count?.count !== 1) return json({ error: "EXPENSE_LEDGER_READBACK_FAILED" }, 500);
+  return json({ status: "APPLIED", expenseId, transactionId }, 201);
+}
