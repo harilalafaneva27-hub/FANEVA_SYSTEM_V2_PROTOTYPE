@@ -21,11 +21,19 @@ CREATE TABLE IF NOT EXISTS financial_daily_sessions (
   FOREIGN KEY (account_id,store_id) REFERENCES financial_accounts(account_id,store_id),
   FOREIGN KEY (submitted_by) REFERENCES auth_principals(principal_id),
   FOREIGN KEY (validated_by) REFERENCES auth_principals(principal_id),
-  CHECK ((status='OPEN' AND counted_balance_mga IS NULL AND difference_mga IS NULL AND submitted_at IS NULL AND validated_at IS NULL)
+  CHECK ((status='OPEN' AND counted_balance_mga IS NULL AND difference_mga IS NULL AND submitted_by IS NULL AND submitted_at IS NULL AND validated_by IS NULL AND validated_at IS NULL)
     OR (status IN ('CLOSING_SUBMITTED','PENDING_ADMIN_VALIDATION','APPROVED','REJECTED') AND counted_balance_mga IS NOT NULL AND difference_mga IS NOT NULL AND submitted_at IS NOT NULL AND submitted_by IS NOT NULL)),
-  CHECK (no_movement_confirmed=0 OR (counted_balance_mga IS NOT NULL AND difference_mga=0 AND closing_reason<>'')),
+  CHECK (no_movement_confirmed=0 OR (counted_balance_mga IS NOT NULL AND difference_mga=0 AND closing_reason='AUCUN_MOUVEMENT')),
   CHECK (validated_at IS NULL OR validated_by IS NOT NULL)
 );
+CREATE TRIGGER IF NOT EXISTS trg_financial_daily_requires_active_account
+BEFORE INSERT ON financial_daily_sessions
+FOR EACH ROW WHEN NOT EXISTS (
+  SELECT 1 FROM financial_accounts
+   WHERE account_id=NEW.account_id AND store_id=NEW.store_id AND status='ACTIVE'
+)
+BEGIN SELECT RAISE(ABORT,'FINANCIAL_DAILY_ACCOUNT_NOT_ACTIVE'); END;
+
 CREATE INDEX IF NOT EXISTS idx_financial_daily_sessions_store_date ON financial_daily_sessions(store_id,business_date,status);
 CREATE INDEX IF NOT EXISTS idx_financial_daily_sessions_account_date ON financial_daily_sessions(account_id,business_date,status);
 
@@ -56,8 +64,14 @@ CREATE TRIGGER IF NOT EXISTS trg_financial_daily_status_transition
 BEFORE UPDATE OF status ON financial_daily_sessions
 FOR EACH ROW WHEN NOT (
  (OLD.status='OPEN' AND NEW.status='CLOSING_SUBMITTED') OR
- (OLD.status='CLOSING_SUBMITTED' AND NEW.status IN ('PENDING_ADMIN_VALIDATION','REJECTED')) OR
+ (OLD.status='CLOSING_SUBMITTED' AND NEW.status='PENDING_ADMIN_VALIDATION') OR
  (OLD.status='PENDING_ADMIN_VALIDATION' AND NEW.status IN ('APPROVED','REJECTED')) OR
  (OLD.status='REJECTED' AND NEW.status='OPEN')
 )
 BEGIN SELECT RAISE(ABORT,'FINANCIAL_DAILY_STATUS_TRANSITION_INVALID'); END;
+
+CREATE TRIGGER IF NOT EXISTS trg_financial_daily_reopen_requires_reason
+BEFORE UPDATE OF status ON financial_daily_sessions
+FOR EACH ROW WHEN OLD.status='REJECTED' AND NEW.status='OPEN'
+ AND length(trim(NEW.correction_reason))=0
+BEGIN SELECT RAISE(ABORT,'FINANCIAL_DAILY_CORRECTION_REASON_REQUIRED'); END;
