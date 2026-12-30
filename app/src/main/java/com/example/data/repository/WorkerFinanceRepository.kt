@@ -55,6 +55,43 @@ data class PurchaseRow(
 
 data class LocalPurchaseLineInput(val localProductId: Long, val quantity: Int, val unitCostMga: Long)
 
+
+data class DailyClosingRow(
+    val sessionId: String,
+    val storeId: String,
+    val accountId: String,
+    val businessDate: String,
+    val status: String,
+    val openingBalanceMga: Long,
+    val expectedBalanceMga: Long,
+    val countedBalanceMga: Long?,
+    val differenceMga: Long?,
+    val noMovementConfirmed: Boolean,
+    val closingReason: String,
+    val correctionReason: String,
+    val version: Int,
+    val accountName: String,
+    val accountType: String,
+)
+
+data class DailyReopenRequestRow(
+    val requestId: String,
+    val originalSessionId: String,
+    val requestedBy: String,
+    val reason: String,
+    val createdAt: Long,
+    val storeId: String,
+    val accountId: String,
+    val businessDate: String,
+)
+
+data class DailyClosingSnapshot(
+    val businessDate: String,
+    val sessions: List<DailyClosingRow>,
+    val reopenRequests: List<DailyReopenRequestRow>,
+    val blockedAccounts: List<String>,
+)
+
 data class FinanceReadSnapshot(
     val accounts: List<FinancialAccountRow>,
     val suppliers: List<SupplierBalanceRow>,
@@ -210,6 +247,107 @@ class WorkerFinanceRepository(
             "SUPPLIER_PAYMENT_RESPONSE_INVALID"
         }
         return response.getString("paymentId")
+    }
+
+
+    suspend fun openDailyClosings(storeId: String): DailyClosingSnapshot {
+        require(storeId.matches(Regex("A[1-5]"))) { "STORE_ID_INVALID" }
+        val root = post("/v1/finance/daily-closings/open", JSONObject().put("storeId", storeId))
+        require(root.optInt("protocolVersion", -1) == 1) { "FINANCIAL_DAILY_PROTOCOL_INVALID" }
+        val rows = root.optJSONArray("sessions") ?: error("FINANCIAL_DAILY_SESSIONS_MISSING")
+        val sessions = (0 until rows.length()).map { index ->
+            val row = rows.getJSONObject(index)
+            require(row.getString("store_id") == storeId) { "FINANCIAL_DAILY_STORE_MISMATCH" }
+            DailyClosingRow(
+                sessionId = row.getString("session_id"),
+                storeId = row.getString("store_id"),
+                accountId = row.getString("account_id"),
+                businessDate = row.getString("business_date"),
+                status = row.getString("status"),
+                openingBalanceMga = safeMga(row, "opening_balance_mga", allowNegative = true),
+                expectedBalanceMga = safeMga(row, "expected_balance_mga", allowNegative = true),
+                countedBalanceMga = if (row.isNull("counted_balance_mga")) null else safeMga(row, "counted_balance_mga", allowNegative = true),
+                differenceMga = if (row.isNull("difference_mga")) null else safeMga(row, "difference_mga", allowNegative = true),
+                noMovementConfirmed = row.optInt("no_movement_confirmed", 0) == 1,
+                closingReason = row.optString("closing_reason"),
+                correctionReason = row.optString("correction_reason"),
+                version = row.getInt("version"),
+                accountName = row.getString("account_name"),
+                accountType = row.getString("account_type"),
+            )
+        }
+        val requestsJson = root.optJSONArray("reopenRequests") ?: JSONArray()
+        val requests = (0 until requestsJson.length()).map { index ->
+            val row = requestsJson.getJSONObject(index)
+            require(row.getString("store_id") == storeId) { "FINANCIAL_DAILY_REOPEN_STORE_MISMATCH" }
+            DailyReopenRequestRow(
+                requestId = row.getString("request_id"),
+                originalSessionId = row.getString("original_session_id"),
+                requestedBy = row.getString("requested_by"),
+                reason = row.getString("reason"),
+                createdAt = row.getLong("created_at"),
+                storeId = row.getString("store_id"),
+                accountId = row.getString("account_id"),
+                businessDate = row.getString("business_date"),
+            )
+        }
+        val blockedJson = root.optJSONArray("blockedAccounts") ?: JSONArray()
+        val blocked = (0 until blockedJson.length()).map { blockedJson.getJSONObject(it).getString("accountId") }
+        return DailyClosingSnapshot(root.getString("businessDate"), sessions, requests, blocked)
+    }
+
+    suspend fun submitDailyClosing(
+        sessionId: String,
+        countedBalanceMga: Long,
+        noMovementConfirmed: Boolean,
+        expectedVersion: Int,
+    ) {
+        require(sessionId.isCanonicalUuid()) { "FINANCIAL_DAILY_SESSION_ID_INVALID" }
+        require(countedBalanceMga in 0..9_007_199_254_740_991L) { "FINANCIAL_DAILY_COUNT_INVALID" }
+        require(expectedVersion >= 1) { "FINANCIAL_DAILY_VERSION_INVALID" }
+        val response = post("/v1/finance/daily-closings/submit", JSONObject()
+            .put("sessionId", sessionId)
+            .put("countedBalanceMga", countedBalanceMga)
+            .put("noMovementConfirmed", noMovementConfirmed)
+            .put("closingReason", if (noMovementConfirmed) "AUCUN_MOUVEMENT" else "")
+            .put("expectedVersion", expectedVersion))
+        require(response.optString("status") == "CLOSING_SUBMITTED") { "FINANCIAL_DAILY_SUBMIT_RESPONSE_INVALID" }
+    }
+
+    suspend fun decideDailyClosing(sessionId: String, decision: String, reason: String, expectedVersion: Int) {
+        require(sessionId.isCanonicalUuid()) { "FINANCIAL_DAILY_SESSION_ID_INVALID" }
+        require(decision in setOf("APPROVE", "REJECT")) { "FINANCIAL_DAILY_DECISION_INVALID" }
+        require(reason.length <= 500 && (decision != "REJECT" || reason.isNotBlank())) { "FINANCIAL_DAILY_REASON_INVALID" }
+        val body = JSONObject().put("sessionId", sessionId).put("decision", decision).put("expectedVersion", expectedVersion)
+        if (reason.isNotBlank()) body.put("reason", reason.trim())
+        val response = post("/v1/finance/daily-closings/decision", body)
+        require(response.optString("status") == if (decision == "APPROVE") "APPROVED" else "REJECTED") {
+            "FINANCIAL_DAILY_DECISION_RESPONSE_INVALID"
+        }
+    }
+
+    suspend fun requestDailyReopen(sessionId: String, reason: String, requestId: String) {
+        require(sessionId.isCanonicalUuid() && requestId.isCanonicalUuid()) { "FINANCIAL_DAILY_REOPEN_ID_INVALID" }
+        require(reason.isNotBlank() && reason.length <= 500) { "FINANCIAL_DAILY_REOPEN_REASON_INVALID" }
+        val response = post("/v1/finance/daily-closings/reopen-request", JSONObject()
+            .put("requestId", requestId).put("sessionId", sessionId).put("reason", reason.trim()))
+        require(response.optString("status") in setOf("PENDING", "APPROVED", "REJECTED")) {
+            "FINANCIAL_DAILY_REOPEN_REQUEST_RESPONSE_INVALID"
+        }
+    }
+
+    suspend fun decideDailyReopen(requestId: String, decision: String, reason: String = "") {
+        require(requestId.isCanonicalUuid()) { "FINANCIAL_DAILY_REOPEN_ID_INVALID" }
+        require(decision in setOf("APPROVE", "REJECT")) { "FINANCIAL_DAILY_REOPEN_DECISION_INVALID" }
+        require(reason.length <= 500 && (decision != "REJECT" || reason.isNotBlank())) {
+            "FINANCIAL_DAILY_REOPEN_REASON_INVALID"
+        }
+        val body = JSONObject().put("requestId", requestId).put("decision", decision)
+        if (reason.isNotBlank()) body.put("reason", reason.trim())
+        val response = post("/v1/finance/daily-closings/reopen-decision", body)
+        require(response.optString("status") == if (decision == "APPROVE") "APPROVED" else "REJECTED") {
+            "FINANCIAL_DAILY_REOPEN_DECISION_RESPONSE_INVALID"
+        }
     }
 
     private fun String.isCanonicalUuid(): Boolean = runCatching {

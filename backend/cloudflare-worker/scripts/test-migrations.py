@@ -23,6 +23,7 @@ EXPECTED_MIGRATIONS = [
     "0013_cash_flow_expenses.sql",
     "0014_supplier_purchase_foundation.sql",
     "0015_supplier_idempotency.sql",
+    "0016_cash_flow_daily_closing.sql",
 ]
 assert [migration.name for migration in MIGRATIONS] == EXPECTED_MIGRATIONS, (
     "Unexpected D1 migration set"
@@ -47,7 +48,7 @@ required = {
     "business_debt_payments", "business_transfers",
     "business_stock_movements", "business_customer_balances", "business_customer_store_accounts", "business_customer_store_balances",
     "security_audit_head", "security_audit_events", "admin_device_recovery_challenges",
-    "financial_accounts", "financial_transactions", "financial_account_balances", "financial_expenses", "business_suppliers", "business_purchases", "business_purchase_lines", "business_supplier_payments",
+    "financial_accounts", "financial_transactions", "financial_account_balances", "financial_expenses", "business_suppliers", "business_purchases", "business_purchase_lines", "business_supplier_payments", "financial_daily_sessions", "financial_daily_session_events", "financial_daily_reopen_requests",
 }
 assert required <= tables, f"Missing tables/views: {required - tables}"
 
@@ -81,6 +82,8 @@ assert "idx_admin_device_recovery_target" in indexes
 assert "idx_financial_accounts_store_status" in indexes
 assert "idx_financial_transactions_store_time" in indexes
 assert "idx_financial_transactions_account_time" in indexes
+assert "idx_financial_daily_primary_account_day" in indexes
+assert "idx_financial_daily_reopen_pending" in indexes
 
 db.execute(
     """INSERT INTO device_registry
@@ -576,6 +579,131 @@ must_reject(
        VALUES ('purchase_receipt_overflow','A1','prd_server_1','RECEIPT',1,'purchase_overflow','admin_test',122)"""
 )
 
+# Daily cash closing schema constraints and approved-session immutability.
+db.execute(
+    """INSERT INTO financial_daily_sessions
+       (session_id,store_id,account_id,business_date,timezone,status,opening_balance_mga,
+        expected_balance_mga,created_at,updated_at,version)
+       VALUES ('daily_a1_20261230','A1','fa_bank_a1','2026-12-30','Africa/Antananarivo',
+               'OPEN',900,900,130,130,1)"""
+)
+must_reject(
+    """INSERT INTO financial_daily_sessions
+       (session_id,store_id,account_id,business_date,timezone,status,opening_balance_mga,
+        expected_balance_mga,created_at,updated_at,version)
+       VALUES ('daily_duplicate','A1','fa_bank_a1','2026-12-30','Africa/Antananarivo',
+               'OPEN',900,900,130,130,1)"""
+)
+must_reject(
+    """INSERT INTO financial_daily_sessions
+       (session_id,store_id,account_id,business_date,timezone,status,opening_balance_mga,
+        expected_balance_mga,created_at,updated_at,version)
+       VALUES ('daily_cross_store','A2','fa_bank_a1','2026-12-30','Africa/Antananarivo',
+               'OPEN',900,900,130,130,1)"""
+)
+db.execute(
+    """UPDATE financial_daily_sessions
+       SET status='CLOSING_SUBMITTED',counted_balance_mga=900,difference_mga=0,
+           no_movement_confirmed=1,closing_reason='AUCUN_MOUVEMENT',submitted_by='admin_test',
+           submitted_at=131,updated_at=131,version=2
+       WHERE session_id='daily_a1_20261230' AND status='OPEN' AND version=1"""
+)
+assert db.execute("SELECT changes()").fetchone()[0] == 1
+db.execute(
+    """UPDATE financial_daily_sessions
+       SET status='PENDING_ADMIN_VALIDATION',updated_at=132,version=3
+       WHERE session_id='daily_a1_20261230' AND status='CLOSING_SUBMITTED' AND version=2"""
+)
+db.execute(
+    """UPDATE financial_daily_sessions
+       SET status='APPROVED',validated_by='admin_test',validated_at=133,updated_at=133,version=4
+       WHERE session_id='daily_a1_20261230' AND status='PENDING_ADMIN_VALIDATION' AND version=3"""
+)
+must_reject("UPDATE financial_daily_sessions SET counted_balance_mga=901 WHERE session_id='daily_a1_20261230'")
+must_reject("DELETE FROM financial_daily_sessions WHERE session_id='daily_a1_20261230'")
+must_reject(
+    """INSERT INTO financial_transactions
+       (transaction_id,store_id,account_id,transaction_type,direction,amount_mga,
+        payment_method,payment_category,source_type,source_id,idempotency_key,
+        description,status,occurred_at,created_by,created_at)
+       VALUES ('blocked_after_close','A1','fa_bank_a1','EXPENSE','OUTFLOW',1,
+               'BANK','BANK','EXPENSE','blocked_after_close','blocked_after_close_key',
+               'Must be blocked after approved closing','CONFIRMED',
+               unixepoch('2026-12-30 12:00:00'),'admin_test',150)"""
+)
+db.execute(
+    """INSERT INTO financial_daily_session_events
+       (event_id,session_id,event_type,actor_principal_id,occurred_at,metadata_json)
+       VALUES ('daily_evt_1','daily_a1_20261230','OPENED','admin_test',130,'{}')"""
+)
+must_reject("UPDATE financial_daily_session_events SET metadata_json='{}' WHERE event_id='daily_evt_1'")
+must_reject("DELETE FROM financial_daily_session_events WHERE event_id='daily_evt_1'")
+must_reject(
+    """INSERT INTO financial_daily_sessions
+       (session_id,store_id,account_id,business_date,timezone,status,opening_balance_mga,
+        expected_balance_mga,counted_balance_mga,difference_mga,no_movement_confirmed,
+        created_at,updated_at,version)
+       VALUES ('daily_bad_no_move','A1','fa_bank_a1','2026-12-31','Africa/Antananarivo',
+               'CLOSING_SUBMITTED',900,900,900,0,1,134,134,2)"""
+)
+
+
+# GERANT is the only role allowed to request a reopen.
+db.execute(
+    """INSERT INTO auth_principals
+       (principal_id,username_normalized,password_hash,status,created_at,role,display_name,password_salt_b64url)
+       VALUES ('gerant_test','gerant_test','eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee',
+               'ACTIVE',138,'GERANT','Gerant','EEEEEEEEEEEEEEEEEEEEEE')"""
+)
+
+# Reopening is a new linked session; the rejected source dossier stays immutable.
+db.execute(
+    """INSERT INTO financial_daily_sessions
+       (session_id,store_id,account_id,business_date,timezone,status,opening_balance_mga,
+        expected_balance_mga,created_at,updated_at,version)
+       VALUES ('daily_reopen_test','A1','fa_bank_a1','2026-12-31','Africa/Antananarivo',
+               'OPEN',900,900,135,135,1)"""
+)
+db.execute(
+    """UPDATE financial_daily_sessions
+       SET status='CLOSING_SUBMITTED',counted_balance_mga=900,difference_mga=0,
+           submitted_by='admin_test',submitted_at=136,updated_at=136,version=2
+       WHERE session_id='daily_reopen_test'"""
+)
+db.execute(
+    """UPDATE financial_daily_sessions
+       SET status='PENDING_ADMIN_VALIDATION',updated_at=137,version=3
+       WHERE session_id='daily_reopen_test'"""
+)
+db.execute(
+    """UPDATE financial_daily_sessions
+       SET status='REJECTED',validated_by='admin_test',validated_at=138,updated_at=138,version=4
+       WHERE session_id='daily_reopen_test'"""
+)
+must_reject(
+    "UPDATE financial_daily_sessions SET status='OPEN' WHERE session_id='daily_reopen_test'"
+)
+must_reject(
+    "DELETE FROM financial_daily_sessions WHERE session_id='daily_reopen_test'"
+)
+db.execute(
+    """INSERT INTO financial_daily_reopen_requests
+       (request_id,original_session_id,requested_by,reason,status,created_at)
+       VALUES ('reopen_req_1','daily_reopen_test','gerant_test','Correction justificative','PENDING',139)"""
+)
+db.execute(
+    """INSERT INTO financial_daily_sessions
+       (session_id,store_id,account_id,business_date,timezone,status,opening_balance_mga,
+        expected_balance_mga,correction_reason,reopened_from_session_id,created_at,updated_at,version)
+       VALUES ('daily_reopen_child','A1','fa_bank_a1','2026-12-31','Africa/Antananarivo',
+               'OPEN',900,900,'Correction justificative','daily_reopen_test',140,140,1)"""
+)
+db.execute(
+    """UPDATE financial_daily_reopen_requests
+       SET status='APPROVED',decided_by='admin_test',decided_at=141,new_session_id='daily_reopen_child'
+       WHERE request_id='reopen_req_1'"""
+)
+must_reject("UPDATE financial_daily_reopen_requests SET reason='changed' WHERE request_id='reopen_req_1'")
 # The idempotency ledger is unique per principal + device + caller key.
 db.execute(
     """INSERT INTO sync_mutations
