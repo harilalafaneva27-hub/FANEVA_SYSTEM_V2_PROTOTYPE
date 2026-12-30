@@ -2067,4 +2067,66 @@ describe("signed mutation readback authorization and disclosure", () => {
     expect(daily).toMatchObject({opening_balance_mga:425,expected_balance_mga:425,opening_status:"PENDING_GERANT_CONFIRMATION"});
   });
 
+  it("allows ADMIN-only initial account opening and explicit signed correction", async () => {
+    const admin=await signedPrincipal("ADMIN",["A1"]);
+    const gerant=await signedPrincipal("GERANT",["A1"]);
+    const accountId=uuid();
+    const createReq=await signedWorkerRequest(admin.pair,admin.deviceId,admin.token,
+      "/v1/finance/accounts/manage",{action:"CREATE",accountId,storeId:"A1",accountType:"CASH",
+        accountName:"Opening balance API test",expectedVersion:0});
+    const createRes=await worker.fetch(createReq,{DB:db,FANEVA_ENVIRONMENT:"staging"});
+    expect(createRes.status).toBe(201);
+    expect(await createRes.json()).toMatchObject({status:"CREATED",openingBalanceStatus:"PENDING_ADMIN",version:1});
+    await expect(db.prepare(`INSERT INTO financial_transactions
+      (transaction_id,store_id,account_id,transaction_type,direction,amount_mga,payment_method,
+       payment_category,source_type,source_id,idempotency_key,description,status,occurred_at,created_by,created_at)
+      VALUES(?1,'A1',?2,'SALE_RECEIPT','INFLOW',1,'CASH','CASH','SALE',?3,?4,
+       'Blocked before ADMIN opening','CONFIRMED',?5,?6,?5)`)
+      .bind(uuid(),accountId,uuid(),uuid(),now,admin.principalId).run())
+      .rejects.toThrow(/FINANCIAL_ACCOUNT_OPENING_NOT_SET/);
+    const openingKey=uuid();
+    const openingPayload={accountId,storeId:"A1",amountMga:500,reason:"Solde initial vérifié",
+      idempotencyKey:openingKey,expectedVersion:1};
+    const denied=await signedWorkerRequest(gerant.pair,gerant.deviceId,gerant.token,
+      "/v1/finance/accounts/opening-balance",openingPayload);
+    expect((await worker.fetch(denied,{DB:db,FANEVA_ENVIRONMENT:"staging"})).status).toBe(403);
+    const openingReq=await signedWorkerRequest(admin.pair,admin.deviceId,admin.token,
+      "/v1/finance/accounts/opening-balance",openingPayload);
+    const openingRes=await worker.fetch(openingReq,{DB:db,FANEVA_ENVIRONMENT:"staging"});
+    expect(openingRes.status).toBe(200);
+    expect(await openingRes.json()).toMatchObject({status:"SET",amountMga:500,version:2});
+    const openingReplay=await signedWorkerRequest(admin.pair,admin.deviceId,admin.token,
+      "/v1/finance/accounts/opening-balance",openingPayload);
+    expect(await (await worker.fetch(openingReplay,{DB:db,FANEVA_ENVIRONMENT:"staging"})).json())
+      .toMatchObject({status:"SET",amountMga:500,replayed:true});
+    const correctionKey=uuid();
+    const correctionPayload={accountId,storeId:"A1",deltaMga:-75,reason:"Rectification du solde initial",
+      idempotencyKey:correctionKey,expectedVersion:2};
+    const correctionReq=await signedWorkerRequest(admin.pair,admin.deviceId,admin.token,
+      "/v1/finance/accounts/opening-correction",correctionPayload);
+    const correctionRes=await worker.fetch(correctionReq,{DB:db,FANEVA_ENVIRONMENT:"staging"});
+    expect(correctionRes.status).toBe(200);
+    expect(await correctionRes.json()).toMatchObject({status:"APPLIED",deltaMga:-75,direction:"OUTFLOW",amountMga:75,version:3});
+    const correctionReplay=await signedWorkerRequest(admin.pair,admin.deviceId,admin.token,
+      "/v1/finance/accounts/opening-correction",correctionPayload);
+    expect(await (await worker.fetch(correctionReplay,{DB:db,FANEVA_ENVIRONMENT:"staging"})).json())
+      .toMatchObject({status:"APPLIED",deltaMga:-75,replayed:true});
+    const balance=await db.prepare("SELECT balance_mga FROM financial_account_balances WHERE account_id=?1")
+      .bind(accountId).first<{balance_mga:number}>();
+    expect(balance?.balance_mga).toBe(425);
+    const accountsReq=await signedWorkerRequest(admin.pair,admin.deviceId,admin.token,
+      "/v1/finance/accounts",{storeId:"A1"});
+    const accountsRes=await worker.fetch(accountsReq,{DB:db,FANEVA_ENVIRONMENT:"staging"});
+    const accounts=await accountsRes.json() as {accounts:Array<Record<string,unknown>>};
+    expect(accounts.accounts.find(x=>x.account_id===accountId))
+      .toMatchObject({opening_balance_status:"SET",opening_balance_mga:500,version:3,balance_mga:425});
+    const openReq=await signedWorkerRequest(admin.pair,admin.deviceId,admin.token,
+      "/v1/finance/daily-closings/open",{storeId:"A1"});
+    const openRes=await worker.fetch(openReq,{DB:db,FANEVA_ENVIRONMENT:"staging"});
+    expect(openRes.status).toBe(200);
+    const opened=await openRes.json() as {sessions:Array<Record<string,unknown>>};
+    const daily=opened.sessions.find(x=>x.account_id===accountId);
+    expect(daily).toMatchObject({opening_balance_mga:425,expected_balance_mga:425,opening_status:"PENDING_GERANT_CONFIRMATION"});
+  });
+
 });

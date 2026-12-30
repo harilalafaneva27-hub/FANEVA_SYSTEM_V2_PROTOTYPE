@@ -585,12 +585,12 @@ export async function readFinancialAccounts(request: Request, env: SyncEnv): Pro
   if (!stores.length || stores.some(store => !STORE_IDS.has(store) || !session.storeIds.includes(store)))
     return json({ error: "STORE_ACCESS_DENIED" }, 403);
   const result = await env.DB.prepare(`SELECT b.account_id,b.store_id,b.account_type,b.account_name,b.status,b.balance_mga,
-      a.opening_balance_status,a.opening_balance_mga,a.opening_balance_reason
+      a.opening_balance_status,a.opening_balance_mga,a.opening_balance_reason,a.version
     FROM financial_account_balances b JOIN financial_accounts a
       ON a.account_id=b.account_id AND a.store_id=b.store_id
     WHERE b.store_id IN (${stores.map(() => "?").join(",")})
     ORDER BY b.store_id,b.account_type,b.account_name,b.account_id`).bind(...stores)
-    .all<{account_id:string;store_id:string;account_type:string;account_name:string;status:string;balance_mga:number;opening_balance_status:string;opening_balance_mga:number;opening_balance_reason:string}>();
+    .all<{account_id:string;store_id:string;account_type:string;account_name:string;status:string;balance_mga:number;opening_balance_status:string;opening_balance_mga:number;opening_balance_reason:string;version:number}>();
   return json({ protocolVersion: 1, accounts: result.results ?? [], storeIds: stores });
 }
 
