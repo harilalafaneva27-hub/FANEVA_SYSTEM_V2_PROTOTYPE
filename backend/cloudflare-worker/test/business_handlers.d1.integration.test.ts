@@ -1818,7 +1818,7 @@ describe("signed mutation readback authorization and disclosure", () => {
       .bind(sessionId).first<{status:string;validated_by:string}>();
     expect(saved).toEqual({ status: "APPROVED", validated_by: admin.principalId });
     await expect(db.prepare("UPDATE financial_daily_sessions SET correction_reason='mutate' WHERE session_id=?1")
-      .bind(sessionId).run()).rejects.toThrow(/FINANCIAL_DAILY_SESSION_APPROVED_IMMUTABLE/);
+      .bind(sessionId).run()).rejects.toThrow(/FINANCIAL_DAILY_SESSION_FINAL_IMMUTABLE/);
   });
 
   it("denies VENDEUR daily closing access", async () => {
