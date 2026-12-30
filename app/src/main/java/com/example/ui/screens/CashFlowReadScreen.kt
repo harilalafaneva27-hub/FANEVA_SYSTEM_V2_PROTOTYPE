@@ -1,6 +1,8 @@
 package com.example.ui.screens
 
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
@@ -97,6 +99,12 @@ fun CashFlowReadScreen(
     var paymentRequestKey by remember { mutableStateOf<String?>(null) }
     var paymentSaving by remember { mutableStateOf(false) }
     var paymentMessage by remember { mutableStateOf<String?>(null) }
+    var newAccountName by remember { mutableStateOf("") }
+    var newAccountId by remember { mutableStateOf(UUID.randomUUID().toString()) }
+    var newAccountType by remember { mutableStateOf("CASH") }
+    var newAccountTypeMenu by remember { mutableStateOf(false) }
+    var accountSaving by remember { mutableStateOf(false) }
+    var accountMessage by remember { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
 
     fun refresh() {
@@ -182,7 +190,7 @@ fun CashFlowReadScreen(
             Card(Modifier.fillMaxWidth()) {
                 Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text("Enregistrer une dépense", style = MaterialTheme.typography.titleLarge)
-                    val activeAccounts = snapshot?.accounts?.filter { it.status == "ACTIVE" }.orEmpty()
+                    val activeAccounts = snapshot?.accounts?.filter { it.status == "ACTIVE" && it.openingBalanceStatus == "SET" }.orEmpty()
                     TextButton(onClick = { expenseAccountMenu = true }, enabled = activeAccounts.isNotEmpty()) {
                         Text(activeAccounts.firstOrNull { it.accountId == expenseAccountId }?.let {
                             "Compte : ${it.accountName} (${it.accountType})"
@@ -382,6 +390,42 @@ fun CashFlowReadScreen(
         }
         snapshot?.let { data ->
             item { Text("Comptes financiers", style = MaterialTheme.typography.titleLarge) }
+            if (currentRole == "ADMIN") {
+                item {
+                    Card(Modifier.fillMaxWidth()) {
+                        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text("Créer un compte financier", style = MaterialTheme.typography.titleMedium)
+                            OutlinedTextField(newAccountName, { newAccountName = it },
+                                label = { Text("Nom du compte") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
+                            Box {
+                                OutlinedButton(onClick = { newAccountTypeMenu = true }) { Text("Type : " + newAccountType) }
+                                DropdownMenu(expanded = newAccountTypeMenu, onDismissRequest = { newAccountTypeMenu = false }) {
+                                    listOf("CASH", "MVOLA", "ORANGE_MONEY", "AIRTEL_MONEY", "BANK", "OTHER").forEach { type ->
+                                        DropdownMenuItem(text = { Text(type) }, onClick = {
+                                            newAccountType = type; newAccountTypeMenu = false
+                                        })
+                                    }
+                                }
+                            }
+                            Button(enabled = !accountSaving && newAccountName.isNotBlank(), onClick = {
+                                scope.launch {
+                                    accountSaving = true; accountMessage = null
+                                    try {
+                                        repository.createFinancialAccount(storeId, newAccountType, newAccountName, newAccountId)
+                                        newAccountName = ""
+                                        newAccountId = UUID.randomUUID().toString()
+                                        accountMessage = "Compte créé. ADMIN doit maintenant définir son solde initial."
+                                        refresh()
+                                    } catch (failure: Exception) {
+                                        accountMessage = failure.message ?: "Création du compte impossible."
+                                    } finally { accountSaving = false }
+                                }
+                            }) { Text(if (accountSaving) "Création…" else "Créer le compte") }
+                            accountMessage?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
+                        }
+                    }
+                }
+            }
             if (data.accounts.isEmpty()) {
                 item { Text("Aucun compte financier actif ou enregistré.") }
             }
@@ -389,8 +433,67 @@ fun CashFlowReadScreen(
                 Card(Modifier.fillMaxWidth()) {
                     Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         Text(account.accountName, style = MaterialTheme.typography.titleMedium)
-                        Text("${account.accountType} · ${account.status} · ${account.storeId}")
-                        Text("${money.format(account.balanceMga)} MGA", style = MaterialTheme.typography.titleLarge)
+                        Text(account.accountType + " · " + account.status + " · " + account.storeId)
+                        Text(money.format(account.balanceMga) + " MGA", style = MaterialTheme.typography.titleLarge)
+                        Text("Solde initial : " + account.openingBalanceStatus + " · " + money.format(account.openingBalanceMga) + " MGA")
+                        if (currentRole == "ADMIN" && account.openingBalanceStatus == "PENDING_ADMIN") {
+                            var openingAmountText by remember(account.accountId) { mutableStateOf("0") }
+                            var openingReason by remember(account.accountId) { mutableStateOf("") }
+                            var openingKey by remember(account.accountId) { mutableStateOf(UUID.randomUUID().toString()) }
+                            OutlinedTextField(openingAmountText, { openingAmountText = it.filter(Char::isDigit) },
+                                label = { Text("Solde initial (MGA)") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
+                            OutlinedTextField(openingReason, { openingReason = it },
+                                label = { Text("Motif obligatoire") }, modifier = Modifier.fillMaxWidth())
+                            Button(enabled = !accountSaving && openingAmountText.toLongOrNull() != null && openingReason.isNotBlank(),
+                                onClick = {
+                                    val amount = openingAmountText.toLongOrNull() ?: return@Button
+                                    scope.launch {
+                                        accountSaving = true; accountMessage = null
+                                        try {
+                                            repository.setFinancialAccountOpeningBalance(account.accountId, account.storeId,
+                                                amount, openingReason, openingKey, account.version)
+                                            openingKey = UUID.randomUUID().toString()
+                                            accountMessage = "Solde initial enregistré et verrouillé."
+                                            refresh()
+                                        } catch (failure: Exception) {
+                                            accountMessage = failure.message ?: "Définition du solde initial impossible."
+                                        } finally { accountSaving = false }
+                                    }
+                                }) { Text("Définir le solde initial") }
+                        }
+                        if (currentRole == "ADMIN" && account.openingBalanceStatus == "SET") {
+                            var correctionDeltaText by remember(account.accountId) { mutableStateOf("") }
+                            var correctionReason by remember(account.accountId) { mutableStateOf("") }
+                            var correctionKey by remember(account.accountId) { mutableStateOf(UUID.randomUUID().toString()) }
+                            OutlinedTextField(correctionDeltaText, {
+                                correctionDeltaText = it.filterIndexed { index, char -> char.isDigit() || (index == 0 && char == '-') }
+                            }, label = { Text("Correction signée (MGA), ex. -500") },
+                                modifier = Modifier.fillMaxWidth(), singleLine = true)
+                            OutlinedTextField(correctionReason, { correctionReason = it },
+                                label = { Text("Motif de correction obligatoire") }, modifier = Modifier.fillMaxWidth())
+                            Button(enabled = !accountSaving && correctionDeltaText.toLongOrNull()?.let { it != 0L } == true &&
+                                correctionReason.isNotBlank(), onClick = {
+                                val delta = correctionDeltaText.toLongOrNull() ?: return@Button
+                                scope.launch {
+                                    accountSaving = true; accountMessage = null
+                                    try {
+                                        repository.correctFinancialAccountOpening(account.accountId, account.storeId,
+                                            delta, correctionReason, correctionKey, account.version)
+                                        correctionKey = UUID.randomUUID().toString()
+                                        correctionDeltaText = ""; correctionReason = ""
+                                        accountMessage = "Correction enregistrée comme mouvement distinct."
+                                        refresh()
+                                    } catch (failure: Exception) {
+                                        accountMessage = failure.message ?: "Correction impossible."
+                                    } finally { accountSaving = false }
+                                }
+                            }) { Text("Enregistrer la correction") }
+                        }
+                        if (currentRole == "GERANT" && account.openingBalanceStatus != "SET") {
+                            Text("Compte bloqué : solde initial à définir par ADMIN.",
+                                color = MaterialTheme.colorScheme.error)
+                        }
+                        accountMessage?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
                     }
                 }
             }
