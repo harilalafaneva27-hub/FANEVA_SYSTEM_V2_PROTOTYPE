@@ -619,6 +619,16 @@ db.execute(
 )
 must_reject("UPDATE financial_daily_sessions SET counted_balance_mga=901 WHERE session_id='daily_a1_20261230'")
 must_reject("DELETE FROM financial_daily_sessions WHERE session_id='daily_a1_20261230'")
+must_reject(
+    """INSERT INTO financial_transactions
+       (transaction_id,store_id,account_id,transaction_type,direction,amount_mga,
+        payment_method,payment_category,source_type,source_id,idempotency_key,
+        description,status,occurred_at,created_by,created_at)
+       VALUES ('blocked_after_close','A1','fa_bank_a1','EXPENSE','OUTFLOW',1,
+               'CASH','CASH','EXPENSE','blocked_after_close','blocked_after_close_key',
+               'Must be blocked after approved closing','CONFIRMED',
+               unixepoch('2026-12-30 12:00:00'),'admin_test',150)"""
+)
 db.execute(
     """INSERT INTO financial_daily_session_events
        (event_id,session_id,event_type,actor_principal_id,occurred_at,metadata_json)
