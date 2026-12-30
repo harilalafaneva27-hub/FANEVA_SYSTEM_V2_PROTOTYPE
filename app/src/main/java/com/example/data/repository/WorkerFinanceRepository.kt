@@ -201,7 +201,7 @@ class WorkerFinanceRepository(
         val value = row.opt(key)
         require(value is Number) { "FINANCE_AMOUNT_INVALID" }
         val number = value.toDouble()
-        require(number.isFinite() && number >= if (allowNegative) -9007199254740991.0 else 0.0 && number % 1.0 == 0.0 &&
+        require(number.isFinite() && number >= (if (allowNegative) -9007199254740991.0 else 0.0) && number % 1.0 == 0.0 &&
             number <= 9007199254740991.0) { "FINANCE_AMOUNT_INVALID" }
         return number.toLong()
     }
