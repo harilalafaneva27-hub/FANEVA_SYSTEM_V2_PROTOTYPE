@@ -24,6 +24,10 @@ data class FinancialAccountRow(
     val accountName: String,
     val status: String,
     val balanceMga: Long,
+    val openingBalanceStatus: String,
+    val openingBalanceMga: Long,
+    val openingBalanceReason: String,
+    val version: Int,
 )
 
 data class SupplierBalanceRow(
@@ -144,6 +148,62 @@ class WorkerFinanceRepository(
         )
     }
 
+
+
+    suspend fun createFinancialAccount(storeId: String, accountType: String, accountName: String): String {
+        require(storeId.matches(Regex("A[1-5]"))) { "FINANCIAL_ACCOUNT_STORE_INVALID" }
+        require(accountType in setOf("CASH", "MVOLA", "ORANGE_MONEY", "AIRTEL_MONEY", "BANK", "OTHER")) {
+            "FINANCIAL_ACCOUNT_TYPE_INVALID"
+        }
+        require(accountName.trim().isNotEmpty() && accountName.trim().length <= 120) {
+            "FINANCIAL_ACCOUNT_NAME_INVALID"
+        }
+        val accountId = UUID.randomUUID().toString()
+        val response = post("/v1/finance/accounts/manage", JSONObject()
+            .put("action", "CREATE").put("accountId", accountId).put("storeId", storeId)
+            .put("accountType", accountType).put("accountName", accountName.trim())
+            .put("expectedVersion", 0))
+        require(response.optString("status") == "CREATED" &&
+            response.optString("accountId") == accountId &&
+            response.optString("openingBalanceStatus") == "PENDING_ADMIN") {
+            "FINANCIAL_ACCOUNT_CREATE_RESPONSE_INVALID"
+        }
+        return accountId
+    }
+
+    suspend fun setFinancialAccountOpeningBalance(
+        accountId: String, storeId: String, amountMga: Long, reason: String, idempotencyKey: String, expectedVersion: Int,
+    ) {
+        require(accountId.isCanonicalUuid() && storeId.matches(Regex("A[1-5]"))) { "FINANCIAL_ACCOUNT_ID_INVALID" }
+        require(amountMga in 0..9_007_199_254_740_991L) { "FINANCIAL_ACCOUNT_OPENING_AMOUNT_INVALID" }
+        require(reason.isNotBlank() && reason.length <= 500 && idempotencyKey.isCanonicalUuid()) {
+            "FINANCIAL_ACCOUNT_OPENING_INPUT_INVALID"
+        }
+        val response = post("/v1/finance/accounts/opening-balance", JSONObject()
+            .put("accountId", accountId).put("storeId", storeId).put("amountMga", amountMga)
+            .put("reason", reason.trim()).put("idempotencyKey", idempotencyKey).put("expectedVersion", expectedVersion))
+        require(response.optString("status") == "SET" && response.optLong("amountMga", -1) == amountMga) {
+            "FINANCIAL_ACCOUNT_OPENING_RESPONSE_INVALID"
+        }
+    }
+
+    suspend fun correctFinancialAccountOpening(
+        accountId: String, storeId: String, deltaMga: Long, reason: String, idempotencyKey: String, expectedVersion: Int,
+    ) {
+        require(accountId.isCanonicalUuid() && storeId.matches(Regex("A[1-5]"))) { "FINANCIAL_ACCOUNT_ID_INVALID" }
+        require(deltaMga != 0L && kotlin.math.abs(deltaMga) <= 9_007_199_254_740_991L) {
+            "FINANCIAL_ACCOUNT_OPENING_CORRECTION_AMOUNT_INVALID"
+        }
+        require(reason.isNotBlank() && reason.length <= 500 && idempotencyKey.isCanonicalUuid()) {
+            "FINANCIAL_ACCOUNT_OPENING_CORRECTION_INPUT_INVALID"
+        }
+        val response = post("/v1/finance/accounts/opening-correction", JSONObject()
+            .put("accountId", accountId).put("storeId", storeId).put("deltaMga", deltaMga)
+            .put("reason", reason.trim()).put("idempotencyKey", idempotencyKey).put("expectedVersion", expectedVersion))
+        require(response.optString("status") == "APPLIED" && response.optLong("deltaMga", 0) == deltaMga) {
+            "FINANCIAL_ACCOUNT_OPENING_CORRECTION_RESPONSE_INVALID"
+        }
+    }
 
     suspend fun createSupplier(displayName: String, phone: String, address: String, notes: String, idempotencyKey: String): String {
         require(displayName.trim().isNotEmpty() && displayName.trim().length <= 160) { "SUPPLIER_NAME_INVALID" }
@@ -474,6 +534,10 @@ class WorkerFinanceRepository(
                 accountName = row.getString("account_name"),
                 status = row.getString("status"),
                 balanceMga = safeMga(row, "balance_mga", allowNegative = true),
+                openingBalanceStatus = row.optString("opening_balance_status", "PENDING_ADMIN"),
+                openingBalanceMga = safeMga(row, "opening_balance_mga"),
+                openingBalanceReason = row.optString("opening_balance_reason", ""),
+                version = row.optInt("version", 1),
             )
         }
     }
