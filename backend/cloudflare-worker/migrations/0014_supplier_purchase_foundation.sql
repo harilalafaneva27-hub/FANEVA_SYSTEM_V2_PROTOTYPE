@@ -153,3 +153,19 @@ CREATE TRIGGER IF NOT EXISTS trg_purchase_line_immutable_delete
 BEFORE DELETE ON business_purchase_lines
 FOR EACH ROW
 BEGIN SELECT RAISE(ABORT,'PURCHASE_LINE_DELETE_REQUIRES_CONTROLLED_WORKFLOW'); END;
+
+CREATE TRIGGER IF NOT EXISTS trg_purchase_supplier_active
+BEFORE INSERT ON business_purchases
+FOR EACH ROW
+WHEN NOT EXISTS (
+  SELECT 1 FROM business_suppliers s WHERE s.supplier_id=NEW.supplier_id AND s.status='ACTIVE'
+)
+BEGIN SELECT RAISE(ABORT,'PURCHASE_SUPPLIER_INACTIVE'); END;
+
+CREATE TRIGGER IF NOT EXISTS trg_purchase_line_product_active
+BEFORE INSERT ON business_purchase_lines
+FOR EACH ROW
+WHEN NOT EXISTS (
+  SELECT 1 FROM business_products p WHERE p.product_id=NEW.product_id AND p.is_active=1
+)
+BEGIN SELECT RAISE(ABORT,'PURCHASE_PRODUCT_INACTIVE'); END;
