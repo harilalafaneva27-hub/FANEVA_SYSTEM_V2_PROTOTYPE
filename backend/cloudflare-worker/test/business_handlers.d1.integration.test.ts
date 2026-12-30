@@ -2,7 +2,7 @@ import { env } from "cloudflare:workers";
 import { beforeAll, describe, expect, it } from "vitest";
 import { applyBusinessSale } from "../src/business_transactions";
 import { applyBusinessDebtPayment, applyBusinessTransfer } from "../src/business_transfer_debt";
-import { manageFinancialAccount, readFinancialAccounts, transferFinancialAccount, syncBootstrap, syncPull, syncPush } from "../src/sync";
+import { manageFinancialAccount, openScheduledDailyFinancialSessions, readFinancialAccounts, transferFinancialAccount, syncBootstrap, syncPull, syncPush } from "../src/sync";
 import { canonicalRequest, sha256Hex } from "../src/crypto";
 import worker from "../src/index";
 import type { BusinessMutationInput, BusinessSession } from "../src/business_handlers";
@@ -1996,6 +1996,25 @@ describe("signed mutation readback authorization and disclosure", () => {
     const balance=await db.prepare("SELECT balance_mga FROM financial_account_balances WHERE account_id=?1")
       .bind(accountId).first<{balance_mga:number}>();
     expect(balance?.balance_mga).toBe(50);
+  });
+
+  it("scheduled midnight opening is idempotent and records SYSTEM_CRON provenance", async () => {
+    const admin=await signedPrincipal("ADMIN",["A1"]);
+    const accountId=uuid();
+    await db.prepare(`INSERT INTO financial_accounts
+      (account_id,store_id,account_type,account_name,status,created_by,created_at,updated_at,version)
+      VALUES(?1,'A1','CASH','Scheduled opening test','ACTIVE',?2,?3,?3,1)`)
+      .bind(accountId,admin.principalId,now).run();
+    const first=await openScheduledDailyFinancialSessions({DB:db} as never);
+    const daily=first.sessions.find(x=>x.account_id===accountId);
+    expect(daily).toBeDefined();
+    expect(daily?.opening_status).toBe("PENDING_GERANT_CONFIRMATION");
+    const second=await openScheduledDailyFinancialSessions({DB:db} as never);
+    expect(second.sessions.filter(x=>x.account_id===accountId)).toHaveLength(1);
+    const events=await db.prepare(`SELECT metadata_json FROM financial_daily_session_events
+      WHERE session_id=?1 AND event_type='OPENED'`).bind(daily?.session_id).all<{metadata_json:string}>();
+    expect(events.results).toHaveLength(1);
+    expect(JSON.parse(events.results?.[0].metadata_json ?? "{}")).toMatchObject({actorType:"SCHEDULED_CRON"});
   });
 
 });

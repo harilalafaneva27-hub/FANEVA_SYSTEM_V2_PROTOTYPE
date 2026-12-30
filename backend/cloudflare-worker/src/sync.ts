@@ -1013,17 +1013,22 @@ async function dailyScope(request: Request, env: SyncEnv): Promise<SessionContex
   return session;
 }
 /** Open today's account sessions idempotently, with the ledger as balance authority. */
-export async function openDailyFinancialSessions(request: Request, env: SyncEnv): Promise<Response> {
-  const session = await dailyScope(request, env);
-  if (isResponse(session)) return session;
-  let input: unknown;
-  try { input = await request.json(); } catch { return json({ error: "REQUEST_INVALID" }, 400); }
-  if (!object(input) || Object.keys(input).some(k => k !== "storeId") ||
-      (input.storeId !== undefined && (typeof input.storeId !== "string" || !STORE_IDS.has(input.storeId))))
-    return json({ error: "FINANCIAL_DAILY_QUERY_INVALID" }, 400);
-  const stores = input.storeId === undefined ? session.storeIds :
-    session.storeIds.includes(input.storeId as string) ? [input.storeId as string] : [];
-  if (!stores.length) return json({ error: "STORE_ACCESS_DENIED" }, 403);
+type DailyOpeningResult = {
+  protocolVersion: 1;
+  businessDate: string;
+  timezone: string;
+  sessions: DailySessionRow[];
+  reopenRequests: Record<string, unknown>[];
+  blockedAccounts: Array<{accountId:string;storeId:string;reason:string}>;
+  storeIds: string[];
+};
+
+async function openDailySessionsForStores(
+  env: SyncEnv,
+  stores: string[],
+  actorPrincipalId: string,
+  actorType: "AUTHENTICATED_GERANT" | "SCHEDULED_CRON",
+): Promise<DailyOpeningResult> {
   const day = madagascarDay();
   const yesterday = previousBusinessDate(day.date);
   const accounts = await env.DB.prepare(`SELECT account_id,store_id FROM financial_accounts
@@ -1033,7 +1038,9 @@ export async function openDailyFinancialSessions(request: Request, env: SyncEnv)
   const blocked: Array<{accountId:string;storeId:string;reason:string}> = [];
   for (const account of accounts.results ?? []) {
     const prior = await env.DB.prepare(`SELECT status,counted_balance_mga,opening_status FROM financial_daily_sessions
-      WHERE account_id=?1 AND business_date=?2 AND NOT EXISTS (SELECT 1 FROM financial_daily_sessions child WHERE child.reopened_from_session_id=financial_daily_sessions.session_id) ORDER BY created_at DESC LIMIT 1`).bind(account.account_id,yesterday)
+      WHERE account_id=?1 AND business_date=?2
+        AND NOT EXISTS (SELECT 1 FROM financial_daily_sessions child WHERE child.reopened_from_session_id=financial_daily_sessions.session_id)
+      ORDER BY created_at DESC LIMIT 1`).bind(account.account_id,yesterday)
       .first<{status:string;counted_balance_mga:number|null;opening_status:string}>();
     const anyPrior = await env.DB.prepare(`SELECT business_date FROM financial_daily_sessions
       WHERE account_id=?1 AND business_date<?2 ORDER BY business_date DESC LIMIT 1`)
@@ -1060,17 +1067,19 @@ export async function openDailyFinancialSessions(request: Request, env: SyncEnv)
       continue;
     }
     const sessionId = crypto.randomUUID();
+    const openedAt=Math.floor(Date.now()/1000);
     const inserted = await env.DB.prepare(`INSERT OR IGNORE INTO financial_daily_sessions
       (session_id,store_id,account_id,business_date,timezone,status,opening_balance_mga,
        expected_balance_mga,created_at,updated_at,version)
       VALUES(?1,?2,?3,?4,'Africa/Antananarivo','OPEN',?5,?6,?7,?7,1)`)
-      .bind(sessionId,account.store_id,account.account_id,day.date,opening,expected,Math.floor(Date.now()/1000)).run();
+      .bind(sessionId,account.store_id,account.account_id,day.date,opening,expected,openedAt).run();
     if ((inserted.meta.changes ?? 0) === 1) {
       await env.DB.prepare(`INSERT INTO financial_daily_session_events
         (event_id,session_id,event_type,actor_principal_id,occurred_at,metadata_json)
         VALUES(?1,?2,'OPENED',?3,?4,?5)`)
-        .bind(crypto.randomUUID(),sessionId,session.principalId,Math.floor(Date.now()/1000),
-          JSON.stringify({businessDate:day.date,openingBalanceMga:opening,expectedBalanceMga:expected})).run();
+        .bind(crypto.randomUUID(),sessionId,actorPrincipalId,openedAt,
+          JSON.stringify({businessDate:day.date,openingBalanceMga:opening,expectedBalanceMga:expected,
+            actorType})).run();
     }
   }
   const rows = await env.DB.prepare(`SELECT d.*,a.account_name,a.account_type
@@ -1085,8 +1094,32 @@ export async function openDailyFinancialSessions(request: Request, env: SyncEnv)
     JOIN financial_daily_sessions d ON d.session_id=r.original_session_id
     WHERE r.status='PENDING' AND d.store_id IN (${stores.map(() => "?").join(",")})
     ORDER BY r.created_at,r.request_id`).bind(...stores).all<Record<string,unknown>>();
-  return json({protocolVersion:1,businessDate:day.date,timezone:MADAGASCAR_TZ,
-    sessions:rows.results??[],reopenRequests:reopenRequests.results??[],blockedAccounts:blocked,storeIds:stores});
+  return {protocolVersion:1,businessDate:day.date,timezone:MADAGASCAR_TZ,
+    sessions:rows.results??[],reopenRequests:reopenRequests.results??[],blockedAccounts:blocked,storeIds:stores};
+}
+
+export async function openDailyFinancialSessions(request: Request, env: SyncEnv): Promise<Response> {
+  const session = await dailyScope(request, env);
+  if (isResponse(session)) return session;
+  let input: unknown;
+  try { input = await request.json(); } catch { return json({ error: "REQUEST_INVALID" }, 400); }
+  if (!object(input) || Object.keys(input).some(k => k !== "storeId") ||
+      (input.storeId !== undefined && (typeof input.storeId !== "string" || !STORE_IDS.has(input.storeId))))
+    return json({ error: "FINANCIAL_DAILY_QUERY_INVALID" }, 400);
+  const stores = input.storeId === undefined ? session.storeIds :
+    session.storeIds.includes(input.storeId as string) ? [input.storeId as string] : [];
+  if (!stores.length) return json({ error: "STORE_ACCESS_DENIED" }, 403);
+  const result=await openDailySessionsForStores(env,stores,session.principalId,"AUTHENTICATED_GERANT");
+  return json(result);
+}
+
+/** Called only by the Cloudflare Cron Trigger at 00:00 Madagascar time (21:00 UTC). */
+export async function openScheduledDailyFinancialSessions(env: SyncEnv): Promise<DailyOpeningResult> {
+  const systemActor=await env.DB.prepare(`SELECT principal_id FROM auth_principals
+    WHERE role='ADMIN' AND status='ACTIVE' ORDER BY created_at,principal_id LIMIT 1`)
+    .first<{principal_id:string}>();
+  if(!systemActor) throw new Error("DAILY_OPENING_ADMIN_ACTOR_NOT_AVAILABLE");
+  return openDailySessionsForStores(env,[...STORE_IDS],systemActor.principal_id,"SCHEDULED_CRON");
 }
 
 /** GERANT submits counted cash; expected and difference are recalculated by D1 Worker. */
