@@ -384,6 +384,25 @@ must_reject(
                113,'admin_test',113)"""
 )
 
+# Cash-account transfers require an in-store source debit before the matching credit.
+db.execute(
+    """INSERT INTO financial_transactions
+       (transaction_id,store_id,account_id,transaction_type,direction,amount_mga,
+        payment_method,payment_category,source_type,source_id,idempotency_key,
+        description,status,occurred_at,created_by,created_at)
+       VALUES ('ft_transfer_out','A1','fa_bank_a1','TRANSFER_OUT','OUTFLOW',500,
+               'BANK','BANK','ACCOUNT_TRANSFER','transfer_test','transfer_test:OUT',
+               'Test transfer','CONFIRMED',114,'admin_test',114)"""
+)
+db.execute(
+    """INSERT INTO financial_transactions
+       (transaction_id,store_id,account_id,transaction_type,direction,amount_mga,
+        payment_method,payment_category,source_type,source_id,idempotency_key,
+        description,status,occurred_at,created_by,created_at)
+       VALUES ('ft_transfer_in','A1','fa_cash_a1','TRANSFER_IN','INFLOW',500,
+               'CASH','CASH','ACCOUNT_TRANSFER','transfer_test','transfer_test:IN',
+               'Test transfer','CONFIRMED',114,'admin_test',114)"""
+) if db.execute("SELECT 1 FROM financial_accounts WHERE account_id='fa_cash_a1'").fetchone() else None
 # The idempotency ledger is unique per principal + device + caller key.
 db.execute(
     """INSERT INTO sync_mutations
