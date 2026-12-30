@@ -553,6 +553,23 @@ must_reject("DELETE FROM business_supplier_payments WHERE payment_id='supplier_p
 must_reject("UPDATE business_purchases SET total_mga=900 WHERE purchase_id='purchase_test'")
 must_reject("DELETE FROM business_purchases WHERE purchase_id='purchase_test'")
 
+db.execute("UPDATE business_stock SET quantity=2147483647 WHERE store_id='A1' AND product_id='prd_server_1'")
+db.execute(
+    """INSERT INTO business_purchases
+       (purchase_id,purchase_number,store_id,supplier_id,total_mga,status,idempotency_key,actor_principal_id,created_at)
+       VALUES ('purchase_overflow','ACH-TEST-OVERFLOW','A1','supplier_test',500,'RECEIVED','purchase-overflow-idem','admin_test',122)"""
+)
+db.execute(
+    """INSERT INTO business_purchase_lines
+       (purchase_line_id,purchase_id,product_id,product_code_snapshot,product_name_snapshot,quantity,unit_cost_mga,line_total_mga)
+       VALUES ('purchase_line_overflow','purchase_overflow','prd_server_1','CODE-1','Produit test',1,500,500)"""
+)
+must_reject(
+    """INSERT INTO business_stock_movements
+       (movement_id,store_id,product_id,movement_type,quantity_delta,reference_id,actor_principal_id,created_at)
+       VALUES ('purchase_receipt_overflow','A1','prd_server_1','RECEIPT',1,'purchase_overflow','admin_test',122)"""
+)
+
 # The idempotency ledger is unique per principal + device + caller key.
 db.execute(
     """INSERT INTO sync_mutations
