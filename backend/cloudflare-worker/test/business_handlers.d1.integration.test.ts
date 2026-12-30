@@ -684,7 +684,7 @@ describe("D1-backed authoritative business handlers", () => {
       .bind(f.customerId).first()).toEqual({debt:2000});
   });
 
-  it("allows ADMIN debt payment and rejects GERANT/VENDEUR under admin_only policy", async () => {
+  it("allows ADMIN and authorized GERANT debt payments, while denying VENDEUR and out-of-scope GERANT", async () => {
     const admin = await fixture();
     await db.prepare(`INSERT INTO business_customer_ledger
       (ledger_entry_id,customer_id,entry_type,delta_mga,actor_principal_id,created_at,store_id)
@@ -700,14 +700,31 @@ describe("D1-backed authoritative business handlers", () => {
     expect(await db.prepare("SELECT current_debt_mga FROM business_customer_balances WHERE customer_id=?1")
       .bind(admin.customerId).first()).toEqual({ current_debt_mga: 400 });
 
-    for (const role of ["GERANT", "VENDEUR"] as const) {
-      const f = await fixture({ role });
-      const denied = await applyBusinessDebtPayment({ DB: db }, f.session, {
-        ...payment, entityId: uuid(), idempotencyKey: uuid(),
-        payload: { customerId: f.customerId, amountMga: 1, paymentMethod: "CASH" }
-      }, now) as Record<string, unknown>;
-      expect(denied).toMatchObject({ status: "REJECTED", error: "PERMISSION_DENIED" });
-    }
+    const manager = await fixture({ role: "GERANT", stores: ["A1"] });
+    await db.prepare(`INSERT INTO business_customer_ledger
+      (ledger_entry_id,customer_id,entry_type,delta_mga,actor_principal_id,created_at,store_id)
+      VALUES(?1,?2,'CREDIT_SALE',500,?3,?4,'A1')`)
+      .bind(uuid(), manager.customerId, manager.session.principalId, now).run();
+    const managerPayment: BusinessMutationInput = {
+      ...payment, mutationId: uuid(), idempotencyKey: uuid(), entityId: uuid(),
+      payload: { customerId: manager.customerId, amountMga: 200, paymentMethod: "CASH" }
+    };
+    const managerApplied = await applyBusinessDebtPayment({ DB: db }, manager.session, managerPayment, now) as Record<string, unknown>;
+    expect(managerApplied.status).toBe("APPLIED");
+    expect(await db.prepare("SELECT COALESCE(SUM(delta_mga),0) AS debt FROM business_customer_ledger WHERE customer_id=?1 AND store_id='A1'")
+      .bind(manager.customerId).first()).toEqual({ debt: 300 });
+
+    const outOfScope = await applyBusinessDebtPayment({ DB: db }, manager.session, {
+      ...managerPayment, mutationId: uuid(), idempotencyKey: uuid(), entityId: uuid(), storeId: "A2"
+    }, now) as Record<string, unknown>;
+    expect(outOfScope).toMatchObject({ status: "REJECTED", error: "STORE_ACCESS_DENIED" });
+
+    const vendor = await fixture({ role: "VENDEUR", stores: ["A1"] });
+    const denied = await applyBusinessDebtPayment({ DB: db }, vendor.session, {
+      ...payment, mutationId: uuid(), entityId: uuid(), idempotencyKey: uuid(),
+      payload: { customerId: vendor.customerId, amountMga: 1, paymentMethod: "CASH" }
+    }, now) as Record<string, unknown>;
+    expect(denied).toMatchObject({ status: "REJECTED", error: "PERMISSION_DENIED" });
   });
 
   it("keeps unexpected D1 batch failures retryable instead of persisting terminal CONFLICT rows", async () => {
