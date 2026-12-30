@@ -23,6 +23,7 @@ EXPECTED_MIGRATIONS = [
     "0013_cash_flow_expenses.sql",
     "0014_supplier_purchase_foundation.sql",
     "0015_supplier_idempotency.sql",
+    "0016_cash_flow_daily_closing.sql",
 ]
 assert [migration.name for migration in MIGRATIONS] == EXPECTED_MIGRATIONS, (
     "Unexpected D1 migration set"
@@ -47,7 +48,7 @@ required = {
     "business_debt_payments", "business_transfers",
     "business_stock_movements", "business_customer_balances", "business_customer_store_accounts", "business_customer_store_balances",
     "security_audit_head", "security_audit_events", "admin_device_recovery_challenges",
-    "financial_accounts", "financial_transactions", "financial_account_balances", "financial_expenses", "business_suppliers", "business_purchases", "business_purchase_lines", "business_supplier_payments",
+    "financial_accounts", "financial_transactions", "financial_account_balances", "financial_expenses", "business_suppliers", "business_purchases", "business_purchase_lines", "business_supplier_payments", "financial_daily_sessions", "financial_daily_session_events",
 }
 assert required <= tables, f"Missing tables/views: {required - tables}"
 
@@ -574,6 +575,64 @@ must_reject(
     """INSERT INTO business_stock_movements
        (movement_id,store_id,product_id,movement_type,quantity_delta,reference_id,actor_principal_id,created_at)
        VALUES ('purchase_receipt_overflow','A1','prd_server_1','RECEIPT',1,'purchase_overflow','admin_test',122)"""
+)
+
+# Daily cash closing schema constraints and approved-session immutability.
+db.execute(
+    """INSERT INTO financial_daily_sessions
+       (session_id,store_id,account_id,business_date,timezone,status,opening_balance_mga,
+        expected_balance_mga,created_at,updated_at,version)
+       VALUES ('daily_a1_20261230','A1','fa_bank_a1','2026-12-30','Africa/Antananarivo',
+               'OPEN',900,900,130,130,1)"""
+)
+must_reject(
+    """INSERT INTO financial_daily_sessions
+       (session_id,store_id,account_id,business_date,timezone,status,opening_balance_mga,
+        expected_balance_mga,created_at,updated_at,version)
+       VALUES ('daily_duplicate','A1','fa_bank_a1','2026-12-30','Africa/Antananarivo',
+               'OPEN',900,900,130,130,1)"""
+)
+must_reject(
+    """INSERT INTO financial_daily_sessions
+       (session_id,store_id,account_id,business_date,timezone,status,opening_balance_mga,
+        expected_balance_mga,created_at,updated_at,version)
+       VALUES ('daily_cross_store','A2','fa_bank_a1','2026-12-30','Africa/Antananarivo',
+               'OPEN',900,900,130,130,1)"""
+)
+db.execute(
+    """UPDATE financial_daily_sessions
+       SET status='CLOSING_SUBMITTED',counted_balance_mga=900,difference_mga=0,
+           no_movement_confirmed=1,closing_reason='AUCUN_MOUVEMENT',submitted_by='admin_test',
+           submitted_at=131,updated_at=131,version=2
+       WHERE session_id='daily_a1_20261230' AND status='OPEN' AND version=1"""
+)
+assert db.execute("SELECT changes()").fetchone()[0] == 1
+db.execute(
+    """UPDATE financial_daily_sessions
+       SET status='PENDING_ADMIN_VALIDATION',updated_at=132,version=3
+       WHERE session_id='daily_a1_20261230' AND status='CLOSING_SUBMITTED' AND version=2"""
+)
+db.execute(
+    """UPDATE financial_daily_sessions
+       SET status='APPROVED',validated_by='admin_test',validated_at=133,updated_at=133,version=4
+       WHERE session_id='daily_a1_20261230' AND status='PENDING_ADMIN_VALIDATION' AND version=3"""
+)
+must_reject("UPDATE financial_daily_sessions SET counted_balance_mga=901 WHERE session_id='daily_a1_20261230'")
+must_reject("DELETE FROM financial_daily_sessions WHERE session_id='daily_a1_20261230'")
+db.execute(
+    """INSERT INTO financial_daily_session_events
+       (event_id,session_id,event_type,actor_principal_id,occurred_at,metadata_json)
+       VALUES ('daily_evt_1','daily_a1_20261230','OPENED','admin_test',130,'{}')"""
+)
+must_reject("UPDATE financial_daily_session_events SET metadata_json='{}' WHERE event_id='daily_evt_1'")
+must_reject("DELETE FROM financial_daily_session_events WHERE event_id='daily_evt_1'")
+must_reject(
+    """INSERT INTO financial_daily_sessions
+       (session_id,store_id,account_id,business_date,timezone,status,opening_balance_mga,
+        expected_balance_mga,counted_balance_mga,difference_mga,no_movement_confirmed,
+        created_at,updated_at,version)
+       VALUES ('daily_bad_no_move','A1','fa_bank_a1','2026-12-31','Africa/Antananarivo',
+               'CLOSING_SUBMITTED',900,900,900,0,0,134,134,2)"""
 )
 
 # The idempotency ledger is unique per principal + device + caller key.
