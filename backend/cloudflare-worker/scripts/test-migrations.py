@@ -19,7 +19,8 @@ EXPECTED_MIGRATIONS = [
     "0009_sync_mutation_store_scope.sql",
     "0010_admin_device_recovery.sql",
     "0011_cash_flow_foundation.sql",
-    "0012_cash_flow_transfer_guards.sql",\n    "0013_cash_flow_expenses.sql",
+    "0012_cash_flow_transfer_guards.sql",
+    "0013_cash_flow_expenses.sql",
 ]
 assert [migration.name for migration in MIGRATIONS] == EXPECTED_MIGRATIONS, (
     "Unexpected D1 migration set"
