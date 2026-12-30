@@ -15,6 +15,8 @@ on:
       - main
       - feature/product-edit-delete
       - feature/cash-flow-account-admin-management
+      - feature/cash-flow-expense-recording
+      - feature/cash-flow-suppliers-purchases
     paths:
       - "backend/cloudflare-worker/**"
       - ".github/workflows/cloudflare-worker-security-tests.yml"
