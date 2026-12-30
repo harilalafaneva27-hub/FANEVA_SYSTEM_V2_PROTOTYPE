@@ -30,7 +30,7 @@ CREATE TABLE IF NOT EXISTS financial_transactions (
   )),
   direction TEXT NOT NULL CHECK (direction IN ('INFLOW','OUTFLOW')),
   amount_mga INTEGER NOT NULL CHECK (
-    typeof(amount_mga) = 'integer' AND amount_mga BETWEEN 1 AND 9007199254740991
+    typeof(amount_mga) = 'integer' AND amount_mga BETWEEN 0 AND 9007199254740991
   ),
   payment_method TEXT NOT NULL CHECK (payment_method IN (
     'CASH','MVOLA','ORANGE_MONEY','AIRTEL_MONEY','CHEQUE','VIREMENT','BANK','OTHER'
@@ -51,6 +51,7 @@ CREATE TABLE IF NOT EXISTS financial_transactions (
   FOREIGN KEY (account_id, store_id) REFERENCES financial_accounts(account_id, store_id),
   FOREIGN KEY (created_by) REFERENCES auth_principals(principal_id),
   UNIQUE (transaction_type, source_type, source_id),
+  CHECK (transaction_type = 'OPENING_BALANCE' OR amount_mga >= 1),
   CHECK (
     (payment_method = 'CHEQUE' AND payment_category = 'BANK') OR
     (payment_method = 'VIREMENT' AND payment_category = 'BANK') OR
