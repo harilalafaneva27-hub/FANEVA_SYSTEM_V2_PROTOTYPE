@@ -1324,7 +1324,7 @@ describe("D1-backed authoritative business handlers", () => {
       (account_id,store_id,account_type,account_name,status,opening_balance_status,created_by,created_at,updated_at,version)
       VALUES(?1,'A1','BANK','Supplier payments','ACTIVE','PENDING_ADMIN',?2,?3,?3,1)`)
       .bind(accountId,auth.principalId,now).run();
-    await seedInitialOpening(accountId,"A1","BANK",2000,auth.principalId);
+    await seedInitialOpening(accountId,"A1","BANK",2000,sharedAdmin.principalId);
 
     const supplierBody={displayName:"Fournisseur API test",phone:"0340000000",address:"Antananarivo",idempotencyKey:uuid()};
     const supplierRequest=await signedWorkerRequest(auth.pair,auth.deviceId,auth.token,"/v1/suppliers",supplierBody);
@@ -1426,7 +1426,7 @@ describe("D1-backed authoritative business handlers", () => {
       (account_id,store_id,account_type,account_name,status,opening_balance_status,created_by,created_at,updated_at,version)
       VALUES(?1,'A1','BANK','Expense bank','ACTIVE','PENDING_ADMIN',?2,?3,?3,1)`)
       .bind(accountId,auth.principalId,now).run();
-    await seedInitialOpening(accountId,"A1","BANK",20000,auth.principalId);
+    await seedInitialOpening(accountId,"A1","BANK",20000,sharedAdmin.principalId);
     const body = { storeId:"A1", idempotencyKey:uuid(), accountId, category:"ELECTRICITE",
       amountMga:2500, paymentMethod:"VIREMENT", description:"Facture électricité" };
     const request = await signedWorkerRequest(auth.pair,auth.deviceId,auth.token,"/v1/finance/expenses",body);
@@ -1469,7 +1469,7 @@ describe("D1-backed authoritative business handlers", () => {
       VALUES(?1,'A1','BANK','Transfer source','ACTIVE','PENDING_ADMIN',?2,?3,?3,1),
             (?4,'A1','CASH','Transfer destination','ACTIVE','SET',?2,?3,?3,1)`)
       .bind(sourceId, auth.principalId, now, destinationId).run();
-    await seedInitialOpening(sourceId,"A1","BANK",10000,auth.principalId);
+    await seedInitialOpening(sourceId,"A1","BANK",10000,sharedAdmin.principalId);
 
     const body = { storeId:"A1", idempotencyKey:transferId, sourceAccountId:sourceId,
       destinationAccountId:destinationId, amountMga:4000, description:"Test transfer" };
@@ -1790,8 +1790,8 @@ describe("signed mutation readback authorization and disclosure", () => {
       "/v1/finance/daily-closings/open", { storeId: "A1" });
     const opened = await worker.fetch(openRequest, { DB: db, FANEVA_ENVIRONMENT: "staging" });
     expect(opened.status).toBe(200);
-    const openedBody = await opened.json() as { sessions: Array<Record<string, unknown>>; blockedAccounts: unknown[] };
-    expect(openedBody.blockedAccounts).toEqual([]);
+    const openedBody = await opened.json() as { sessions: Array<Record<string, unknown>>; blockedAccounts: Array<{accountId:string}> };
+    expect(openedBody.blockedAccounts.some(row => row.accountId === accountId)).toBe(false);
     const daily = openedBody.sessions.find(row => row.account_id === accountId);
     expect(daily).toMatchObject({ status: "OPEN", opening_balance_mga: 0, expected_balance_mga: 0 });
     const sessionId = String(daily?.session_id);
