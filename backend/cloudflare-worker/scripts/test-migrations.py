@@ -340,6 +340,18 @@ db.execute(
 assert db.execute(
     "SELECT payment_method,payment_category FROM financial_transactions ORDER BY transaction_id"
 ).fetchall() == [('CHEQUE','BANK'),('VIREMENT','BANK')]
+db.execute(
+    """INSERT INTO financial_transactions
+       (transaction_id,store_id,account_id,transaction_type,direction,amount_mga,
+        payment_method,payment_category,source_type,source_id,idempotency_key,
+        description,status,occurred_at,created_by,created_at)
+       VALUES ('ft_zero_opening','A2','fa_cash_a2','OPENING_BALANCE','INFLOW',0,
+               'CASH','CASH','OPENING_BALANCE','opening-a2','idem-ft-zero-opening',
+               'Ouverture initiale à zéro','CONFIRMED',110,'admin_test',110)"""
+)
+assert db.execute(
+    "SELECT balance_mga FROM financial_account_balances WHERE account_id='fa_cash_a2'"
+).fetchone()[0] == 0
 assert db.execute(
     "SELECT balance_mga FROM financial_account_balances WHERE account_id='fa_bank_a1'"
 ).fetchone()[0] == 2000
