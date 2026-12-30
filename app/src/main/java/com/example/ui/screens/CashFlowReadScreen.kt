@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.Card
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -29,6 +30,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import com.example.data.repository.FinanceReadSnapshot
+import com.example.data.repository.DailyClosingSnapshot
 import com.example.data.repository.LocalPurchaseLineInput
 import com.example.data.repository.WorkerFinanceRepository
 import com.example.data.local.entity.ProductEntity
@@ -49,8 +51,12 @@ fun CashFlowReadScreen(
     storeId: String,
     allowedStoreIds: Set<String>,
     modifier: Modifier = Modifier,
+    currentRole: String = "GERANT",
 ) {
     var snapshot by remember { mutableStateOf<FinanceReadSnapshot?>(null) }
+    var dailySnapshot by remember { mutableStateOf<DailyClosingSnapshot?>(null) }
+    var dailyActionMessage by remember { mutableStateOf<String?>(null) }
+    var dailySaving by remember { mutableStateOf(false) }
     var loading by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     var supplierName by remember { mutableStateOf("") }
@@ -104,6 +110,7 @@ fun CashFlowReadScreen(
             error = null
             try {
                 snapshot = repository.readSnapshot(storeId, allowedStoreIds)
+                dailySnapshot = repository.openDailyClosings(storeId)
                 localProducts = repository.loadActiveLocalProducts()
             } catch (failure: Exception) {
                 snapshot = null
@@ -417,6 +424,159 @@ fun CashFlowReadScreen(
                         Text("Total : ${money.format(purchase.totalMga)} MGA")
                         Text("Payé : ${money.format(purchase.paidMga)} MGA")
                         Text("Reste : ${money.format(purchase.outstandingMga)} MGA")
+                    }
+                }
+            }
+        }
+
+        dailySnapshot?.let { daily ->
+            item {
+                Text("Clôture journalière · ${daily.businessDate}", style = MaterialTheme.typography.titleLarge)
+                dailyActionMessage?.let { Text(it, color = MaterialTheme.colorScheme.primary) }
+                if (daily.blockedAccounts.isNotEmpty()) {
+                    Text("Comptes bloqués : clôture du jour précédent non validée ou solde à rapprocher.",
+                        color = MaterialTheme.colorScheme.error)
+                }
+            }
+            if (daily.sessions.isEmpty()) item { Text("Aucune session de clôture disponible pour ce magasin.") }
+            items(daily.sessions, key = { it.sessionId }) { closing ->
+                Card(Modifier.fillMaxWidth()) {
+                    Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(closing.accountName, style = MaterialTheme.typography.titleMedium)
+                        Text("${closing.accountType} · ${closing.status} · ${closing.businessDate}")
+                        Text("Ouverture : ${money.format(closing.openingBalanceMga)} MGA")
+                        Text("Solde attendu serveur : ${money.format(closing.expectedBalanceMga)} MGA")
+                        closing.countedBalanceMga?.let { Text("Solde compté : ${money.format(it)} MGA") }
+                        closing.differenceMga?.let { Text("Écart : ${money.format(it)} MGA") }
+                        if (currentRole == "GERANT" && closing.status == "OPEN") {
+                            var countedText by remember(closing.sessionId) {
+                                mutableStateOf(closing.expectedBalanceMga.coerceAtLeast(0).toString())
+                            }
+                            var noMovement by remember(closing.sessionId) { mutableStateOf(false) }
+                            OutlinedTextField(
+                                value = countedText,
+                                onValueChange = { countedText = it.filter(Char::isDigit) },
+                                label = { Text("Solde réellement compté (MGA)") },
+                                modifier = Modifier.fillMaxWidth(),
+                                singleLine = true,
+                            )
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Start) {
+                                Checkbox(checked = noMovement, onCheckedChange = { noMovement = it })
+                                Text("Aucun mouvement sur ce compte aujourd'hui", modifier = Modifier.padding(top = 12.dp))
+                            }
+                            Button(
+                                enabled = !dailySaving && countedText.toLongOrNull() != null,
+                                onClick = {
+                                    val amount = countedText.toLongOrNull() ?: return@Button
+                                    scope.launch {
+                                        dailySaving = true
+                                        dailyActionMessage = null
+                                        try {
+                                            repository.submitDailyClosing(closing.sessionId, amount, noMovement, closing.version)
+                                            dailyActionMessage = "Clôture envoyée à l'ADMIN pour validation."
+                                            refresh()
+                                        } catch (failure: Exception) {
+                                            dailyActionMessage = failure.message ?: "Échec de la soumission."
+                                        } finally { dailySaving = false }
+                                    }
+                                },
+                            ) { Text(if (dailySaving) "Envoi…" else "Soumettre la clôture") }
+                            Text("Le Worker vérifie le solde et contrôle la confirmation AUCUN_MOUVEMENT.",
+                                style = MaterialTheme.typography.bodySmall)
+                        }
+                        if (currentRole == "ADMIN" && closing.status == "CLOSING_SUBMITTED") {
+                            var rejectReason by remember(closing.sessionId) { mutableStateOf("") }
+                            Button(enabled = !dailySaving, onClick = {
+                                scope.launch {
+                                    dailySaving = true
+                                    dailyActionMessage = null
+                                    try {
+                                        repository.decideDailyClosing(closing.sessionId, "APPROVE", "", closing.version)
+                                        dailyActionMessage = "Clôture approuvée."
+                                        refresh()
+                                    } catch (failure: Exception) {
+                                        dailyActionMessage = failure.message ?: "Approbation impossible."
+                                    } finally { dailySaving = false }
+                                }
+                            }) { Text("Approuver la clôture") }
+                            OutlinedTextField(rejectReason, { rejectReason = it }, label = { Text("Motif du rejet obligatoire") },
+                                modifier = Modifier.fillMaxWidth())
+                            OutlinedButton(enabled = !dailySaving && rejectReason.isNotBlank(), onClick = {
+                                scope.launch {
+                                    dailySaving = true
+                                    dailyActionMessage = null
+                                    try {
+                                        repository.decideDailyClosing(closing.sessionId, "REJECT", rejectReason, closing.version)
+                                        dailyActionMessage = "Clôture rejetée avec motif."
+                                        refresh()
+                                    } catch (failure: Exception) {
+                                        dailyActionMessage = failure.message ?: "Rejet impossible."
+                                    } finally { dailySaving = false }
+                                }
+                            }) { Text("Rejeter") }
+                        }
+                        if (currentRole == "GERANT" && closing.status == "REJECTED") {
+                            var reopenReason by remember(closing.sessionId) { mutableStateOf("") }
+                            var reopenRequestId by remember(closing.sessionId) { mutableStateOf<String?>(null) }
+                            OutlinedTextField(reopenReason, { reopenReason = it },
+                                label = { Text("Motif de demande de réouverture") }, modifier = Modifier.fillMaxWidth())
+                            OutlinedButton(enabled = !dailySaving && reopenReason.isNotBlank(), onClick = {
+                                val requestId = reopenRequestId ?: UUID.randomUUID().toString()
+                                reopenRequestId = requestId
+                                scope.launch {
+                                    dailySaving = true
+                                    dailyActionMessage = null
+                                    try {
+                                        repository.requestDailyReopen(closing.sessionId, reopenReason, requestId)
+                                        reopenRequestId = null
+                                        dailyActionMessage = "Demande de réouverture envoyée à l'ADMIN."
+                                        refresh()
+                                    } catch (failure: Exception) {
+                                        dailyActionMessage = failure.message ?: "Demande de réouverture impossible."
+                                    } finally { dailySaving = false }
+                                }
+                            }) { Text("Demander une réouverture") }
+                        }
+                    }
+                }
+            }
+            if (currentRole == "ADMIN" && daily.reopenRequests.isNotEmpty()) {
+                item { Text("Demandes de réouverture", style = MaterialTheme.typography.titleMedium) }
+                items(daily.reopenRequests, key = { it.requestId }) { request ->
+                    Card(Modifier.fillMaxWidth()) {
+                        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text("Magasin ${request.storeId} · ${request.businessDate}")
+                            Text("Motif GERANT : ${request.reason}")
+                            var rejectReason by remember(request.requestId) { mutableStateOf("") }
+                            Button(enabled = !dailySaving, onClick = {
+                                scope.launch {
+                                    dailySaving = true
+                                    dailyActionMessage = null
+                                    try {
+                                        repository.decideDailyReopen(request.requestId, "APPROVE")
+                                        dailyActionMessage = "Réouverture approuvée : nouveau dossier créé."
+                                        refresh()
+                                    } catch (failure: Exception) {
+                                        dailyActionMessage = failure.message ?: "Approbation de réouverture impossible."
+                                    } finally { dailySaving = false }
+                                }
+                            }) { Text("Approuver la réouverture") }
+                            OutlinedTextField(rejectReason, { rejectReason = it },
+                                label = { Text("Motif de refus") }, modifier = Modifier.fillMaxWidth())
+                            OutlinedButton(enabled = !dailySaving && rejectReason.isNotBlank(), onClick = {
+                                scope.launch {
+                                    dailySaving = true
+                                    dailyActionMessage = null
+                                    try {
+                                        repository.decideDailyReopen(request.requestId, "REJECT", rejectReason)
+                                        dailyActionMessage = "Demande de réouverture refusée."
+                                        refresh()
+                                    } catch (failure: Exception) {
+                                        dailyActionMessage = failure.message ?: "Refus impossible."
+                                    } finally { dailySaving = false }
+                                }
+                            }) { Text("Refuser la réouverture") }
+                        }
                     }
                 }
             }
