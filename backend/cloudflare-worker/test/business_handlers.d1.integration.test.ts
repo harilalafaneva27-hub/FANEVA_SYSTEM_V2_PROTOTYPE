@@ -1830,4 +1830,51 @@ describe("signed mutation readback authorization and disclosure", () => {
     expect(await denied.json()).toEqual({ error: "PERMISSION_DENIED" });
   });
 
+  it("reopens a rejected daily close only as a new ADMIN-approved linked session", async () => {
+    const manager=await signedPrincipal("GERANT",["A1"]);
+    const admin=await signedPrincipal("ADMIN",["A1"]);
+    const accountId=uuid();
+    await db.prepare(`INSERT INTO financial_accounts
+      (account_id,store_id,account_type,account_name,status,created_by,created_at,updated_at,version)
+      VALUES(?1,'A1','CASH','Reopen daily cash','ACTIVE',?2,?3,?3,1)`)
+      .bind(accountId,manager.principalId,now).run();
+    const openReq=await signedWorkerRequest(manager.pair,manager.deviceId,manager.token,
+      "/v1/finance/daily-closings/open",{storeId:"A1"});
+    const openRes=await worker.fetch(openReq,{DB:db,FANEVA_ENVIRONMENT:"staging"});
+    expect(openRes.status).toBe(200);
+    const openBody=await openRes.json() as {sessions:Array<Record<string,unknown>>};
+    const original=openBody.sessions.find(x=>x.account_id===accountId)!;
+    const originalId=String(original.session_id), version=Number(original.version);
+    const submitReq=await signedWorkerRequest(manager.pair,manager.deviceId,manager.token,
+      "/v1/finance/daily-closings/submit",{sessionId:originalId,countedBalanceMga:0,
+        noMovementConfirmed:true,closingReason:"AUCUN_MOUVEMENT",expectedVersion:version});
+    const submitRes=await worker.fetch(submitReq,{DB:db,FANEVA_ENVIRONMENT:"staging"});
+    expect(submitRes.status).toBe(200);
+    const rejectReq=await signedWorkerRequest(admin.pair,admin.deviceId,admin.token,
+      "/v1/finance/daily-closings/decision",{sessionId:originalId,decision:"REJECT",
+        reason:"Manque de justificatif",expectedVersion:version+1});
+    const rejectRes=await worker.fetch(rejectReq,{DB:db,FANEVA_ENVIRONMENT:"staging"});
+    expect(rejectRes.status).toBe(200);
+    const requestId=uuid();
+    const reopenReq=await signedWorkerRequest(manager.pair,manager.deviceId,manager.token,
+      "/v1/finance/daily-closings/reopen-request",{requestId,sessionId:originalId,
+        reason:"Pièce justificative ajoutée"});
+    const reopenRes=await worker.fetch(reopenReq,{DB:db,FANEVA_ENVIRONMENT:"staging"});
+    expect(reopenRes.status).toBe(201);
+    const approveReq=await signedWorkerRequest(admin.pair,admin.deviceId,admin.token,
+      "/v1/finance/daily-closings/reopen-decision",{requestId,decision:"APPROVE"});
+    const approveRes=await worker.fetch(approveReq,{DB:db,FANEVA_ENVIRONMENT:"staging"});
+    expect(approveRes.status).toBe(200);
+    const approved=await approveRes.json() as {newSessionId:string;status:string};
+    expect(approved.status).toBe("APPROVED");
+    const old=await db.prepare("SELECT status,version FROM financial_daily_sessions WHERE session_id=?1")
+      .bind(originalId).first<{status:string;version:number}>();
+    expect(old).toEqual({status:"REJECTED",version:version+3});
+    const child=await db.prepare("SELECT status,reopened_from_session_id,correction_reason FROM financial_daily_sessions WHERE session_id=?1")
+      .bind(approved.newSessionId).first<{status:string;reopened_from_session_id:string;correction_reason:string}>();
+    expect(child).toEqual({status:"OPEN",reopened_from_session_id:originalId,correction_reason:"Pièce justificative ajoutée"});
+    await expect(db.prepare("UPDATE financial_daily_sessions SET correction_reason='rewrite' WHERE session_id=?1")
+      .bind(originalId).run()).rejects.toThrow(/FINANCIAL_DAILY_SESSION_FINAL_IMMUTABLE/);
+  });
+
 });
