@@ -1797,10 +1797,15 @@ describe("signed mutation readback authorization and disclosure", () => {
     expect(daily).toMatchObject({ status: "OPEN", opening_balance_mga: 0, expected_balance_mga: 0 });
     const sessionId = String(daily?.session_id);
     const version = Number(daily?.version);
+    const openingRequest = await signedWorkerRequest(manager.pair, manager.deviceId, manager.token,
+      "/v1/finance/daily-closings/opening-confirm", { sessionId, countedOpeningBalanceMga: 0, expectedVersion: version });
+    const openingResponse = await worker.fetch(openingRequest, { DB: db, FANEVA_ENVIRONMENT: "staging" });
+    expect(openingResponse.status).toBe(200);
+    expect(await openingResponse.json()).toMatchObject({ status: "CONFIRMED", differenceMga: 0, version: version + 1 });
     const submitRequest = await signedWorkerRequest(manager.pair, manager.deviceId, manager.token,
       "/v1/finance/daily-closings/submit", {
         sessionId, countedBalanceMga: 0, noMovementConfirmed: true,
-        closingReason: "AUCUN_MOUVEMENT", expectedVersion: version
+        closingReason: "AUCUN_MOUVEMENT", expectedVersion: version + 1
       });
     const submitted = await worker.fetch(submitRequest, { DB: db, FANEVA_ENVIRONMENT: "staging" });
     expect(submitted.status).toBe(200);
@@ -1809,11 +1814,11 @@ describe("signed mutation readback authorization and disclosure", () => {
     });
     const decisionRequest = await signedWorkerRequest(admin.pair, admin.deviceId, admin.token,
       "/v1/finance/daily-closings/decision", {
-        sessionId, decision: "APPROVE", expectedVersion: version + 1
+        sessionId, decision: "APPROVE", expectedVersion: version + 2
       });
     const decision = await worker.fetch(decisionRequest, { DB: db, FANEVA_ENVIRONMENT: "staging" });
     expect(decision.status).toBe(200);
-    expect(await decision.json()).toMatchObject({ status: "APPROVED", sessionId, version: version + 3 });
+    expect(await decision.json()).toMatchObject({ status: "APPROVED", sessionId, version: version + 4 });
     const saved = await db.prepare("SELECT status,validated_by FROM financial_daily_sessions WHERE session_id=?1")
       .bind(sessionId).first<{status:string;validated_by:string}>();
     expect(saved).toEqual({ status: "APPROVED", validated_by: admin.principalId });
@@ -1845,14 +1850,18 @@ describe("signed mutation readback authorization and disclosure", () => {
     const openBody=await openRes.json() as {sessions:Array<Record<string,unknown>>};
     const original=openBody.sessions.find(x=>x.account_id===accountId)!;
     const originalId=String(original.session_id), version=Number(original.version);
+    const openingReq=await signedWorkerRequest(manager.pair,manager.deviceId,manager.token,
+      "/v1/finance/daily-closings/opening-confirm",{sessionId:originalId,countedOpeningBalanceMga:0,expectedVersion:version});
+    const openingRes=await worker.fetch(openingReq,{DB:db,FANEVA_ENVIRONMENT:"staging"});
+    expect(openingRes.status).toBe(200);
     const submitReq=await signedWorkerRequest(manager.pair,manager.deviceId,manager.token,
       "/v1/finance/daily-closings/submit",{sessionId:originalId,countedBalanceMga:0,
-        noMovementConfirmed:true,closingReason:"AUCUN_MOUVEMENT",expectedVersion:version});
+        noMovementConfirmed:true,closingReason:"AUCUN_MOUVEMENT",expectedVersion:version+1});
     const submitRes=await worker.fetch(submitReq,{DB:db,FANEVA_ENVIRONMENT:"staging"});
     expect(submitRes.status).toBe(200);
     const rejectReq=await signedWorkerRequest(admin.pair,admin.deviceId,admin.token,
       "/v1/finance/daily-closings/decision",{sessionId:originalId,decision:"REJECT",
-        reason:"Manque de justificatif",expectedVersion:version+1});
+        reason:"Manque de justificatif",expectedVersion:version+2});
     const rejectRes=await worker.fetch(rejectReq,{DB:db,FANEVA_ENVIRONMENT:"staging"});
     expect(rejectRes.status).toBe(200);
     const requestId=uuid();
@@ -1869,7 +1878,7 @@ describe("signed mutation readback authorization and disclosure", () => {
     expect(approved.status).toBe("APPROVED");
     const old=await db.prepare("SELECT status,version FROM financial_daily_sessions WHERE session_id=?1")
       .bind(originalId).first<{status:string;version:number}>();
-    expect(old).toEqual({status:"REJECTED",version:version+3});
+    expect(old).toEqual({status:"REJECTED",version:version+4});
     const child=await db.prepare("SELECT status,reopened_from_session_id,correction_reason FROM financial_daily_sessions WHERE session_id=?1")
       .bind(approved.newSessionId).first<{status:string;reopened_from_session_id:string;correction_reason:string}>();
     expect(child).toEqual({status:"OPEN",reopened_from_session_id:originalId,correction_reason:"Pièce justificative ajoutée"});
@@ -1898,39 +1907,95 @@ describe("signed mutation readback authorization and disclosure", () => {
     const openBody=await openRes.json() as {sessions:Array<Record<string,unknown>>};
     const closing=openBody.sessions.find(x=>x.account_id===accountId)!;
     const sessionId=String(closing.session_id),version=Number(closing.version);
+    const openingReq=await signedWorkerRequest(manager.pair,manager.deviceId,manager.token,
+      "/v1/finance/daily-closings/opening-confirm",{sessionId,countedOpeningBalanceMga:0,expectedVersion:version});
+    const openingRes=await worker.fetch(openingReq,{DB:db,FANEVA_ENVIRONMENT:"staging"});
+    expect(openingRes.status).toBe(200);
     const submitReq=await signedWorkerRequest(manager.pair,manager.deviceId,manager.token,
       "/v1/finance/daily-closings/submit",{sessionId,countedBalanceMga:90,
-        noMovementConfirmed:false,expectedVersion:version});
+        noMovementConfirmed:false,expectedVersion:version+1});
     const submitRes=await worker.fetch(submitReq,{DB:db,FANEVA_ENVIRONMENT:"staging"});
     expect(submitRes.status).toBe(200);
     const preAdjustApprove=await signedWorkerRequest(admin.pair,admin.deviceId,admin.token,
-      "/v1/finance/daily-closings/decision",{sessionId,decision:"APPROVE",expectedVersion:version+1});
+      "/v1/finance/daily-closings/decision",{sessionId,decision:"APPROVE",expectedVersion:version+2});
     const preAdjustResponse=await worker.fetch(preAdjustApprove,{DB:db,FANEVA_ENVIRONMENT:"staging"});
     expect(preAdjustResponse.status).toBe(409);
     expect(await preAdjustResponse.json()).toMatchObject({error:"CASH_ADJUSTMENT_REQUIRED",differenceMga:-10});
     const idempotencyKey=uuid();
     const adjustReq=await signedWorkerRequest(admin.pair,admin.deviceId,admin.token,
       "/v1/finance/daily-closings/adjustment",{sessionId,idempotencyKey,reason:"Ecart caisse vérifié",
-        expectedVersion:version+1});
+        expectedVersion:version+2});
     const adjustRes=await worker.fetch(adjustReq,{DB:db,FANEVA_ENVIRONMENT:"staging"});
     expect(adjustRes.status).toBe(200);
     const adjusted=await adjustRes.json();
-    expect(adjusted).toMatchObject({status:"APPLIED",amountMga:10,direction:"OUTFLOW",version:version+2});
+    expect(adjusted).toMatchObject({status:"APPLIED",amountMga:10,direction:"OUTFLOW",version:version+3});
     const ledger=await db.prepare(`SELECT transaction_type,direction,amount_mga FROM financial_transactions
       WHERE source_type='CASH_ADJUSTMENT' AND source_id=?1`).bind((adjusted as any).adjustmentId)
       .first<{transaction_type:string;direction:string;amount_mga:number}>();
     expect(ledger).toEqual({transaction_type:"CASH_ADJUSTMENT",direction:"OUTFLOW",amount_mga:10});
     const replayReq=await signedWorkerRequest(admin.pair,admin.deviceId,admin.token,
       "/v1/finance/daily-closings/adjustment",{sessionId,idempotencyKey,reason:"Ecart caisse vérifié",
-        expectedVersion:version+1});
+        expectedVersion:version+2});
     const replayRes=await worker.fetch(replayReq,{DB:db,FANEVA_ENVIRONMENT:"staging"});
     expect(replayRes.status).toBe(200);
     expect(await replayRes.json()).toMatchObject({status:"APPLIED",replayed:true});
     const approveReq=await signedWorkerRequest(admin.pair,admin.deviceId,admin.token,
-      "/v1/finance/daily-closings/decision",{sessionId,decision:"APPROVE",expectedVersion:version+2});
+      "/v1/finance/daily-closings/decision",{sessionId,decision:"APPROVE",expectedVersion:version+3});
     const approveRes=await worker.fetch(approveReq,{DB:db,FANEVA_ENVIRONMENT:"staging"});
     expect(approveRes.status).toBe(200);
     expect(await approveRes.json()).toMatchObject({status:"APPROVED"});
+  });
+
+  it("blocks ledger writes until opening confirmation and applies ADMIN opening adjustment", async () => {
+    const manager=await signedPrincipal("GERANT",["A1"]);
+    const admin=await signedPrincipal("ADMIN",["A1"]);
+    const accountId=uuid();
+    await db.prepare(`INSERT INTO financial_accounts
+      (account_id,store_id,account_type,account_name,status,created_by,created_at,updated_at,version)
+      VALUES(?1,'A1','CASH','Opening confirmation test','ACTIVE',?2,?3,?3,1)`)
+      .bind(accountId,manager.principalId,now).run();
+    const openReq=await signedWorkerRequest(manager.pair,manager.deviceId,manager.token,
+      "/v1/finance/daily-closings/open",{storeId:"A1"});
+    const openRes=await worker.fetch(openReq,{DB:db,FANEVA_ENVIRONMENT:"staging"});
+    expect(openRes.status).toBe(200);
+    const opened=await openRes.json() as {sessions:Array<Record<string,unknown>>};
+    const daily=opened.sessions.find(x=>x.account_id===accountId)!;
+    const sessionId=String(daily.session_id),version=Number(daily.version);
+    await expect(db.prepare(`INSERT INTO financial_transactions
+      (transaction_id,store_id,account_id,transaction_type,direction,amount_mga,payment_method,
+       payment_category,source_type,source_id,idempotency_key,description,status,occurred_at,created_by,created_at)
+      VALUES(?1,'A1',?2,'SALE_RECEIPT','INFLOW',1,'CASH','CASH','SALE',?3,?4,
+       'Blocked before opening confirmation','CONFIRMED',?5,?6,?5)`)
+      .bind(uuid(),accountId,uuid(),uuid(),now,manager.principalId).run())
+      .rejects.toThrow(/FINANCIAL_DAILY_SESSION_CLOSED_OR_OPENING_UNCONFIRMED/);
+    const adminCannotConfirm=await signedWorkerRequest(admin.pair,admin.deviceId,admin.token,
+      "/v1/finance/daily-closings/opening-confirm",{sessionId,countedOpeningBalanceMga:50,expectedVersion:version});
+    const adminCannotConfirmRes=await worker.fetch(adminCannotConfirm,{DB:db,FANEVA_ENVIRONMENT:"staging"});
+    expect(adminCannotConfirmRes.status).toBe(403);
+    const confirmReq=await signedWorkerRequest(manager.pair,manager.deviceId,manager.token,
+      "/v1/finance/daily-closings/opening-confirm",{sessionId,countedOpeningBalanceMga:50,expectedVersion:version});
+    const confirmRes=await worker.fetch(confirmReq,{DB:db,FANEVA_ENVIRONMENT:"staging"});
+    expect(confirmRes.status).toBe(200);
+    expect(await confirmRes.json()).toMatchObject({status:"PENDING_ADMIN_VALIDATION",differenceMga:50,version:version+1});
+    const decisionReq=await signedWorkerRequest(admin.pair,admin.deviceId,admin.token,
+      "/v1/finance/daily-closings/opening-decision",{sessionId,decision:"APPROVE",expectedVersion:version+1});
+    const decisionRes=await worker.fetch(decisionReq,{DB:db,FANEVA_ENVIRONMENT:"staging"});
+    expect(decisionRes.status).toBe(200);
+    expect(await decisionRes.json()).toMatchObject({status:"PENDING_CASH_ADJUSTMENT",version:version+2});
+    const idempotencyKey=uuid();
+    const adjustReq=await signedWorkerRequest(admin.pair,admin.deviceId,admin.token,
+      "/v1/finance/daily-closings/opening-adjustment",{sessionId,idempotencyKey,
+        reason:"Ecart à l'ouverture vérifié",expectedVersion:version+2});
+    const adjustRes=await worker.fetch(adjustReq,{DB:db,FANEVA_ENVIRONMENT:"staging"});
+    expect(adjustRes.status).toBe(200);
+    expect(await adjustRes.json()).toMatchObject({status:"APPLIED",amountMga:50,direction:"INFLOW",version:version+3});
+    const saved=await db.prepare(`SELECT opening_status,opening_balance_mga,expected_balance_mga,
+      opening_difference_mga FROM financial_daily_sessions WHERE session_id=?1`)
+      .bind(sessionId).first<Record<string,unknown>>();
+    expect(saved).toEqual({opening_status:"CONFIRMED",opening_balance_mga:50,expected_balance_mga:50,opening_difference_mga:0});
+    const balance=await db.prepare("SELECT balance_mga FROM financial_account_balances WHERE account_id=?1")
+      .bind(accountId).first<{balance_mga:number}>();
+    expect(balance?.balance_mga).toBe(50);
   });
 
 });

@@ -1032,13 +1032,13 @@ export async function openDailyFinancialSessions(request: Request, env: SyncEnv)
     .all<{account_id:string;store_id:string}>();
   const blocked: Array<{accountId:string;storeId:string;reason:string}> = [];
   for (const account of accounts.results ?? []) {
-    const prior = await env.DB.prepare(`SELECT status,counted_balance_mga FROM financial_daily_sessions
+    const prior = await env.DB.prepare(`SELECT status,counted_balance_mga,opening_status FROM financial_daily_sessions
       WHERE account_id=?1 AND business_date=?2 AND NOT EXISTS (SELECT 1 FROM financial_daily_sessions child WHERE child.reopened_from_session_id=financial_daily_sessions.session_id) ORDER BY created_at DESC LIMIT 1`).bind(account.account_id,yesterday)
-      .first<{status:string;counted_balance_mga:number|null}>();
+      .first<{status:string;counted_balance_mga:number|null;opening_status:string}>();
     const anyPrior = await env.DB.prepare(`SELECT business_date FROM financial_daily_sessions
       WHERE account_id=?1 AND business_date<?2 ORDER BY business_date DESC LIMIT 1`)
       .bind(account.account_id,day.date).first<{business_date:string}>();
-    if (anyPrior && (!prior || prior.status !== "APPROVED" || prior.counted_balance_mga === null)) {
+    if (anyPrior && (!prior || prior.status !== "APPROVED" || prior.opening_status !== "CONFIRMED" || prior.counted_balance_mga === null)) {
       blocked.push({accountId:account.account_id,storeId:account.store_id,reason:"PREVIOUS_DAY_NOT_APPROVED"});
       continue;
     }
@@ -1102,12 +1102,13 @@ export async function submitDailyFinancialClosing(request: Request, env: SyncEnv
       (input.closingReason !== undefined && (typeof input.closingReason !== "string" || input.closingReason.length > 500)) ||
       !Number.isSafeInteger(input.expectedVersion) || Number(input.expectedVersion)<1)
     return json({error:"FINANCIAL_DAILY_SUBMISSION_INVALID"},400);
-  const row = await env.DB.prepare(`SELECT store_id,account_id,business_date,status,expected_balance_mga,version
+  const row = await env.DB.prepare(`SELECT store_id,account_id,business_date,status,opening_status,expected_balance_mga,version
     FROM financial_daily_sessions WHERE session_id=?1`).bind(input.sessionId)
-    .first<{store_id:string;account_id:string;business_date:string;status:string;expected_balance_mga:number;version:number}>();
+    .first<{store_id:string;account_id:string;business_date:string;status:string;opening_status:string;expected_balance_mga:number;version:number}>();
   if (!row) return json({error:"FINANCIAL_DAILY_SESSION_NOT_FOUND"},404);
   if (!session.storeIds.includes(row.store_id)) return json({error:"STORE_ACCESS_DENIED"},403);
   if (row.status !== "OPEN") return json({error:"FINANCIAL_DAILY_SESSION_NOT_OPEN"},409);
+  if (row.opening_status !== "CONFIRMED") return json({error:"FINANCIAL_DAILY_OPENING_NOT_CONFIRMED"},409);
   if (row.version !== input.expectedVersion) return json({error:"VERSION_CONFLICT"},409);
   const day = madagascarDay();
   if (row.business_date !== day.date) return json({error:"FINANCIAL_DAILY_DATE_MISMATCH"},409);
@@ -1219,11 +1220,12 @@ export async function requestDailyFinancialReopen(request: Request, env: SyncEnv
      typeof input.sessionId!=="string" || !UUID.test(input.sessionId) ||
      typeof input.reason!=="string" || !input.reason.trim() || input.reason.length>500)
     return json({error:"FINANCIAL_DAILY_REOPEN_REQUEST_INVALID"},400);
-  const original=await env.DB.prepare(`SELECT store_id,status FROM financial_daily_sessions WHERE session_id=?1`)
-    .bind(input.sessionId).first<{store_id:string;status:string}>();
+  const original=await env.DB.prepare(`SELECT store_id,status,opening_status FROM financial_daily_sessions WHERE session_id=?1`)
+    .bind(input.sessionId).first<{store_id:string;status:string;opening_status:string}>();
   if(!original) return json({error:"FINANCIAL_DAILY_SESSION_NOT_FOUND"},404);
   if(!session.storeIds.includes(original.store_id)) return json({error:"STORE_ACCESS_DENIED"},403);
   if(original.status!=="REJECTED") return json({error:"FINANCIAL_DAILY_SESSION_NOT_REJECTED"},409);
+  if(original.opening_status!=="CONFIRMED") return json({error:"FINANCIAL_DAILY_OPENING_NOT_CONFIRMED"},409);
   const now=Math.floor(Date.now()/1000);
   try {
     await env.DB.batch([
@@ -1296,10 +1298,13 @@ export async function decideDailyFinancialReopen(request: Request, env: SyncEnv)
   await env.DB.batch([
     env.DB.prepare(`INSERT INTO financial_daily_sessions
       (session_id,store_id,account_id,business_date,timezone,status,opening_balance_mga,
-       expected_balance_mga,correction_reason,reopened_from_session_id,created_at,updated_at,version)
+       expected_balance_mga,correction_reason,reopened_from_session_id,opening_status,
+       opening_counted_balance_mga,opening_difference_mga,opening_confirmed_by,opening_confirmed_at,
+       created_at,updated_at,version)
       SELECT ?1,store_id,account_id,business_date,'Africa/Antananarivo','OPEN',
-       opening_balance_mga,?2,?3,session_id,?4,?4,1
-      FROM financial_daily_sessions WHERE session_id=?5 AND status='REJECTED'`)
+       opening_balance_mga,?2,?3,session_id,'CONFIRMED',opening_counted_balance_mga,0,
+       opening_confirmed_by,opening_confirmed_at,?4,?4,1
+      FROM financial_daily_sessions WHERE session_id=?5 AND status='REJECTED' AND opening_status='CONFIRMED'`)
       .bind(newSessionId,balance.balance_mga,pending.reason,now,pending.original_session_id),
     env.DB.prepare(`UPDATE financial_daily_reopen_requests
       SET status='APPROVED',decided_by=?1,decided_at=?2,new_session_id=?3
@@ -1333,11 +1338,11 @@ export async function recordDailyCashAdjustment(request: Request, env: SyncEnv):
      !Number.isSafeInteger(input.expectedVersion) || Number(input.expectedVersion)<2)
     return json({error:"FINANCIAL_CASH_ADJUSTMENT_INVALID"},400);
 
-  const replay=await env.DB.prepare(`SELECT adjustment_id,session_id,amount_mga,direction,reason
+  const replay=await env.DB.prepare(`SELECT adjustment_id,session_id,adjustment_phase,amount_mga,direction,reason
     FROM financial_cash_adjustments WHERE idempotency_key=?1`)
-    .bind(input.idempotencyKey).first<{adjustment_id:string;session_id:string;amount_mga:number;direction:string;reason:string}>();
+    .bind(input.idempotencyKey).first<{adjustment_id:string;session_id:string;adjustment_phase:string;amount_mga:number;direction:string;reason:string}>();
   if(replay) {
-    if(replay.session_id!==input.sessionId || replay.reason!==input.reason.trim())
+    if(replay.session_id!==input.sessionId || replay.adjustment_phase!=="CLOSING" || replay.reason!==input.reason.trim())
       return json({error:"IDEMPOTENCY_KEY_REUSED"},409);
     return json({status:"APPLIED",adjustmentId:replay.adjustment_id,replayed:true,
       amountMga:replay.amount_mga,direction:replay.direction});
@@ -1367,9 +1372,9 @@ export async function recordDailyCashAdjustment(request: Request, env: SyncEnv):
   try {
     await env.DB.batch([
       env.DB.prepare(`INSERT INTO financial_cash_adjustments
-        (adjustment_id,session_id,store_id,account_id,difference_mga,amount_mga,direction,
+        (adjustment_id,session_id,adjustment_phase,store_id,account_id,difference_mga,amount_mga,direction,
          reason,expected_session_version,idempotency_key,created_by,created_at)
-        VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12)`)
+        VALUES(?1,?2,'CLOSING',?3,?4,?5,?6,?7,?8,?9,?10,?11,?12)`)
         .bind(adjustmentId,input.sessionId,row.store_id,row.account_id,difference,amount,direction,
           input.reason.trim(),input.expectedVersion,input.idempotencyKey,session.principalId,now),
       env.DB.prepare(`INSERT INTO financial_transactions
@@ -1394,10 +1399,10 @@ export async function recordDailyCashAdjustment(request: Request, env: SyncEnv):
           input.sessionId,Number(input.expectedVersion)+1)
     ]);
   } catch {
-    const existing=await env.DB.prepare(`SELECT adjustment_id,session_id,amount_mga,direction,reason
+    const existing=await env.DB.prepare(`SELECT adjustment_id,session_id,adjustment_phase,amount_mga,direction,reason
       FROM financial_cash_adjustments WHERE idempotency_key=?1`)
-      .bind(input.idempotencyKey).first<{adjustment_id:string;session_id:string;amount_mga:number;direction:string;reason:string}>();
-    if(existing && existing.session_id===input.sessionId && existing.reason===input.reason.trim())
+      .bind(input.idempotencyKey).first<{adjustment_id:string;session_id:string;adjustment_phase:string;amount_mga:number;direction:string;reason:string}>();
+    if(existing && existing.session_id===input.sessionId && existing.adjustment_phase==="CLOSING" && existing.reason===input.reason.trim())
       return json({status:"APPLIED",adjustmentId:existing.adjustment_id,replayed:true,
         amountMga:existing.amount_mga,direction:existing.direction});
     return json({error:"FINANCIAL_CASH_ADJUSTMENT_CONFLICT"},409);
@@ -1406,5 +1411,184 @@ export async function recordDailyCashAdjustment(request: Request, env: SyncEnv):
     .bind(input.sessionId).first<{status:string;version:number;difference_mga:number}>();
   if(!saved || saved.status!=="CLOSING_SUBMITTED" || saved.version!==Number(input.expectedVersion)+1 || saved.difference_mga!==0)
     return json({error:"FINANCIAL_CASH_ADJUSTMENT_READBACK_FAILED"},409);
+  return json({status:"APPLIED",adjustmentId,amountMga:amount,direction,version:saved.version});
+}
+
+
+/** GERANT confirms the actual opening balance before any account movement is accepted. */
+export async function confirmDailyFinancialOpening(request: Request, env: SyncEnv): Promise<Response> {
+  const session=await dailyScope(request,env);
+  if(isResponse(session)) return session;
+  if(session.role!=="GERANT") return json({error:"GERANT_REQUIRED"},403);
+  let input:unknown;
+  try { input=await request.json(); } catch { return json({error:"REQUEST_INVALID"},400); }
+  if(!object(input) || Object.keys(input).some(k=>!["sessionId","countedOpeningBalanceMga","expectedVersion"].includes(k)) ||
+     typeof input.sessionId!=="string" || !UUID.test(input.sessionId) ||
+     !isMGA(input.countedOpeningBalanceMga) ||
+     !Number.isSafeInteger(input.expectedVersion) || Number(input.expectedVersion)<1)
+    return json({error:"FINANCIAL_DAILY_OPENING_CONFIRMATION_INVALID"},400);
+  const row=await env.DB.prepare(`SELECT store_id,status,opening_status,opening_balance_mga,version
+    FROM financial_daily_sessions WHERE session_id=?1`)
+    .bind(input.sessionId).first<{store_id:string;status:string;opening_status:string;opening_balance_mga:number;version:number}>();
+  if(!row) return json({error:"FINANCIAL_DAILY_SESSION_NOT_FOUND"},404);
+  if(!session.storeIds.includes(row.store_id)) return json({error:"STORE_ACCESS_DENIED"},403);
+  if(row.status!=="OPEN" || !["PENDING_GERANT_CONFIRMATION","REJECTED"].includes(row.opening_status))
+    return json({error:"FINANCIAL_DAILY_OPENING_NOT_CONFIRMABLE"},409);
+  if(row.version!==input.expectedVersion) return json({error:"VERSION_CONFLICT"},409);
+  const difference=Number(input.countedOpeningBalanceMga)-Number(row.opening_balance_mga);
+  if(!Number.isSafeInteger(difference)) return json({error:"FINANCIAL_DAILY_OPENING_AMOUNT_INVALID"},400);
+  const next=difference===0?"CONFIRMED":"PENDING_ADMIN_VALIDATION";
+  const now=Math.floor(Date.now()/1000);
+  await env.DB.batch([
+    env.DB.prepare(`UPDATE financial_daily_sessions SET opening_status=?1,
+      opening_counted_balance_mga=?2,opening_difference_mga=?3,opening_confirmed_by=?4,
+      opening_confirmed_at=?5,opening_rejection_reason='',opening_validated_by=NULL,
+      opening_validated_at=NULL,updated_at=?5,version=version+1
+      WHERE session_id=?6 AND status='OPEN' AND opening_status=?7 AND version=?8`)
+      .bind(next,input.countedOpeningBalanceMga,difference,session.principalId,now,
+        input.sessionId,row.opening_status,input.expectedVersion),
+    env.DB.prepare(`INSERT INTO financial_daily_session_events
+      (event_id,session_id,event_type,actor_principal_id,occurred_at,metadata_json)
+      SELECT ?1,session_id,?2,?3,?4,?5 FROM financial_daily_sessions
+      WHERE session_id=?6 AND opening_status=?7 AND version=?8`)
+      .bind(crypto.randomUUID(),next==="CONFIRMED"?"OPENING_CONFIRMED":"OPENING_DISCREPANCY_REPORTED",
+        session.principalId,now,JSON.stringify({countedOpeningBalanceMga:input.countedOpeningBalanceMga,
+          expectedOpeningBalanceMga:row.opening_balance_mga,differenceMga:difference}),
+        input.sessionId,next,Number(input.expectedVersion)+1)
+  ]);
+  const saved=await env.DB.prepare("SELECT opening_status,opening_difference_mga,version FROM financial_daily_sessions WHERE session_id=?1")
+    .bind(input.sessionId).first<{opening_status:string;opening_difference_mga:number;version:number}>();
+  if(!saved || saved.opening_status!==next || saved.version!==Number(input.expectedVersion)+1)
+    return json({error:"VERSION_CONFLICT"},409);
+  return json({status:next,sessionId:input.sessionId,differenceMga:saved.opening_difference_mga,version:saved.version});
+}
+
+/** ADMIN approves an opening discrepancy for a mandatory signed cash adjustment, or rejects it. */
+export async function decideDailyFinancialOpening(request: Request, env: SyncEnv): Promise<Response> {
+  const session=await dailyScope(request,env);
+  if(isResponse(session)) return session;
+  if(session.role!=="ADMIN") return json({error:"ADMIN_REQUIRED"},403);
+  let input:unknown;
+  try { input=await request.json(); } catch { return json({error:"REQUEST_INVALID"},400); }
+  if(!object(input) || Object.keys(input).some(k=>!["sessionId","decision","reason","expectedVersion"].includes(k)) ||
+     typeof input.sessionId!=="string" || !UUID.test(input.sessionId) ||
+     !["APPROVE","REJECT"].includes(String(input.decision)) ||
+     (input.reason!==undefined && (typeof input.reason!=="string" || input.reason.length>500)) ||
+     (input.decision==="REJECT" && (typeof input.reason!=="string" || !input.reason.trim())) ||
+     !Number.isSafeInteger(input.expectedVersion) || Number(input.expectedVersion)<2)
+    return json({error:"FINANCIAL_DAILY_OPENING_DECISION_INVALID"},400);
+  const row=await env.DB.prepare(`SELECT store_id,opening_status,opening_difference_mga,version
+    FROM financial_daily_sessions WHERE session_id=?1`)
+    .bind(input.sessionId).first<{store_id:string;opening_status:string;opening_difference_mga:number|null;version:number}>();
+  if(!row) return json({error:"FINANCIAL_DAILY_SESSION_NOT_FOUND"},404);
+  if(!session.storeIds.includes(row.store_id)) return json({error:"STORE_ACCESS_DENIED"},403);
+  if(row.opening_status!=="PENDING_ADMIN_VALIDATION" || row.version!==input.expectedVersion)
+    return json({error:"VERSION_CONFLICT"},409);
+  const approve=input.decision==="APPROVE";
+  const status=approve?"PENDING_CASH_ADJUSTMENT":"REJECTED";
+  const event=approve?"OPENING_ADMIN_APPROVED":"OPENING_ADMIN_REJECTED";
+  const now=Math.floor(Date.now()/1000);
+  await env.DB.batch([
+    env.DB.prepare(`UPDATE financial_daily_sessions SET opening_status=?1,opening_validated_by=?2,
+      opening_validated_at=?3,opening_rejection_reason=?4,updated_at=?3,version=version+1
+      WHERE session_id=?5 AND opening_status='PENDING_ADMIN_VALIDATION' AND version=?6`)
+      .bind(status,session.principalId,now,approve?"":String(input.reason??"").trim(),input.sessionId,input.expectedVersion),
+    env.DB.prepare(`INSERT INTO financial_daily_session_events
+      (event_id,session_id,event_type,actor_principal_id,occurred_at,metadata_json)
+      SELECT ?1,session_id,?2,?3,?4,?5 FROM financial_daily_sessions
+      WHERE session_id=?6 AND opening_status=?7 AND version=?8`)
+      .bind(crypto.randomUUID(),event,session.principalId,now,
+        JSON.stringify({reason:typeof input.reason==="string"?input.reason.trim():""}),
+        input.sessionId,status,Number(input.expectedVersion)+1)
+  ]);
+  const saved=await env.DB.prepare("SELECT opening_status,version FROM financial_daily_sessions WHERE session_id=?1")
+    .bind(input.sessionId).first<{opening_status:string;version:number}>();
+  if(!saved || saved.opening_status!==status || saved.version!==Number(input.expectedVersion)+1)
+    return json({error:"VERSION_CONFLICT"},409);
+  return json({status:saved.opening_status,sessionId:input.sessionId,version:saved.version});
+}
+
+/** ADMIN applies the mandatory opening adjustment and unblocks the account only after readback. */
+export async function recordDailyOpeningAdjustment(request: Request, env: SyncEnv): Promise<Response> {
+  const session=await dailyScope(request,env);
+  if(isResponse(session)) return session;
+  if(session.role!=="ADMIN") return json({error:"ADMIN_REQUIRED"},403);
+  let input:unknown;
+  try { input=await request.json(); } catch { return json({error:"REQUEST_INVALID"},400); }
+  if(!object(input) || Object.keys(input).some(k=>!["sessionId","idempotencyKey","reason","expectedVersion"].includes(k)) ||
+     typeof input.sessionId!=="string" || !UUID.test(input.sessionId) ||
+     typeof input.idempotencyKey!=="string" || !UUID.test(input.idempotencyKey) ||
+     typeof input.reason!=="string" || !input.reason.trim() || input.reason.length>500 ||
+     !Number.isSafeInteger(input.expectedVersion) || Number(input.expectedVersion)<2)
+    return json({error:"FINANCIAL_OPENING_ADJUSTMENT_INVALID"},400);
+  const replay=await env.DB.prepare(`SELECT adjustment_id,session_id,adjustment_phase,amount_mga,direction,reason
+    FROM financial_cash_adjustments WHERE idempotency_key=?1`)
+    .bind(input.idempotencyKey).first<{adjustment_id:string;session_id:string;adjustment_phase:string;amount_mga:number;direction:string;reason:string}>();
+  if(replay) {
+    if(replay.session_id!==input.sessionId || replay.adjustment_phase!=="OPENING" || replay.reason!==input.reason.trim())
+      return json({error:"IDEMPOTENCY_KEY_REUSED"},409);
+    return json({status:"APPLIED",adjustmentId:replay.adjustment_id,replayed:true,amountMga:replay.amount_mga,direction:replay.direction});
+  }
+  const row=await env.DB.prepare(`SELECT d.store_id,d.account_id,d.opening_status,d.opening_difference_mga,
+      d.opening_counted_balance_mga,d.version,a.account_type,a.status AS account_status
+    FROM financial_daily_sessions d JOIN financial_accounts a
+      ON a.account_id=d.account_id AND a.store_id=d.store_id WHERE d.session_id=?1`)
+    .bind(input.sessionId).first<{store_id:string;account_id:string;opening_status:string;opening_difference_mga:number|null;
+      opening_counted_balance_mga:number|null;version:number;account_type:string;account_status:string}>();
+  if(!row) return json({error:"FINANCIAL_DAILY_SESSION_NOT_FOUND"},404);
+  if(!session.storeIds.includes(row.store_id)) return json({error:"STORE_ACCESS_DENIED"},403);
+  if(row.opening_status!=="PENDING_CASH_ADJUSTMENT" || row.version!==input.expectedVersion)
+    return json({error:"VERSION_CONFLICT"},409);
+  if(row.account_status!=="ACTIVE") return json({error:"FINANCIAL_ACCOUNT_NOT_ACTIVE"},409);
+  const difference=Number(row.opening_difference_mga);
+  if(!Number.isSafeInteger(difference) || difference===0 || row.opening_counted_balance_mga===null)
+    return json({error:"FINANCIAL_OPENING_ADJUSTMENT_NOT_REQUIRED"},409);
+  const amount=Math.abs(difference),direction=difference>0?"INFLOW":"OUTFLOW";
+  if(!Number.isSafeInteger(amount) || amount<1) return json({error:"FINANCIAL_OPENING_ADJUSTMENT_AMOUNT_INVALID"},400);
+  const adjustmentId=crypto.randomUUID(),transactionId=crypto.randomUUID(),now=Math.floor(Date.now()/1000);
+  const method=row.account_type;
+  try {
+    await env.DB.batch([
+      env.DB.prepare(`INSERT INTO financial_cash_adjustments
+        (adjustment_id,session_id,adjustment_phase,store_id,account_id,difference_mga,amount_mga,direction,
+         reason,expected_session_version,idempotency_key,created_by,created_at)
+        VALUES(?1,?2,'OPENING',?3,?4,?5,?6,?7,?8,?9,?10,?11,?12)`)
+        .bind(adjustmentId,input.sessionId,row.store_id,row.account_id,difference,amount,direction,
+          input.reason.trim(),input.expectedVersion,input.idempotencyKey,session.principalId,now),
+      env.DB.prepare(`INSERT INTO financial_transactions
+        (transaction_id,store_id,account_id,transaction_type,direction,amount_mga,
+         payment_method,payment_category,source_type,source_id,idempotency_key,description,
+         status,occurred_at,created_by,created_at)
+        VALUES(?1,?2,?3,'CASH_ADJUSTMENT',?4,?5,?6,?6,'CASH_ADJUSTMENT',?7,?8,?9,
+         'CONFIRMED',?10,?11,?10)`)
+        .bind(transactionId,row.store_id,row.account_id,direction,amount,method,adjustmentId,
+          input.idempotencyKey,input.reason.trim(),now,session.principalId),
+      env.DB.prepare(`UPDATE financial_daily_sessions SET opening_balance_mga=opening_counted_balance_mga,
+        expected_balance_mga=opening_counted_balance_mga,opening_difference_mga=0,opening_status='CONFIRMED',
+        opening_validated_by=?1,opening_validated_at=?2,updated_at=?2,version=version+1
+        WHERE session_id=?3 AND status='OPEN' AND opening_status='PENDING_CASH_ADJUSTMENT'
+          AND version=?4 AND opening_difference_mga=?5`)
+        .bind(session.principalId,now,input.sessionId,input.expectedVersion,difference),
+      env.DB.prepare(`INSERT INTO financial_daily_session_events
+        (event_id,session_id,event_type,actor_principal_id,occurred_at,metadata_json)
+        SELECT ?1,session_id,'CASH_ADJUSTMENT_APPLIED',?2,?3,?4
+        FROM financial_daily_sessions WHERE session_id=?5 AND opening_status='CONFIRMED'
+          AND version=?6 AND opening_difference_mga=0`)
+        .bind(crypto.randomUUID(),session.principalId,now,
+          JSON.stringify({phase:"OPENING",adjustmentId,amountMga:amount,direction,reason:input.reason.trim()}),
+          input.sessionId,Number(input.expectedVersion)+1)
+    ]);
+  } catch {
+    const existing=await env.DB.prepare(`SELECT adjustment_id,session_id,adjustment_phase,amount_mga,direction,reason
+      FROM financial_cash_adjustments WHERE idempotency_key=?1`)
+      .bind(input.idempotencyKey).first<{adjustment_id:string;session_id:string;adjustment_phase:string;amount_mga:number;direction:string;reason:string}>();
+    if(existing && existing.session_id===input.sessionId && existing.adjustment_phase==="OPENING" && existing.reason===input.reason.trim())
+      return json({status:"APPLIED",adjustmentId:existing.adjustment_id,replayed:true,amountMga:existing.amount_mga,direction:existing.direction});
+    return json({error:"FINANCIAL_OPENING_ADJUSTMENT_CONFLICT"},409);
+  }
+  const saved=await env.DB.prepare("SELECT opening_status,version,opening_difference_mga FROM financial_daily_sessions WHERE session_id=?1")
+    .bind(input.sessionId).first<{opening_status:string;version:number;opening_difference_mga:number}>();
+  if(!saved || saved.opening_status!=="CONFIRMED" || saved.version!==Number(input.expectedVersion)+1 || saved.opening_difference_mga!==0)
+    return json({error:"FINANCIAL_OPENING_ADJUSTMENT_READBACK_FAILED"},409);
   return json({status:"APPLIED",adjustmentId,amountMga:amount,direction,version:saved.version});
 }

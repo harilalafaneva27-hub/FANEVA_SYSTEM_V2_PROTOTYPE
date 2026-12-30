@@ -63,6 +63,9 @@ data class DailyClosingRow(
     val businessDate: String,
     val status: String,
     val openingBalanceMga: Long,
+    val openingStatus: String,
+    val openingCountedBalanceMga: Long?,
+    val openingDifferenceMga: Long?,
     val expectedBalanceMga: Long,
     val countedBalanceMga: Long?,
     val differenceMga: Long?,
@@ -265,6 +268,9 @@ class WorkerFinanceRepository(
                 businessDate = row.getString("business_date"),
                 status = row.getString("status"),
                 openingBalanceMga = safeMga(row, "opening_balance_mga", allowNegative = true),
+                openingStatus = row.optString("opening_status", "PENDING_GERANT_CONFIRMATION"),
+                openingCountedBalanceMga = if (row.isNull("opening_counted_balance_mga")) null else safeMga(row, "opening_counted_balance_mga"),
+                openingDifferenceMga = if (row.isNull("opening_difference_mga")) null else safeMga(row, "opening_difference_mga", allowNegative = true),
                 expectedBalanceMga = safeMga(row, "expected_balance_mga", allowNegative = true),
                 countedBalanceMga = if (row.isNull("counted_balance_mga")) null else safeMga(row, "counted_balance_mga", allowNegative = true),
                 differenceMga = if (row.isNull("difference_mga")) null else safeMga(row, "difference_mga", allowNegative = true),
@@ -294,6 +300,50 @@ class WorkerFinanceRepository(
         val blockedJson = root.optJSONArray("blockedAccounts") ?: JSONArray()
         val blocked = (0 until blockedJson.length()).map { blockedJson.getJSONObject(it).getString("accountId") }
         return DailyClosingSnapshot(root.getString("businessDate"), sessions, requests, blocked)
+    }
+
+
+    suspend fun confirmDailyOpening(sessionId: String, countedOpeningBalanceMga: Long, expectedVersion: Int) {
+        require(sessionId.isCanonicalUuid()) { "FINANCIAL_DAILY_SESSION_ID_INVALID" }
+        require(countedOpeningBalanceMga in 0..9_007_199_254_740_991L) { "FINANCIAL_DAILY_OPENING_COUNT_INVALID" }
+        require(expectedVersion >= 1) { "FINANCIAL_DAILY_VERSION_INVALID" }
+        val response = post("/v1/finance/daily-closings/opening-confirm", JSONObject()
+            .put("sessionId", sessionId)
+            .put("countedOpeningBalanceMga", countedOpeningBalanceMga)
+            .put("expectedVersion", expectedVersion))
+        require(response.optString("status") in setOf("CONFIRMED", "PENDING_ADMIN_VALIDATION")) {
+            "FINANCIAL_DAILY_OPENING_RESPONSE_INVALID"
+        }
+    }
+
+    suspend fun decideDailyOpening(sessionId: String, decision: String, reason: String, expectedVersion: Int) {
+        require(sessionId.isCanonicalUuid()) { "FINANCIAL_DAILY_SESSION_ID_INVALID" }
+        require(decision in setOf("APPROVE", "REJECT")) { "FINANCIAL_DAILY_OPENING_DECISION_INVALID" }
+        require(reason.length <= 500 && (decision != "REJECT" || reason.isNotBlank())) {
+            "FINANCIAL_DAILY_OPENING_REASON_INVALID"
+        }
+        val body = JSONObject().put("sessionId", sessionId).put("decision", decision).put("expectedVersion", expectedVersion)
+        if (reason.isNotBlank()) body.put("reason", reason.trim())
+        val response = post("/v1/finance/daily-closings/opening-decision", body)
+        require(response.optString("status") == if (decision == "APPROVE") "PENDING_CASH_ADJUSTMENT" else "REJECTED") {
+            "FINANCIAL_DAILY_OPENING_DECISION_RESPONSE_INVALID"
+        }
+    }
+
+    suspend fun recordDailyOpeningAdjustment(sessionId: String, idempotencyKey: String, reason: String, expectedVersion: Int) {
+        require(sessionId.isCanonicalUuid() && idempotencyKey.isCanonicalUuid()) {
+            "FINANCIAL_OPENING_ADJUSTMENT_ID_INVALID"
+        }
+        require(reason.isNotBlank() && reason.length <= 500) { "FINANCIAL_OPENING_ADJUSTMENT_REASON_INVALID" }
+        require(expectedVersion >= 2) { "FINANCIAL_OPENING_ADJUSTMENT_VERSION_INVALID" }
+        val response = post("/v1/finance/daily-closings/opening-adjustment", JSONObject()
+            .put("sessionId", sessionId).put("idempotencyKey", idempotencyKey)
+            .put("reason", reason.trim()).put("expectedVersion", expectedVersion))
+        require(response.optString("status") == "APPLIED" &&
+            response.optString("direction") in setOf("INFLOW", "OUTFLOW") &&
+            response.optLong("amountMga", 0) > 0) {
+            "FINANCIAL_OPENING_ADJUSTMENT_RESPONSE_INVALID"
+        }
     }
 
     suspend fun submitDailyClosing(

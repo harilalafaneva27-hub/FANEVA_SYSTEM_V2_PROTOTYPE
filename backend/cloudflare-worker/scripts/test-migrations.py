@@ -25,6 +25,7 @@ EXPECTED_MIGRATIONS = [
     "0015_supplier_idempotency.sql",
     "0016_cash_flow_daily_closing.sql",
     "0017_cash_flow_signed_adjustments.sql",
+    "0018_cash_flow_opening_confirmation.sql",
 ]
 assert [migration.name for migration in MIGRATIONS] == EXPECTED_MIGRATIONS, (
     "Unexpected D1 migration set"
@@ -584,9 +585,10 @@ must_reject(
 db.execute(
     """INSERT INTO financial_daily_sessions
        (session_id,store_id,account_id,business_date,timezone,status,opening_balance_mga,
-        expected_balance_mga,created_at,updated_at,version)
+        expected_balance_mga,opening_status,opening_counted_balance_mga,opening_difference_mga,
+        opening_confirmed_by,opening_confirmed_at,created_at,updated_at,version)
        VALUES ('daily_a1_20261230','A1','fa_bank_a1','2026-12-30','Africa/Antananarivo',
-               'OPEN',900,900,130,130,1)"""
+               'OPEN',900,900,'CONFIRMED',900,0,'admin_test',130,130,130,1)"""
 )
 must_reject(
     """INSERT INTO financial_daily_sessions
@@ -661,9 +663,10 @@ db.execute(
 db.execute(
     """INSERT INTO financial_daily_sessions
        (session_id,store_id,account_id,business_date,timezone,status,opening_balance_mga,
-        expected_balance_mga,created_at,updated_at,version)
+        expected_balance_mga,opening_status,opening_counted_balance_mga,opening_difference_mga,
+        opening_confirmed_by,opening_confirmed_at,created_at,updated_at,version)
        VALUES ('daily_reopen_test','A1','fa_bank_a1','2026-12-31','Africa/Antananarivo',
-               'OPEN',900,900,135,135,1)"""
+               'OPEN',900,900,'CONFIRMED',900,0,'admin_test',135,135,135,1)"""
 )
 db.execute(
     """UPDATE financial_daily_sessions
@@ -695,9 +698,11 @@ db.execute(
 db.execute(
     """INSERT INTO financial_daily_sessions
        (session_id,store_id,account_id,business_date,timezone,status,opening_balance_mga,
-        expected_balance_mga,correction_reason,reopened_from_session_id,created_at,updated_at,version)
+        expected_balance_mga,correction_reason,reopened_from_session_id,opening_status,
+        opening_counted_balance_mga,opening_difference_mga,opening_confirmed_by,opening_confirmed_at,
+        created_at,updated_at,version)
        VALUES ('daily_reopen_child','A1','fa_bank_a1','2026-12-31','Africa/Antananarivo',
-               'OPEN',900,900,'Correction justificative','daily_reopen_test',140,140,1)"""
+               'OPEN',900,900,'Correction justificative','daily_reopen_test','CONFIRMED',900,0,'gerant_test',135,140,140,1)"""
 )
 db.execute(
     """UPDATE financial_daily_reopen_requests
@@ -720,9 +725,9 @@ balance_before_adjustment = db.execute(
 ).fetchone()[0]
 db.execute(
     """INSERT INTO financial_cash_adjustments
-       (adjustment_id,session_id,store_id,account_id,difference_mga,amount_mga,direction,
+       (adjustment_id,session_id,adjustment_phase,store_id,account_id,difference_mga,amount_mga,direction,
         reason,expected_session_version,idempotency_key,created_by,created_at)
-       VALUES ('adjust_out','daily_adjust_out','A1','fa_bank_a1',-150,150,'OUTFLOW',
+       VALUES ('adjust_out','daily_adjust_out','CLOSING','A1','fa_bank_a1',-150,150,'OUTFLOW',
                'Ecart de caisse négatif',2,'adjust_out_key','admin_test',201)"""
 )
 db.execute(
