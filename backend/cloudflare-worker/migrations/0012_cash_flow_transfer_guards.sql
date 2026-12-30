@@ -22,6 +22,7 @@ WHEN NEW.transaction_type = 'TRANSFER_IN'
       AND source.source_type = 'ACCOUNT_TRANSFER'
       AND source.source_id = NEW.source_id
       AND source.store_id = NEW.store_id
+      AND source.account_id <> NEW.account_id
       AND source.amount_mga = NEW.amount_mga
       AND source.status = 'CONFIRMED'
  )
