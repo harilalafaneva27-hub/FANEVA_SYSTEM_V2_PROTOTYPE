@@ -326,8 +326,8 @@ db.execute(
 )
 db.execute(
     """INSERT INTO financial_accounts
-       (account_id,store_id,account_type,account_name,status,created_by,created_at,updated_at)
-       VALUES ('fa_cash_a2','A2','CASH','Caisse A2','ACTIVE','admin_test',110,110)"""
+       (account_id,store_id,account_type,account_name,status,opening_balance_status,created_by,created_at,updated_at)
+       VALUES ('fa_cash_a2','A2','CASH','Caisse A2','ACTIVE','PENDING_ADMIN','admin_test',110,110)"""
 )
 db.execute(
     """INSERT INTO financial_transactions
@@ -350,6 +350,18 @@ db.execute(
 assert db.execute(
     "SELECT payment_method,payment_category FROM financial_transactions ORDER BY transaction_id"
 ).fetchall() == [('CHEQUE','BANK'),('VIREMENT','BANK')]
+db.execute(
+    """INSERT INTO financial_account_openings
+       (opening_id,account_id,store_id,amount_mga,reason,expected_account_version,
+        idempotency_key,created_by,created_at)
+       VALUES ('opening-a2','fa_cash_a2','A2',0,'Ouverture initiale à zéro',1,
+               'idem-ft-zero-opening','admin_test',110)"""
+)
+db.execute(
+    """UPDATE financial_accounts SET opening_balance_status='SET',opening_balance_mga=0,
+       opening_balance_reason='Ouverture initiale à zéro',opening_balance_set_by='admin_test',
+       opening_balance_set_at=110,version=2 WHERE account_id='fa_cash_a2' AND version=1"""
+)
 db.execute(
     """INSERT INTO financial_transactions
        (transaction_id,store_id,account_id,transaction_type,direction,amount_mga,
