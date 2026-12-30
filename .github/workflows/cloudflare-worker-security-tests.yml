@@ -1,4 +1,5 @@
 name: FANEVA V2 Cloudflare Worker Security Tests
+# Cash Flow stacked PR: base branch now opts into this security workflow.
 
 on:
   workflow_call:
