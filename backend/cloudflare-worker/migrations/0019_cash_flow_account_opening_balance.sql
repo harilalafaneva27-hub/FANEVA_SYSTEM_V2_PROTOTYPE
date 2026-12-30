@@ -1,5 +1,5 @@
 -- Cash Flow Complete: ADMIN-only immutable initial account opening and explicit corrections.
-ALTER TABLE financial_accounts ADD COLUMN opening_balance_status TEXT NOT NULL DEFAULT 'PENDING_ADMIN'
+ALTER TABLE financial_accounts ADD COLUMN opening_balance_status TEXT NOT NULL DEFAULT 'SET'
   CHECK (opening_balance_status IN ('PENDING_ADMIN','SET'));
 ALTER TABLE financial_accounts ADD COLUMN opening_balance_mga INTEGER NOT NULL DEFAULT 0
   CHECK (typeof(opening_balance_mga)='integer' AND opening_balance_mga BETWEEN 0 AND 9007199254740991);
