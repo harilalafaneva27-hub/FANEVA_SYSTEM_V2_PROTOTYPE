@@ -172,6 +172,37 @@ class WorkerFinanceRepository(
         return accountId
     }
 
+    suspend fun renameFinancialAccount(accountId: String, storeId: String, accountName: String, expectedVersion: Int) {
+        require(accountId.isCanonicalUuid() && storeId.matches(Regex("A[1-5]"))) {
+            "FINANCIAL_ACCOUNT_ID_INVALID"
+        }
+        require(accountName.trim().isNotEmpty() && accountName.trim().length <= 120 && expectedVersion >= 1) {
+            "FINANCIAL_ACCOUNT_RENAME_INPUT_INVALID"
+        }
+        val response = post("/v1/finance/accounts/manage", JSONObject()
+            .put("action", "RENAME").put("accountId", accountId).put("storeId", storeId)
+            .put("accountName", accountName.trim()).put("expectedVersion", expectedVersion))
+        require(response.optString("status") == "UPDATED" &&
+            response.optString("accountId") == accountId &&
+            response.optInt("version", -1) == expectedVersion + 1) {
+            "FINANCIAL_ACCOUNT_RENAME_RESPONSE_INVALID"
+        }
+    }
+
+    suspend fun deactivateFinancialAccount(accountId: String, storeId: String, expectedVersion: Int) {
+        require(accountId.isCanonicalUuid() && storeId.matches(Regex("A[1-5]")) && expectedVersion >= 1) {
+            "FINANCIAL_ACCOUNT_DEACTIVATE_INPUT_INVALID"
+        }
+        val response = post("/v1/finance/accounts/manage", JSONObject()
+            .put("action", "DEACTIVATE").put("accountId", accountId).put("storeId", storeId)
+            .put("expectedVersion", expectedVersion))
+        require(response.optString("status") == "DEACTIVATED" &&
+            response.optString("accountId") == accountId &&
+            response.optInt("version", -1) == expectedVersion + 1) {
+            "FINANCIAL_ACCOUNT_DEACTIVATE_RESPONSE_INVALID"
+        }
+    }
+
     suspend fun setFinancialAccountOpeningBalance(
         accountId: String, storeId: String, amountMga: Long, reason: String, idempotencyKey: String, expectedVersion: Int,
     ) {
