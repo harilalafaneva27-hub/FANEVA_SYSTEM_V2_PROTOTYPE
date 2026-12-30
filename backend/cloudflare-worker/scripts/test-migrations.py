@@ -44,7 +44,7 @@ required = {
     "business_debt_payments", "business_transfers",
     "business_stock_movements", "business_customer_balances", "business_customer_store_accounts", "business_customer_store_balances",
     "security_audit_head", "security_audit_events", "admin_device_recovery_challenges",
-    "financial_accounts", "financial_transactions", "financial_account_balances",
+    "financial_accounts", "financial_transactions", "financial_account_balances", "financial_expenses",
 }
 assert required <= tables, f"Missing tables/views: {required - tables}"
 
@@ -441,6 +441,48 @@ must_reject(
                'BANK','BANK','ACCOUNT_TRANSFER','transfer_test','transfer_test:IN2',
                115,'admin_test',115)"""
 )
+# Expense source and its single linked financial OUTFLOW are constrained in D1.
+db.execute(
+    """INSERT INTO financial_expenses
+       (expense_id,store_id,account_id,category,amount_mga,payment_method,payment_category,
+        description,idempotency_key,occurred_at,created_by,created_at)
+       VALUES ('expense_test','A1','fa_bank_a1','LOYER',200,'CHEQUE','BANK',
+               'Rent','expense_test',116,'admin_test',116)"""
+)
+db.execute(
+    """INSERT INTO financial_transactions
+       (transaction_id,store_id,account_id,transaction_type,direction,amount_mga,
+        payment_method,payment_category,source_type,source_id,idempotency_key,
+        description,status,occurred_at,created_by,created_at)
+       VALUES ('ft_expense_test','A1','fa_bank_a1','EXPENSE','OUTFLOW',200,
+               'CHEQUE','BANK','EXPENSE','expense_test','expense_test',
+               'Rent','CONFIRMED',116,'admin_test',116)"""
+)
+assert db.execute(
+    "SELECT COUNT(*) FROM financial_transactions WHERE source_type='EXPENSE' AND source_id='expense_test'"
+).fetchone()[0] == 1
+assert db.execute(
+    "SELECT balance_mga FROM financial_account_balances WHERE account_id='fa_bank_a1'"
+).fetchone()[0] == 1300
+must_reject(
+    """INSERT INTO financial_transactions
+       (transaction_id,store_id,account_id,transaction_type,direction,amount_mga,
+        payment_method,payment_category,source_type,source_id,idempotency_key,
+        description,status,occurred_at,created_by,created_at)
+       VALUES ('ft_expense_orphan','A1','fa_bank_a1','EXPENSE','OUTFLOW',50,
+               'BANK','BANK','EXPENSE','missing_expense','orphan_expense',
+               'Orphan','CONFIRMED',117,'admin_test',117)"""
+)
+must_reject("UPDATE financial_expenses SET amount_mga=250 WHERE expense_id='expense_test'")
+must_reject("DELETE FROM financial_expenses WHERE expense_id='expense_test'")
+must_reject(
+    """INSERT INTO financial_expenses
+       (expense_id,store_id,account_id,category,amount_mga,payment_method,payment_category,
+        description,idempotency_key,occurred_at,created_by,created_at)
+       VALUES ('expense_bad_method','A1','fa_bank_a1','LOYER',200,'CASH','CASH',
+               'Invalid account channel','expense_bad_method',117,'admin_test',117)"""
+)
+
 # The idempotency ledger is unique per principal + device + caller key.
 db.execute(
     """INSERT INTO sync_mutations
