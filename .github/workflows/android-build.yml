@@ -14,6 +14,8 @@ on:
       - main
       - feature/cash-flow-android-mutations
       - feature/cash-flow-android-entry-forms
+      - feature/cash-flow-android-purchase-payment
+      - feature/cash-flow-daily-closing
 
 permissions:
   contents: read
