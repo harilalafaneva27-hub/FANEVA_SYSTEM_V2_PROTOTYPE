@@ -18,6 +18,7 @@ on:
       - feature/cash-flow-android-read-integration
       - feature/cash-flow-daily-closing
       - feature/cash-flow-adjustment-ledger
+      - feature/cash-flow-opening-confirmation
     paths:
       - "backend/cloudflare-worker/**"
       - ".github/workflows/cloudflare-worker-security-tests.yml"
