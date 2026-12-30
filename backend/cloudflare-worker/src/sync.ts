@@ -1141,7 +1141,14 @@ export async function submitDailyFinancialClosing(request: Request, env: SyncEnv
       SELECT ?1,session_id,'CLOSING_SUBMITTED',?2,?3,?4 FROM financial_daily_sessions
       WHERE session_id=?5 AND status='CLOSING_SUBMITTED' AND version=?6`)
       .bind(eventId,session.principalId,now,JSON.stringify({countedBalanceMga:input.countedBalanceMga,
-        expectedBalanceMga:expected,differenceMga:difference}),input.sessionId,Number(input.expectedVersion)+1)
+        expectedBalanceMga:expected,differenceMga:difference}),input.sessionId,Number(input.expectedVersion)+1),
+    env.DB.prepare(`INSERT INTO financial_daily_session_events
+      (event_id,session_id,event_type,actor_principal_id,occurred_at,metadata_json)
+      SELECT ?1,session_id,'CASH_ADJUSTMENT_REQUIRED',?2,?3,?4
+      FROM financial_daily_sessions WHERE session_id=?5 AND status='CLOSING_SUBMITTED'
+        AND version=?6 AND difference_mga<>0`)
+      .bind(crypto.randomUUID(),session.principalId,now,JSON.stringify({differenceMga:difference}),
+        input.sessionId,Number(input.expectedVersion)+1)
   ]);
   const saved=await env.DB.prepare(`SELECT status,version,difference_mga FROM financial_daily_sessions WHERE session_id=?1`)
     .bind(input.sessionId).first<{status:string;version:number;difference_mga:number}>();

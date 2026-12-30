@@ -714,6 +714,9 @@ db.execute(
        VALUES ('daily_adjust_out','A1','fa_bank_a1','2027-01-02','Africa/Antananarivo',
                'CLOSING_SUBMITTED',900,900,750,-150,'admin_test',200,199,200,2)"""
 )
+balance_before_adjustment = db.execute(
+    "SELECT balance_mga FROM financial_account_balances WHERE account_id='fa_bank_a1'"
+).fetchone()[0]
 db.execute(
     """INSERT INTO financial_cash_adjustments
        (adjustment_id,session_id,store_id,account_id,difference_mga,amount_mga,direction,
@@ -734,7 +737,7 @@ db.execute(
     """UPDATE financial_daily_sessions SET expected_balance_mga=750,difference_mga=0,version=3
        WHERE session_id='daily_adjust_out' AND status='CLOSING_SUBMITTED' AND version=2"""
 )
-assert db.execute("SELECT balance_mga FROM financial_account_balances WHERE account_id='fa_bank_a1'").fetchone()[0] == 750
+assert db.execute("SELECT balance_mga FROM financial_account_balances WHERE account_id='fa_bank_a1'").fetchone()[0] == balance_before_adjustment - 150
 must_reject(
     """INSERT INTO financial_cash_adjustments
        (adjustment_id,session_id,store_id,account_id,difference_mga,amount_mga,direction,
