@@ -1913,11 +1913,11 @@ describe("signed mutation readback authorization and disclosure", () => {
     expect(openingRes.status).toBe(200);
     const submitReq=await signedWorkerRequest(manager.pair,manager.deviceId,manager.token,
       "/v1/finance/daily-closings/submit",{sessionId,countedBalanceMga:90,
-        noMovementConfirmed:false,expectedVersion:version+1});
+        noMovementConfirmed:false,expectedVersion:version+2});
     const submitRes=await worker.fetch(submitReq,{DB:db,FANEVA_ENVIRONMENT:"staging"});
     expect(submitRes.status).toBe(200);
     const preAdjustApprove=await signedWorkerRequest(admin.pair,admin.deviceId,admin.token,
-      "/v1/finance/daily-closings/decision",{sessionId,decision:"APPROVE",expectedVersion:version+3});
+      "/v1/finance/daily-closings/decision",{sessionId,decision:"APPROVE",expectedVersion:version+2});
     const preAdjustResponse=await worker.fetch(preAdjustApprove,{DB:db,FANEVA_ENVIRONMENT:"staging"});
     expect(preAdjustResponse.status).toBe(409);
     expect(await preAdjustResponse.json()).toMatchObject({error:"CASH_ADJUSTMENT_REQUIRED",differenceMga:-10});
@@ -1940,7 +1940,7 @@ describe("signed mutation readback authorization and disclosure", () => {
     expect(replayRes.status).toBe(200);
     expect(await replayRes.json()).toMatchObject({status:"APPLIED",replayed:true});
     const approveReq=await signedWorkerRequest(admin.pair,admin.deviceId,admin.token,
-      "/v1/finance/daily-closings/decision",{sessionId,decision:"APPROVE",expectedVersion:version+2});
+      "/v1/finance/daily-closings/decision",{sessionId,decision:"APPROVE",expectedVersion:version+3});
     const approveRes=await worker.fetch(approveReq,{DB:db,FANEVA_ENVIRONMENT:"staging"});
     expect(approveRes.status).toBe(200);
     expect(await approveRes.json()).toMatchObject({status:"APPROVED"});
