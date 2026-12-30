@@ -16,6 +16,7 @@ on:
       - feature/cash-flow-android-entry-forms
       - feature/cash-flow-android-purchase-payment
       - feature/cash-flow-daily-closing
+      - feature/cash-flow-adjustment-ledger
 
 permissions:
   contents: read
