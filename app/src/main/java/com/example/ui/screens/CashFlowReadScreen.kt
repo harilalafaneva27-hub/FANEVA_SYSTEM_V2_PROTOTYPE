@@ -444,11 +444,99 @@ fun CashFlowReadScreen(
                     Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         Text(closing.accountName, style = MaterialTheme.typography.titleMedium)
                         Text("${closing.accountType} · ${closing.status} · ${closing.businessDate}")
-                        Text("Ouverture : ${money.format(closing.openingBalanceMga)} MGA")
+                        Text("Ouverture attendue serveur : ${money.format(closing.openingBalanceMga)} MGA")
+                        Text("État ouverture : ${closing.openingStatus}")
+                        closing.openingCountedBalanceMga?.let { Text("Ouverture comptée : ${money.format(it)} MGA") }
+                        closing.openingDifferenceMga?.let { Text("Écart ouverture : ${money.format(it)} MGA") }
+                        if (currentRole == "GERANT" && closing.openingStatus in setOf("PENDING_GERANT_CONFIRMATION", "REJECTED")) {
+                            var openingCountText by remember(closing.sessionId) {
+                                mutableStateOf((closing.openingCountedBalanceMga ?: closing.openingBalanceMga).coerceAtLeast(0).toString())
+                            }
+                            OutlinedTextField(
+                                value = openingCountText,
+                                onValueChange = { openingCountText = it.filter(Char::isDigit) },
+                                label = { Text("Solde réellement compté à l'ouverture (MGA)") },
+                                modifier = Modifier.fillMaxWidth(),
+                                singleLine = true,
+                            )
+                            Button(enabled = !dailySaving && openingCountText.toLongOrNull() != null, onClick = {
+                                val amount = openingCountText.toLongOrNull() ?: return@Button
+                                scope.launch {
+                                    dailySaving = true
+                                    dailyActionMessage = null
+                                    try {
+                                        repository.confirmDailyOpening(closing.sessionId, amount, closing.version)
+                                        dailyActionMessage = "Ouverture confirmée. L'accès au compte dépend du contrôle serveur."
+                                        refresh()
+                                    } catch (failure: Exception) {
+                                        dailyActionMessage = failure.message ?: "Confirmation d'ouverture impossible."
+                                    } finally { dailySaving = false }
+                                }
+                            }) { Text("Confirmer l'ouverture") }
+                        }
+                        if (currentRole == "GERANT" && closing.openingStatus == "PENDING_ADMIN_VALIDATION") {
+                            Text("Écart d'ouverture transmis à l'ADMIN : compte bloqué jusqu'à décision et ajustement.",
+                                color = MaterialTheme.colorScheme.error)
+                        }
+                        if (currentRole == "ADMIN" && closing.openingStatus == "PENDING_ADMIN_VALIDATION") {
+                            var openingRejectReason by remember(closing.sessionId) { mutableStateOf("") }
+                            Button(enabled = !dailySaving, onClick = {
+                                scope.launch {
+                                    dailySaving = true
+                                    dailyActionMessage = null
+                                    try {
+                                        repository.decideDailyOpening(closing.sessionId, "APPROVE", "", closing.version)
+                                        dailyActionMessage = "Écart d'ouverture validé. CASH_ADJUSTMENT obligatoire."
+                                        refresh()
+                                    } catch (failure: Exception) {
+                                        dailyActionMessage = failure.message ?: "Validation d'ouverture impossible."
+                                    } finally { dailySaving = false }
+                                }
+                            }) { Text("Valider l'écart d'ouverture") }
+                            OutlinedTextField(openingRejectReason, { openingRejectReason = it },
+                                label = { Text("Motif de rejet de l'ouverture") }, modifier = Modifier.fillMaxWidth())
+                            OutlinedButton(enabled = !dailySaving && openingRejectReason.isNotBlank(), onClick = {
+                                scope.launch {
+                                    dailySaving = true
+                                    dailyActionMessage = null
+                                    try {
+                                        repository.decideDailyOpening(closing.sessionId, "REJECT", openingRejectReason, closing.version)
+                                        dailyActionMessage = "Écart d'ouverture rejeté. Le GERANT doit recompter."
+                                        refresh()
+                                    } catch (failure: Exception) {
+                                        dailyActionMessage = failure.message ?: "Rejet de l'ouverture impossible."
+                                    } finally { dailySaving = false }
+                                }
+                            }) { Text("Rejeter l'ouverture") }
+                        }
+                        if (currentRole == "ADMIN" && closing.openingStatus == "PENDING_CASH_ADJUSTMENT") {
+                            var openingAdjustmentReason by remember(closing.sessionId) { mutableStateOf("") }
+                            var openingAdjustmentKey by remember(closing.sessionId) { mutableStateOf<String?>(null) }
+                            Text("Ajustement d'ouverture obligatoire : ${money.format(kotlin.math.abs(closing.openingDifferenceMga ?: 0L))} MGA.")
+                            OutlinedTextField(openingAdjustmentReason, { openingAdjustmentReason = it },
+                                label = { Text("Motif de CASH_ADJUSTMENT ouverture") }, modifier = Modifier.fillMaxWidth())
+                            Button(enabled = !dailySaving && openingAdjustmentReason.isNotBlank(), onClick = {
+                                val requestKey = openingAdjustmentKey ?: UUID.randomUUID().toString()
+                                openingAdjustmentKey = requestKey
+                                scope.launch {
+                                    dailySaving = true
+                                    dailyActionMessage = null
+                                    try {
+                                        repository.recordDailyOpeningAdjustment(closing.sessionId, requestKey,
+                                            openingAdjustmentReason, closing.version)
+                                        openingAdjustmentKey = null
+                                        dailyActionMessage = "Ajustement d'ouverture appliqué et vérifié."
+                                        refresh()
+                                    } catch (failure: Exception) {
+                                        dailyActionMessage = failure.message ?: "Ajustement d'ouverture impossible."
+                                    } finally { dailySaving = false }
+                                }
+                            }) { Text(if (dailySaving) "Ajustement…" else "Appliquer CASH_ADJUSTMENT ouverture") }
+                        }
                         Text("Solde attendu serveur : ${money.format(closing.expectedBalanceMga)} MGA")
                         closing.countedBalanceMga?.let { Text("Solde compté : ${money.format(it)} MGA") }
                         closing.differenceMga?.let { Text("Écart : ${money.format(it)} MGA") }
-                        if (currentRole == "GERANT" && closing.status == "OPEN") {
+                        if (currentRole == "GERANT" && closing.status == "OPEN" && closing.openingStatus == "CONFIRMED") {
                             var countedText by remember(closing.sessionId) {
                                 mutableStateOf(closing.expectedBalanceMga.coerceAtLeast(0).toString())
                             }
@@ -484,7 +572,7 @@ fun CashFlowReadScreen(
                             Text("Le Worker vérifie le solde et contrôle la confirmation AUCUN_MOUVEMENT.",
                                 style = MaterialTheme.typography.bodySmall)
                         }
-                        if (currentRole == "ADMIN" && closing.status == "CLOSING_SUBMITTED") {
+                        if (currentRole == "ADMIN" && closing.status == "CLOSING_SUBMITTED" && closing.openingStatus == "CONFIRMED") {
                             if (closing.differenceMga == 0L) {
                                 Button(enabled = !dailySaving, onClick = {
                                     scope.launch {
@@ -540,7 +628,7 @@ fun CashFlowReadScreen(
                                 }
                             }) { Text("Rejeter") }
                         }
-                        if (currentRole == "GERANT" && closing.status == "REJECTED") {
+                        if (currentRole == "GERANT" && closing.status == "REJECTED" && closing.openingStatus == "CONFIRMED") {
                             var reopenReason by remember(closing.sessionId) { mutableStateOf("") }
                             var reopenRequestId by remember(closing.sessionId) { mutableStateOf<String?>(null) }
                             OutlinedTextField(reopenReason, { reopenReason = it },
