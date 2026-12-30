@@ -21,6 +21,8 @@ EXPECTED_MIGRATIONS = [
     "0011_cash_flow_foundation.sql",
     "0012_cash_flow_transfer_guards.sql",
     "0013_cash_flow_expenses.sql",
+  "0014_supplier_purchase_foundation.sql",
+    "0014_supplier_purchase_foundation.sql",
 ]
 assert [migration.name for migration in MIGRATIONS] == EXPECTED_MIGRATIONS, (
     "Unexpected D1 migration set"
@@ -45,7 +47,7 @@ required = {
     "business_debt_payments", "business_transfers",
     "business_stock_movements", "business_customer_balances", "business_customer_store_accounts", "business_customer_store_balances",
     "security_audit_head", "security_audit_events", "admin_device_recovery_challenges",
-    "financial_accounts", "financial_transactions", "financial_account_balances", "financial_expenses",
+    "financial_accounts", "financial_transactions", "financial_account_balances", "financial_expenses", "business_suppliers", "business_purchases", "business_purchase_lines", "business_supplier_payments",
 }
 assert required <= tables, f"Missing tables/views: {required - tables}"
 
