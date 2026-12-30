@@ -1,6 +1,6 @@
 import { canonicalRequest, decodeBase64Url, sha256Hex, verifyP256Signature } from "./crypto";
 import { approveDevice, login, logout, ownerBootstrap, recoverAdminDevice, revokeDevice, validateSession } from "./auth";
-import { manageFinancialAccount, readFinancialAccounts, transferFinancialAccount, syncBootstrap, syncMutationReadback, syncPull, syncPush } from "./sync";
+import { createFinancialExpense, manageFinancialAccount, readFinancialAccounts, transferFinancialAccount, syncBootstrap, syncMutationReadback, syncPull, syncPush } from "./sync";
 
 interface Env {
   DB: D1Database;
@@ -95,7 +95,7 @@ export default {
       if (!authentication.ok) return authentication;
       return manageFinancialAccount(request, env);
     }
-    if (request.method === "POST" && url.pathname === "/v1/finance/transfers") {
+    if (request.method === "POST" && url.pathname === "/v1/finance/expenses") {\n      const authentication = await verifySignedRequest(request.clone() as unknown as Request, env);\n      if (!authentication.ok) return authentication;\n      return createFinancialExpense(request, env);\n    }\n    if (request.method === "POST" && url.pathname === "/v1/finance/transfers") {
       const authentication = await verifySignedRequest(request.clone() as unknown as Request, env);
       if (!authentication.ok) return authentication;
       return transferFinancialAccount(request, env);
