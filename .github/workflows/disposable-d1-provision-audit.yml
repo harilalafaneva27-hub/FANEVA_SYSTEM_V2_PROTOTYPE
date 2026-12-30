@@ -84,12 +84,12 @@ jobs:
             0011_cash_flow_foundation.sql \
             0012_cash_flow_transfer_guards.sql \
             0013_cash_flow_expenses.sql \
-            0014_supplier_purchase_foundation.sql \\
+            0014_supplier_purchase_foundation.sql \
             0015_supplier_idempotency.sql; do
             test -s "migrations/$migration"
           done
           grep -Fq 'database_id = "REPLACE_WITH_VERIFIED_STAGING_DATABASE_ID"' wrangler.toml
-          echo "Provisioning script syntax and fourteen reviewed migration files verified offline."
+          echo "Provisioning script syntax and fifteen reviewed migration files verified offline."
 
   provision-migrate-audit:
     if: github.event_name == 'workflow_dispatch' && inputs.confirm_create_disposable_d1 == 'YES'
