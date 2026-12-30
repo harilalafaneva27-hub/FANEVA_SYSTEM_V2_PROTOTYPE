@@ -2,7 +2,7 @@ import { env } from "cloudflare:workers";
 import { beforeAll, describe, expect, it } from "vitest";
 import { applyBusinessSale } from "../src/business_transactions";
 import { applyBusinessDebtPayment, applyBusinessTransfer } from "../src/business_transfer_debt";
-import { readFinancialAccounts, syncBootstrap, syncPull, syncPush } from "../src/sync";
+import { manageFinancialAccount, readFinancialAccounts, syncBootstrap, syncPull, syncPush } from "../src/sync";
 import { canonicalRequest, sha256Hex } from "../src/crypto";
 import worker from "../src/index";
 import type { BusinessMutationInput, BusinessSession } from "../src/business_handlers";
@@ -1200,6 +1200,69 @@ describe("D1-backed authoritative business handlers", () => {
     expect(body.events.some(event => event.storeId === "A3" && event.entityType === "PRODUCT" && event.entityId === productId)).toBe(true);
     expect(body.events.some(event => event.storeId === "A3" && event.entityType === "CUSTOMER" && event.entityId === customerId)).toBe(true);
     expect(body.events.every(event => event.storeId === "A3")).toBe(true);
+  });
+
+  it("allows ADMIN to create, rename and deactivate an account with optimistic version checks", async () => {
+    const auth = await signedPrincipal("ADMIN", ["A1"]);
+    const accountId = uuid();
+    const create = await signedWorkerRequest(auth.pair, auth.deviceId, auth.token,
+      "/v1/finance/accounts/manage", {
+        action: "CREATE", accountId, storeId: "A1", accountType: "CASH",
+        accountName: "Cash till", expectedVersion: 0
+      });
+    const created = await worker.fetch(create, { DB: db, FANEVA_ENVIRONMENT: "staging" });
+    expect(created.status).toBe(201);
+    expect(await created.json()).toMatchObject({ status: "CREATED", accountId, version: 1 });
+
+    const rename = await signedWorkerRequest(auth.pair, auth.deviceId, auth.token,
+      "/v1/finance/accounts/manage", {
+        action: "RENAME", accountId, storeId: "A1", accountName: "Main cash", expectedVersion: 1
+      });
+    const renamed = await worker.fetch(rename, { DB: db, FANEVA_ENVIRONMENT: "staging" });
+    expect(renamed.status).toBe(200);
+    expect(await renamed.json()).toMatchObject({ status: "UPDATED", version: 2 });
+
+    const stale = await signedWorkerRequest(auth.pair, auth.deviceId, auth.token,
+      "/v1/finance/accounts/manage", {
+        action: "RENAME", accountId, storeId: "A1", accountName: "Stale name", expectedVersion: 1
+      });
+    const conflict = await worker.fetch(stale, { DB: db, FANEVA_ENVIRONMENT: "staging" });
+    expect(conflict.status).toBe(409);
+    expect(await conflict.json()).toEqual({ error: "VERSION_CONFLICT" });
+
+    const deactivate = await signedWorkerRequest(auth.pair, auth.deviceId, auth.token,
+      "/v1/finance/accounts/manage", {
+        action: "DEACTIVATE", accountId, storeId: "A1", expectedVersion: 2
+      });
+    const deactivated = await worker.fetch(deactivate, { DB: db, FANEVA_ENVIRONMENT: "staging" });
+    expect(deactivated.status).toBe(200);
+    expect(await deactivated.json()).toMatchObject({ status: "DEACTIVATED", version: 3 });
+    const row = await db.prepare("SELECT status,version FROM financial_accounts WHERE account_id=?1")
+      .bind(accountId).first<{status:string;version:number}>();
+    expect(row).toEqual({ status: "INACTIVE", version: 3 });
+  });
+
+  it("denies account management to GERANT and VENDEUR and rejects out-of-scope ADMIN stores", async () => {
+    for (const role of ["GERANT", "VENDEUR"] as const) {
+      const auth = await signedPrincipal(role, ["A1"]);
+      const request = await signedWorkerRequest(auth.pair, auth.deviceId, auth.token,
+        "/v1/finance/accounts/manage", {
+          action: "CREATE", accountId: uuid(), storeId: "A1", accountType: "CASH",
+          accountName: "Forbidden", expectedVersion: 0
+        });
+      const response = await worker.fetch(request, { DB: db, FANEVA_ENVIRONMENT: "staging" });
+      expect(response.status).toBe(403);
+      expect(await response.json()).toEqual({ error: "ADMIN_REQUIRED" });
+    }
+    const admin = await signedPrincipal("ADMIN", ["A1"]);
+    const outside = await signedWorkerRequest(admin.pair, admin.deviceId, admin.token,
+      "/v1/finance/accounts/manage", {
+        action: "CREATE", accountId: uuid(), storeId: "A2", accountType: "CASH",
+        accountName: "Out of scope", expectedVersion: 0
+      });
+    const denied = await worker.fetch(outside, { DB: db, FANEVA_ENVIRONMENT: "staging" });
+    expect(denied.status).toBe(403);
+    expect(await denied.json()).toEqual({ error: "STORE_ACCESS_DENIED" });
   });
 
 });
