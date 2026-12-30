@@ -538,7 +538,7 @@ export async function transferFinancialAccount(request: Request, env: SyncEnv): 
     env.DB.prepare(`INSERT INTO financial_transactions
       (transaction_id,store_id,account_id,transaction_type,direction,amount_mga,payment_method,payment_category,
        source_type,source_id,idempotency_key,description,status,occurred_at,created_by,created_at)
-      VALUES(?1,?2,?3,'TRANSFER_IN','INFLOW',?4,?5,?5,'ACCOUNT_TRANSFER',?6,?7,?8,'CONFIRMED',?9,?10)`)
+      VALUES(?1,?2,?3,'TRANSFER_IN','INFLOW',?4,?5,?5,'ACCOUNT_TRANSFER',?6,?7,?8,'CONFIRMED',?9,?10,?9)`)
       .bind(inId,storeId,destinationId,amount,method(destination.account_type),transferId,transferId+":IN",description,now,session.principalId),
   ];
   try {
