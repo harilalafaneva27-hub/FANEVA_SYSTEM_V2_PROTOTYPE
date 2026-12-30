@@ -1186,3 +1186,112 @@ export async function decideDailyFinancialClosing(request: Request, env: SyncEnv
     return json({error:"VERSION_CONFLICT"},409);
   return json({status,sessionId:input.sessionId,version:saved.version});
 }
+
+
+/** GERANT/ADMIN requests exceptional reopening; the rejected dossier is never modified. */
+export async function requestDailyFinancialReopen(request: Request, env: SyncEnv): Promise<Response> {
+  const session=await dailyScope(request,env);
+  if(isResponse(session)) return session;
+  let input:unknown;
+  try { input=await request.json(); } catch { return json({error:"REQUEST_INVALID"},400); }
+  if(!object(input) || Object.keys(input).some(k=>!["requestId","sessionId","reason"].includes(k)) ||
+     typeof input.requestId!=="string" || !UUID.test(input.requestId) ||
+     typeof input.sessionId!=="string" || !UUID.test(input.sessionId) ||
+     typeof input.reason!=="string" || !input.reason.trim() || input.reason.length>500)
+    return json({error:"FINANCIAL_DAILY_REOPEN_REQUEST_INVALID"},400);
+  const original=await env.DB.prepare(`SELECT store_id,status FROM financial_daily_sessions WHERE session_id=?1`)
+    .bind(input.sessionId).first<{store_id:string;status:string}>();
+  if(!original) return json({error:"FINANCIAL_DAILY_SESSION_NOT_FOUND"},404);
+  if(!session.storeIds.includes(original.store_id)) return json({error:"STORE_ACCESS_DENIED"},403);
+  if(original.status!=="REJECTED") return json({error:"FINANCIAL_DAILY_SESSION_NOT_REJECTED"},409);
+  const now=Math.floor(Date.now()/1000);
+  try {
+    await env.DB.batch([
+      env.DB.prepare(`INSERT INTO financial_daily_reopen_requests
+        (request_id,original_session_id,requested_by,reason,status,created_at)
+        VALUES(?1,?2,?3,?4,'PENDING',?5)`)
+        .bind(input.requestId,input.sessionId,session.principalId,input.reason.trim(),now),
+      env.DB.prepare(`INSERT INTO financial_daily_session_events
+        (event_id,session_id,event_type,actor_principal_id,occurred_at,metadata_json)
+        SELECT ?1,original_session_id,'REOPEN_REQUESTED',?2,?3,?4
+        FROM financial_daily_reopen_requests WHERE request_id=?5 AND status='PENDING'`)
+        .bind(crypto.randomUUID(),session.principalId,now,JSON.stringify({requestId:input.requestId,reason:input.reason.trim()}),input.requestId)
+    ]);
+  } catch {
+    const existing=await env.DB.prepare(`SELECT status,requested_by,reason FROM financial_daily_reopen_requests WHERE request_id=?1`)
+      .bind(input.requestId).first<{status:string;requested_by:string;reason:string}>();
+    if(!existing || existing.requested_by!==session.principalId || existing.reason!==input.reason.trim())
+      return json({error:"FINANCIAL_DAILY_REOPEN_REQUEST_CONFLICT"},409);
+  }
+  return json({status:"PENDING",requestId:input.requestId,sessionId:input.sessionId},201);
+}
+
+/** ADMIN approves by creating a new linked OPEN session, or rejects the request. */
+export async function decideDailyFinancialReopen(request: Request, env: SyncEnv): Promise<Response> {
+  const session=await dailyScope(request,env);
+  if(isResponse(session)) return session;
+  if(session.role!=="ADMIN") return json({error:"ADMIN_REQUIRED"},403);
+  let input:unknown;
+  try { input=await request.json(); } catch { return json({error:"REQUEST_INVALID"},400); }
+  if(!object(input) || Object.keys(input).some(k=>!["requestId","decision","reason"].includes(k)) ||
+     typeof input.requestId!=="string" || !UUID.test(input.requestId) ||
+     !["APPROVE","REJECT"].includes(String(input.decision)) ||
+     (input.reason!==undefined && (typeof input.reason!=="string" || input.reason.length>500)) ||
+     (input.decision==="REJECT" && (typeof input.reason!=="string" || !input.reason.trim())))
+    return json({error:"FINANCIAL_DAILY_REOPEN_DECISION_INVALID"},400);
+  const pending=await env.DB.prepare(`SELECT r.original_session_id,r.reason,d.store_id,d.account_id,
+      d.business_date,d.opening_balance_mga,d.status AS original_status
+    FROM financial_daily_reopen_requests r
+    JOIN financial_daily_sessions d ON d.session_id=r.original_session_id
+    WHERE r.request_id=?1 AND r.status='PENDING'`)
+    .bind(input.requestId).first<{original_session_id:string;reason:string;store_id:string;account_id:string;
+      business_date:string;opening_balance_mga:number;original_status:string}>();
+  if(!pending) return json({error:"FINANCIAL_DAILY_REOPEN_REQUEST_NOT_PENDING"},409);
+  if(!session.storeIds.includes(pending.store_id)) return json({error:"STORE_ACCESS_DENIED"},403);
+  if(pending.original_status!=="REJECTED") return json({error:"FINANCIAL_DAILY_SESSION_NOT_REJECTED"},409);
+  const now=Math.floor(Date.now()/1000);
+  if(input.decision==="REJECT") {
+    await env.DB.batch([
+      env.DB.prepare(`UPDATE financial_daily_reopen_requests
+        SET status='REJECTED',decided_by=?1,decided_at=?2
+        WHERE request_id=?3 AND status='PENDING'`).bind(session.principalId,now,input.requestId),
+      env.DB.prepare(`INSERT INTO financial_daily_session_events
+        (event_id,session_id,event_type,actor_principal_id,occurred_at,metadata_json)
+        SELECT ?1,original_session_id,'REOPEN_REJECTED',?2,?3,?4
+        FROM financial_daily_reopen_requests WHERE request_id=?5 AND status='REJECTED' AND decided_by=?2`)
+        .bind(crypto.randomUUID(),session.principalId,now,JSON.stringify({requestId:input.requestId,reason:input.reason}),input.requestId)
+    ]);
+    const saved=await env.DB.prepare("SELECT status FROM financial_daily_reopen_requests WHERE request_id=?1")
+      .bind(input.requestId).first<{status:string}>();
+    return saved?.status==="REJECTED" ? json({status:"REJECTED",requestId:input.requestId}) :
+      json({error:"FINANCIAL_DAILY_REOPEN_DECISION_CONFLICT"},409);
+  }
+  const balance=await env.DB.prepare(`SELECT balance_mga FROM financial_account_balances WHERE account_id=?1 AND store_id=?2`)
+    .bind(pending.account_id,pending.store_id).first<{balance_mga:number}>();
+  if(!balance || !Number.isSafeInteger(Number(balance.balance_mga)))
+    return json({error:"FINANCIAL_ACCOUNT_BALANCE_INVALID"},409);
+  const newSessionId=crypto.randomUUID();
+  await env.DB.batch([
+    env.DB.prepare(`INSERT INTO financial_daily_sessions
+      (session_id,store_id,account_id,business_date,timezone,status,opening_balance_mga,
+       expected_balance_mga,correction_reason,reopened_from_session_id,created_at,updated_at,version)
+      SELECT ?1,store_id,account_id,business_date,'Africa/Antananarivo','OPEN',
+       opening_balance_mga,?2,?3,session_id,?4,?4,1
+      FROM financial_daily_sessions WHERE session_id=?5 AND status='REJECTED'`)
+      .bind(newSessionId,balance.balance_mga,pending.reason,now,pending.original_session_id),
+    env.DB.prepare(`UPDATE financial_daily_reopen_requests
+      SET status='APPROVED',decided_by=?1,decided_at=?2,new_session_id=?3
+      WHERE request_id=?4 AND status='PENDING'`)
+      .bind(session.principalId,now,newSessionId,input.requestId),
+    env.DB.prepare(`INSERT INTO financial_daily_session_events
+      (event_id,session_id,event_type,actor_principal_id,occurred_at,metadata_json)
+      SELECT ?1,original_session_id,'REOPEN_APPROVED',?2,?3,?4
+      FROM financial_daily_reopen_requests WHERE request_id=?5 AND status='APPROVED' AND new_session_id=?6`)
+      .bind(crypto.randomUUID(),session.principalId,now,JSON.stringify({requestId:input.requestId,newSessionId}),input.requestId,newSessionId)
+  ]);
+  const saved=await env.DB.prepare("SELECT status,new_session_id FROM financial_daily_reopen_requests WHERE request_id=?1")
+    .bind(input.requestId).first<{status:string;new_session_id:string|null}>();
+  if(!saved || saved.status!=="APPROVED" || saved.new_session_id!==newSessionId)
+    return json({error:"FINANCIAL_DAILY_REOPEN_DECISION_CONFLICT"},409);
+  return json({status:"APPROVED",requestId:input.requestId,newSessionId});
+}
