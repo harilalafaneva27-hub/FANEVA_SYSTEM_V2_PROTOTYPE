@@ -1968,6 +1968,10 @@ describe("signed mutation readback authorization and disclosure", () => {
        'Blocked before opening confirmation','CONFIRMED',?5,?6,?5)`)
       .bind(uuid(),accountId,uuid(),uuid(),now,manager.principalId).run())
       .rejects.toThrow(/FINANCIAL_DAILY_SESSION_CLOSED_OR_OPENING_UNCONFIRMED/);
+    const adminCannotConfirm=await signedWorkerRequest(admin.pair,admin.deviceId,admin.token,
+      "/v1/finance/daily-closings/opening-confirm",{sessionId,countedOpeningBalanceMga:50,expectedVersion:version});
+    const adminCannotConfirmRes=await worker.fetch(adminCannotConfirm,{DB:db,FANEVA_ENVIRONMENT:"staging"});
+    expect(adminCannotConfirmRes.status).toBe(403);
     const confirmReq=await signedWorkerRequest(manager.pair,manager.deviceId,manager.token,
       "/v1/finance/daily-closings/opening-confirm",{sessionId,countedOpeningBalanceMga:50,expectedVersion:version});
     const confirmRes=await worker.fetch(confirmReq,{DB:db,FANEVA_ENVIRONMENT:"staging"});
