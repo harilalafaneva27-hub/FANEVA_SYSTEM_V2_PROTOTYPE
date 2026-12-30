@@ -24,6 +24,7 @@ EXPECTED_MIGRATIONS = [
     "0014_supplier_purchase_foundation.sql",
     "0015_supplier_idempotency.sql",
     "0016_cash_flow_daily_closing.sql",
+    "0017_cash_flow_signed_adjustments.sql",
 ]
 assert [migration.name for migration in MIGRATIONS] == EXPECTED_MIGRATIONS, (
     "Unexpected D1 migration set"
