@@ -486,6 +486,74 @@ must_reject(
                'Invalid account channel','expense_bad_method',117,'admin_test',117)"""
 )
 
+# Shared supplier master; purchases and supplier debt/payments are store-scoped.
+db.execute(
+    """INSERT INTO business_suppliers
+       (supplier_id,display_name,phone,address,notes,status,version,created_by,created_at,updated_at)
+       VALUES ('supplier_test','Fournisseur test','','','','ACTIVE',1,'admin_test',118,118)"""
+)
+db.execute(
+    """INSERT INTO business_purchases
+       (purchase_id,purchase_number,store_id,supplier_id,total_mga,status,idempotency_key,actor_principal_id,created_at)
+       VALUES ('purchase_test','ACH-TEST-1','A1','supplier_test',1000,'RECEIVED','purchase-idem','admin_test',119)"""
+)
+db.execute(
+    """INSERT INTO business_purchase_lines
+       (purchase_line_id,purchase_id,product_id,product_code_snapshot,product_name_snapshot,quantity,unit_cost_mga,line_total_mga)
+       VALUES ('purchase_line_test','purchase_test','prd_server_1','CODE-1','Produit test',2,500,1000)"""
+)
+db.execute(
+    """INSERT INTO business_stock_movements
+       (movement_id,store_id,product_id,movement_type,quantity_delta,reference_id,actor_principal_id,created_at)
+       VALUES ('purchase_receipt_test','A1','prd_server_1','RECEIPT',2,'purchase_test','admin_test',119)"""
+)
+assert db.execute(
+    "SELECT COUNT(*) FROM business_stock_movements WHERE movement_type='RECEIPT' AND reference_id='purchase_test'"
+).fetchone()[0] == 1
+must_reject(
+    """INSERT INTO business_stock_movements
+       (movement_id,store_id,product_id,movement_type,quantity_delta,reference_id,actor_principal_id,created_at)
+       VALUES ('purchase_receipt_duplicate','A1','prd_server_1','RECEIPT',2,'purchase_test','admin_test',120)"""
+)
+must_reject(
+    """INSERT INTO business_stock_movements
+       (movement_id,store_id,product_id,movement_type,quantity_delta,reference_id,actor_principal_id,created_at)
+       VALUES ('purchase_receipt_wrong_qty','A1','prd_server_1','RECEIPT',3,'purchase_test','admin_test',120)"""
+)
+db.execute(
+    """INSERT INTO business_supplier_payments
+       (payment_id,purchase_id,store_id,amount_mga,payment_method,payment_category,account_id,idempotency_key,note,actor_principal_id,created_at)
+       VALUES ('supplier_payment_test','purchase_test','A1',400,'CHEQUE','BANK','fa_bank_a1',
+               'supplier-payment-idem','Acompte','admin_test',120)"""
+)
+db.execute(
+    """INSERT INTO financial_transactions
+       (transaction_id,store_id,account_id,transaction_type,direction,amount_mga,payment_method,payment_category,
+        source_type,source_id,idempotency_key,description,status,occurred_at,created_by,created_at)
+       VALUES ('ft_supplier_payment_test','A1','fa_bank_a1','SUPPLIER_PAYMENT','OUTFLOW',400,'CHEQUE','BANK',
+               'SUPPLIER_PAYMENT','supplier_payment_test','supplier-payment-idem','Acompte','CONFIRMED',120,'admin_test',120)"""
+)
+assert db.execute(
+    "SELECT balance_mga FROM financial_account_balances WHERE account_id='fa_bank_a1'"
+).fetchone()[0] == 900
+must_reject(
+    """INSERT INTO business_supplier_payments
+       (payment_id,purchase_id,store_id,amount_mga,payment_method,payment_category,account_id,idempotency_key,note,actor_principal_id,created_at)
+       VALUES ('supplier_payment_overpay','purchase_test','A1',601,'CHEQUE','BANK','fa_bank_a1',
+               'supplier-overpay-idem','','admin_test',121)"""
+)
+must_reject(
+    """INSERT INTO financial_transactions
+       (transaction_id,store_id,account_id,transaction_type,direction,amount_mga,payment_method,payment_category,
+        source_type,source_id,idempotency_key,status,occurred_at,created_by,created_at)
+       VALUES ('ft_supplier_orphan','A1','fa_bank_a1','SUPPLIER_PAYMENT','OUTFLOW',10,'CHEQUE','BANK',
+               'SUPPLIER_PAYMENT','missing_supplier_payment','orphan-supplier-idem','CONFIRMED',121,'admin_test',121)"""
+)
+must_reject("UPDATE business_supplier_payments SET amount_mga=300 WHERE payment_id='supplier_payment_test'")
+must_reject("DELETE FROM business_supplier_payments WHERE payment_id='supplier_payment_test'")
+must_reject("UPDATE business_purchases SET total_mga=900 WHERE purchase_id='purchase_test'")
+must_reject("DELETE FROM business_purchases WHERE purchase_id='purchase_test'")
+
 # The idempotency ledger is unique per principal + device + caller key.
 db.execute(
     """INSERT INTO sync_mutations
