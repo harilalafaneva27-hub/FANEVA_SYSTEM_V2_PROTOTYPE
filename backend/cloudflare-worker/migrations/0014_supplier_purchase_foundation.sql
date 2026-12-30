@@ -120,3 +120,36 @@ CREATE TRIGGER IF NOT EXISTS trg_supplier_payment_immutable_delete
 BEFORE DELETE ON business_supplier_payments
 FOR EACH ROW
 BEGIN SELECT RAISE(ABORT,'SUPPLIER_PAYMENT_DELETE_REQUIRES_CONTROLLED_WORKFLOW'); END;
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_business_purchase_receipt_once
+  ON business_stock_movements(reference_id,product_id) WHERE movement_type='RECEIPT';
+
+CREATE TRIGGER IF NOT EXISTS trg_purchase_receipt_matches_line
+BEFORE INSERT ON business_stock_movements
+FOR EACH ROW
+WHEN NEW.movement_type='RECEIPT'
+ AND NOT EXISTS (
+  SELECT 1 FROM business_purchases p
+   JOIN business_purchase_lines l ON l.purchase_id=p.purchase_id
+   WHERE p.purchase_id=NEW.reference_id AND p.store_id=NEW.store_id
+     AND p.status='RECEIVED' AND l.product_id=NEW.product_id
+     AND l.quantity=NEW.quantity_delta AND NEW.quantity_delta>0
+ )
+BEGIN SELECT RAISE(ABORT,'PURCHASE_RECEIPT_SOURCE_INVALID'); END;
+
+CREATE TRIGGER IF NOT EXISTS trg_purchase_receipt_immutable_update
+BEFORE UPDATE ON business_purchases
+FOR EACH ROW
+BEGIN SELECT RAISE(ABORT,'PURCHASE_UPDATE_REQUIRES_CONTROLLED_WORKFLOW'); END;
+CREATE TRIGGER IF NOT EXISTS trg_purchase_receipt_immutable_delete
+BEFORE DELETE ON business_purchases
+FOR EACH ROW
+BEGIN SELECT RAISE(ABORT,'PURCHASE_DELETE_REQUIRES_CONTROLLED_WORKFLOW'); END;
+CREATE TRIGGER IF NOT EXISTS trg_purchase_line_immutable_update
+BEFORE UPDATE ON business_purchase_lines
+FOR EACH ROW
+BEGIN SELECT RAISE(ABORT,'PURCHASE_LINE_IMMUTABLE'); END;
+CREATE TRIGGER IF NOT EXISTS trg_purchase_line_immutable_delete
+BEFORE DELETE ON business_purchase_lines
+FOR EACH ROW
+BEGIN SELECT RAISE(ABORT,'PURCHASE_LINE_DELETE_REQUIRES_CONTROLLED_WORKFLOW'); END;
