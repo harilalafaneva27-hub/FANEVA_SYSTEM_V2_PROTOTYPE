@@ -2006,6 +2006,7 @@ describe("signed mutation readback authorization and disclosure", () => {
       VALUES(?1,'A1','CASH','Scheduled opening test','ACTIVE',?2,?3,?3,1)`)
       .bind(accountId,admin.principalId,now).run();
     const first=await openScheduledDailyFinancialSessions({DB:db} as never);
+    expect(first.timezone).toBe("Africa/Antananarivo");
     const daily=first.sessions.find(x=>x.account_id===accountId);
     expect(daily).toBeDefined();
     expect(daily?.opening_status).toBe("PENDING_GERANT_CONFIRMATION");
