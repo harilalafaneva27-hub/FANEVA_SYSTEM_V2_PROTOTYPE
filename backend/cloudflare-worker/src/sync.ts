@@ -419,3 +419,24 @@ export async function syncBootstrap(request: Request, env: SyncEnv): Promise<Res
   const stocks = snapshot.stocks;
   return json({protocolVersion:1,snapshot:{products,customers,stocks},cursor,storeIds:stores});
 }
+
+/** Read-only financial account projection. Store scope always comes from the authenticated session. */
+export async function readFinancialAccounts(request: Request, env: SyncEnv): Promise<Response> {
+  const session = await getSession(request, env);
+  if (isResponse(session)) return session;
+  if (session.role === "VENDEUR") return json({ error: "PERMISSION_DENIED" }, 403);
+  let input: { storeId?: unknown };
+  try { input = await request.json() as typeof input; } catch { return json({ error: "REQUEST_INVALID" }, 400); }
+  if (object(input) && Object.keys(input).some(key => key !== "storeId"))
+    return json({ error: "FINANCIAL_ACCOUNT_QUERY_INVALID" }, 400);
+  const stores = input.storeId === undefined ? session.storeIds :
+    typeof input.storeId === "string" ? [input.storeId] : [];
+  if (!stores.length || stores.some(store => !STORE_IDS.has(store) || !session.storeIds.includes(store)))
+    return json({ error: "STORE_ACCESS_DENIED" }, 403);
+  const result = await env.DB.prepare(`SELECT account_id,store_id,account_type,account_name,status,balance_mga
+    FROM financial_account_balances
+    WHERE store_id IN (${stores.map(() => "?").join(",")})
+    ORDER BY store_id,account_type,account_name,account_id`).bind(...stores)
+    .all<{account_id:string;store_id:string;account_type:string;account_name:string;status:string;balance_mga:number}>();
+  return json({ protocolVersion: 1, accounts: result.results ?? [], storeIds: stores });
+}
