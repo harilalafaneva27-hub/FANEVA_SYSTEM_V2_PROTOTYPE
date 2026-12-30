@@ -8,6 +8,7 @@ on:
       - main
       - audit/room3-corrections
       - feature/product-edit-delete
+      - feature/cash-flow-android-read-integration
   pull_request:
     branches:
       - main
