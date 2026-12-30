@@ -22,17 +22,26 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import com.example.data.repository.FinanceReadSnapshot
+import com.example.data.repository.LocalPurchaseLineInput
 import com.example.data.repository.WorkerFinanceRepository
+import com.example.data.local.entity.ProductEntity
 import kotlinx.coroutines.launch
 import java.text.NumberFormat
 import java.util.Locale
 import java.util.UUID
+
+private data class PurchaseDraftLine(
+    val localProductId: Long = 0,
+    val quantityText: String = "1",
+    val unitCostText: String = "",
+)
 
 @Composable
 fun CashFlowReadScreen(
@@ -62,6 +71,26 @@ fun CashFlowReadScreen(
     var expenseRequestKey by remember { mutableStateOf<String?>(null) }
     var expenseSaving by remember { mutableStateOf(false) }
     var expenseMessage by remember { mutableStateOf<String?>(null) }
+    var localProducts by remember { mutableStateOf<List<ProductEntity>>(emptyList()) }
+    var purchaseSupplierId by remember { mutableStateOf<String?>(null) }
+    var purchaseSupplierMenu by remember { mutableStateOf(false) }
+    var purchaseProducts by remember { mutableStateOf<List<ProductEntity>>(emptyList()) }
+    val purchaseLines = remember { mutableStateListOf(PurchaseDraftLine()) }
+    var purchaseLineMenus by remember { mutableStateOf(setOf<Int>()) }
+    var purchaseSaving by remember { mutableStateOf(false) }
+    var purchaseRequestKey by remember { mutableStateOf<String?>(null) }
+    var purchaseMessage by remember { mutableStateOf<String?>(null) }
+    var paymentPurchaseId by remember { mutableStateOf<String?>(null) }
+    var paymentPurchaseMenu by remember { mutableStateOf(false) }
+    var paymentAccountId by remember { mutableStateOf<String?>(null) }
+    var paymentAccountMenu by remember { mutableStateOf(false) }
+    var paymentAmount by remember { mutableStateOf("") }
+    var paymentMethod by remember { mutableStateOf("CASH") }
+    var paymentMethodMenu by remember { mutableStateOf(false) }
+    var paymentNote by remember { mutableStateOf("") }
+    var paymentRequestKey by remember { mutableStateOf<String?>(null) }
+    var paymentSaving by remember { mutableStateOf(false) }
+    var paymentMessage by remember { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
 
     fun refresh() {
@@ -75,6 +104,7 @@ fun CashFlowReadScreen(
             error = null
             try {
                 snapshot = repository.readSnapshot(storeId, allowedStoreIds)
+                localProducts = repository.loadActiveLocalProducts()
             } catch (failure: Exception) {
                 snapshot = null
                 error = failure.message ?: "Lecture Cash Flow impossible."
@@ -197,6 +227,148 @@ fun CashFlowReadScreen(
                             }
                         }) { Text(if (expenseSaving) "Enregistrement…" else "Confirmer la dépense") }
                     Text("Le Worker vérifie le magasin, le compte et le moyen de paiement avant écriture.",
+                        style = MaterialTheme.typography.bodySmall)
+                }
+            }
+        }
+
+        item {
+            Card(Modifier.fillMaxWidth()) {
+                Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Réception achat / entrée en stock", style = MaterialTheme.typography.titleLarge)
+                    val suppliers = snapshot?.suppliers?.filter { it.status == "ACTIVE" }.orEmpty()
+                    TextButton(onClick = { purchaseSupplierMenu = true }, enabled = suppliers.isNotEmpty()) {
+                        Text(suppliers.firstOrNull { it.supplierId == purchaseSupplierId }?.displayName ?: "Choisir un fournisseur")
+                    }
+                    DropdownMenu(expanded = purchaseSupplierMenu, onDismissRequest = { purchaseSupplierMenu = false }) {
+                        suppliers.forEach { supplier ->
+                            DropdownMenuItem(text = { Text(supplier.displayName) },
+                                onClick = { purchaseSupplierId = supplier.supplierId; purchaseSupplierMenu = false })
+                        }
+                    }
+                    purchaseLines.forEachIndexed { index, line ->
+                        Text("Article ${index + 1}", style = MaterialTheme.typography.titleSmall)
+                        val product = localProducts.firstOrNull { it.id == line.localProductId }
+                        TextButton(onClick = { purchaseLineMenus = purchaseLineMenus + index },
+                            enabled = localProducts.isNotEmpty()) {
+                            Text(product?.let { "${it.code} · ${it.name}" } ?: "Choisir un produit local")
+                        }
+                        DropdownMenu(expanded = index in purchaseLineMenus,
+                            onDismissRequest = { purchaseLineMenus = purchaseLineMenus - index }) {
+                            localProducts.forEach { item ->
+                                DropdownMenuItem(text = { Text("${item.code} · ${item.name}") },
+                                    onClick = {
+                                        purchaseLines[index] = line.copy(localProductId = item.id)
+                                        purchaseLineMenus = purchaseLineMenus - index
+                                    })
+                            }
+                        }
+                        OutlinedTextField(line.quantityText, { value ->
+                            purchaseLines[index] = line.copy(quantityText = value.filter(Char::isDigit))
+                        }, label = { Text("Quantité") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
+                        OutlinedTextField(line.unitCostText, { value ->
+                            purchaseLines[index] = line.copy(unitCostText = value.filter(Char::isDigit))
+                        }, label = { Text("Coût unitaire (MGA)") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
+                        if (purchaseLines.size > 1) {
+                            TextButton(onClick = { purchaseLines.removeAt(index) }) { Text("Supprimer cette ligne") }
+                        }
+                    }
+                    TextButton(onClick = { if (purchaseLines.size < 100) purchaseLines.add(PurchaseDraftLine()) },
+                        enabled = purchaseLines.size < 100) { Text("Ajouter un article") }
+                    purchaseMessage?.let { Text(it, color = MaterialTheme.colorScheme.primary) }
+                    val validLines = purchaseLines.mapNotNull { line ->
+                        val q = line.quantityText.toIntOrNull()
+                        val cost = line.unitCostText.toLongOrNull()
+                        if (line.localProductId > 0 && q != null && q > 0 && cost != null && cost >= 0)
+                            LocalPurchaseLineInput(line.localProductId, q, cost) else null
+                    }
+                    Button(enabled = !purchaseSaving && purchaseSupplierId != null &&
+                        validLines.size == purchaseLines.size && validLines.map { it.localProductId }.distinct().size == validLines.size,
+                        onClick = {
+                            val requestKey = purchaseRequestKey ?: UUID.randomUUID().toString()
+                            purchaseRequestKey = requestKey
+                            scope.launch {
+                                purchaseSaving = true
+                                purchaseMessage = null
+                                try {
+                                    repository.createPurchase(storeId, purchaseSupplierId!!, validLines, requestKey)
+                                    purchaseRequestKey = null
+                                    purchaseSupplierId = null
+                                    purchaseLines.clear()
+                                    purchaseLines.add(PurchaseDraftLine())
+                                    purchaseMessage = "Achat réceptionné côté serveur ; stock mis à jour."
+                                    refresh()
+                                } catch (failure: Exception) {
+                                    purchaseMessage = failure.message ?: "Échec. Vérifiez le mapping UUID Worker et réessayez."
+                                } finally { purchaseSaving = false }
+                            }
+                        }) { Text(if (purchaseSaving) "Réception…" else "Confirmer la réception") }
+                    Text("Les produits doivent déjà avoir un UUID Worker associé. Aucun identifiant local numérique n’est envoyé au serveur.",
+                        style = MaterialTheme.typography.bodySmall)
+                }
+            }
+        }
+        item {
+            Card(Modifier.fillMaxWidth()) {
+                Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Paiement fournisseur", style = MaterialTheme.typography.titleLarge)
+                    val outstandingPurchases = snapshot?.purchases?.filter { it.outstandingMga > 0 }.orEmpty()
+                    TextButton(onClick = { paymentPurchaseMenu = true }, enabled = outstandingPurchases.isNotEmpty()) {
+                        Text(outstandingPurchases.firstOrNull { it.purchaseId == paymentPurchaseId }?.let {
+                            "${it.purchaseNumber} · reste ${money.format(it.outstandingMga)} MGA"
+                        } ?: "Choisir un achat avec solde")
+                    }
+                    DropdownMenu(expanded = paymentPurchaseMenu, onDismissRequest = { paymentPurchaseMenu = false }) {
+                        outstandingPurchases.forEach { purchase ->
+                            DropdownMenuItem(text = { Text("${purchase.purchaseNumber} · ${purchase.supplierName} · ${money.format(purchase.outstandingMga)} MGA") },
+                                onClick = { paymentPurchaseId = purchase.purchaseId; paymentPurchaseMenu = false })
+                        }
+                    }
+                    val activeAccounts = snapshot?.accounts?.filter { it.status == "ACTIVE" }.orEmpty()
+                    TextButton(onClick = { paymentAccountMenu = true }, enabled = activeAccounts.isNotEmpty()) {
+                        Text(activeAccounts.firstOrNull { it.accountId == paymentAccountId }?.accountName ?: "Choisir le compte de paiement")
+                    }
+                    DropdownMenu(expanded = paymentAccountMenu, onDismissRequest = { paymentAccountMenu = false }) {
+                        activeAccounts.forEach { account ->
+                            DropdownMenuItem(text = { Text("${account.accountName} · ${account.accountType}") },
+                                onClick = { paymentAccountId = account.accountId; paymentAccountMenu = false })
+                        }
+                    }
+                    OutlinedTextField(paymentAmount, { paymentAmount = it.filter(Char::isDigit) },
+                        label = { Text("Montant payé (MGA)") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
+                    TextButton(onClick = { paymentMethodMenu = true }) { Text("Mode : $paymentMethod") }
+                    DropdownMenu(expanded = paymentMethodMenu, onDismissRequest = { paymentMethodMenu = false }) {
+                        listOf("CASH","MVOLA","ORANGE_MONEY","AIRTEL_MONEY","CHEQUE","VIREMENT","OTHER").forEach { method ->
+                            DropdownMenuItem(text = { Text(method) }, onClick = { paymentMethod = method; paymentMethodMenu = false })
+                        }
+                    }
+                    OutlinedTextField(paymentNote, { paymentNote = it }, label = { Text("Note (facultatif)") },
+                        modifier = Modifier.fillMaxWidth())
+                    paymentMessage?.let { Text(it, color = MaterialTheme.colorScheme.primary) }
+                    val paymentValue = paymentAmount.toLongOrNull()
+                    val selectedPurchase = outstandingPurchases.firstOrNull { it.purchaseId == paymentPurchaseId }
+                    Button(enabled = !paymentSaving && selectedPurchase != null && paymentAccountId != null &&
+                        paymentValue != null && paymentValue > 0 && paymentValue <= (selectedPurchase?.outstandingMga ?: 0L) &&
+                        paymentNote.length <= 500,
+                        onClick = {
+                            val requestKey = paymentRequestKey ?: UUID.randomUUID().toString()
+                            paymentRequestKey = requestKey
+                            scope.launch {
+                                paymentSaving = true
+                                paymentMessage = null
+                                try {
+                                    repository.recordSupplierPayment(storeId, paymentPurchaseId!!, paymentAccountId!!,
+                                        paymentValue!!, paymentMethod, paymentNote, requestKey)
+                                    paymentRequestKey = null
+                                    paymentAmount = ""; paymentNote = ""
+                                    paymentMessage = "Paiement fournisseur confirmé par le serveur."
+                                    refresh()
+                                } catch (failure: Exception) {
+                                    paymentMessage = failure.message ?: "Échec. Réessayez avec la même clé."
+                                } finally { paymentSaving = false }
+                            }
+                        }) { Text(if (paymentSaving) "Paiement…" else "Confirmer le paiement") }
+                    Text("Le Worker refuse tout dépassement du solde restant et tout compte incompatible avec le moyen de paiement.",
                         style = MaterialTheme.typography.bodySmall)
                 }
             }

@@ -20,6 +20,7 @@ import com.example.data.repository.SyncRepositoryImpl
 import com.example.data.repository.WorkerV1SyncCoordinator
 import com.example.data.repository.WorkerBackedAuthRepository
 import com.example.data.repository.WorkerFinanceRepository
+import com.example.data.repository.RemoteIdentityMappingStore
 import com.example.data.security.DeviceRequestSigner
 import com.example.data.security.WorkerAuthResponseParser
 import com.example.data.security.WorkerAuthTransport
@@ -31,7 +32,15 @@ import com.example.ui.theme.FanevaTheme
 class MainActivity : ComponentActivity() {
 
     private val financeRepository by lazy {
-        WorkerFinanceRepository(applicationContext, BuildConfig.WORKER_BASE_URL)
+        run {
+            val database = FanevaDatabase.getDatabase(applicationContext, lifecycleScope)
+            WorkerFinanceRepository(
+                applicationContext,
+                BuildConfig.WORKER_BASE_URL,
+                identityMappings = RemoteIdentityMappingStore(database),
+                productDao = database.productDao(),
+            )
+        }
     }
 
     private val viewModel: FanevaViewModel by viewModels {
