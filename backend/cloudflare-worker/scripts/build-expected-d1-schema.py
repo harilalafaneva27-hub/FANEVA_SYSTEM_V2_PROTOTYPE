@@ -19,7 +19,6 @@ MIGRATIONS = [
     "0011_cash_flow_foundation.sql",
     "0012_cash_flow_transfer_guards.sql",
     "0013_cash_flow_expenses.sql",
-  "0014_supplier_purchase_foundation.sql",
     "0014_supplier_purchase_foundation.sql",
 ]
 
