@@ -10,6 +10,26 @@ import type { BusinessMutationInput, BusinessSession } from "../src/business_han
 const db = (env as unknown as { DB: D1Database }).DB;
 const uuid = () => crypto.randomUUID();
 const now = Math.floor(Date.now() / 1000);
+
+async function seedInitialOpening(
+  accountId: string, storeId: string, accountType: string, amountMga: number, principalId: string,
+): Promise<void> {
+  const openingId=uuid(),idempotencyKey=uuid();
+  await db.prepare(`INSERT INTO financial_account_openings
+    (opening_id,account_id,store_id,amount_mga,reason,expected_account_version,idempotency_key,created_by,created_at)
+    VALUES(?1,?2,?3,?4,'Test opening balance',1,?5,?6,?7)`)
+    .bind(openingId,accountId,storeId,amountMga,idempotencyKey,principalId,now).run();
+  await db.prepare(`INSERT INTO financial_transactions
+    (transaction_id,store_id,account_id,transaction_type,direction,amount_mga,payment_method,payment_category,
+     source_type,source_id,idempotency_key,description,status,occurred_at,created_by,created_at)
+    VALUES(?1,?2,?3,'OPENING_BALANCE','INFLOW',?4,?5,?5,'OPENING_BALANCE',?6,?7,
+     'Test opening balance','CONFIRMED',?8,?9,?8)`)
+    .bind(uuid(),storeId,accountId,amountMga,accountType,openingId,idempotencyKey,now,principalId).run();
+  await db.prepare(`UPDATE financial_accounts SET opening_balance_status='SET',opening_balance_mga=?1,
+    opening_balance_reason='Test opening balance',opening_balance_set_by=?2,opening_balance_set_at=?3,
+    version=version+1 WHERE account_id=?4 AND store_id=?5 AND version=1`)
+    .bind(amountMga,principalId,now,accountId,storeId).run();
+}
 let sharedAdmin: { principalId: string; deviceId: string; token: string };
 
 interface Fixture {
@@ -1301,15 +1321,10 @@ describe("D1-backed authoritative business handlers", () => {
     await db.prepare("INSERT INTO business_stock(store_id,product_id,quantity,version,updated_at) VALUES('A1',?1,3,1,?2)")
       .bind(productId,now).run();
     await db.prepare(`INSERT INTO financial_accounts
-      (account_id,store_id,account_type,account_name,status,created_by,created_at,updated_at,version)
-      VALUES(?1,'A1','BANK','Supplier payments','ACTIVE',?2,?3,?3,1)`)
+      (account_id,store_id,account_type,account_name,status,opening_balance_status,created_by,created_at,updated_at,version)
+      VALUES(?1,'A1','BANK','Supplier payments','ACTIVE','PENDING_ADMIN',?2,?3,?3,1)`)
       .bind(accountId,auth.principalId,now).run();
-    await db.prepare(`INSERT INTO financial_transactions
-      (transaction_id,store_id,account_id,transaction_type,direction,amount_mga,payment_method,payment_category,
-       source_type,source_id,idempotency_key,description,status,occurred_at,created_by,created_at)
-      VALUES(?1,'A1',?2,'OPENING_BALANCE','INFLOW',2000,'BANK','BANK','OPENING_BALANCE',?3,?4,
-       'Opening','CONFIRMED',?5,?6,?5)`)
-      .bind(uuid(),accountId,uuid(),uuid(),now,auth.principalId).run();
+    await seedInitialOpening(accountId,"A1","BANK",2000,auth.principalId);
 
     const supplierBody={displayName:"Fournisseur API test",phone:"0340000000",address:"Antananarivo",idempotencyKey:uuid()};
     const supplierRequest=await signedWorkerRequest(auth.pair,auth.deviceId,auth.token,"/v1/suppliers",supplierBody);
@@ -1408,16 +1423,10 @@ describe("D1-backed authoritative business handlers", () => {
     const auth = await signedPrincipal("GERANT", ["A1"]);
     const accountId = uuid();
     await db.prepare(`INSERT INTO financial_accounts
-      (account_id,store_id,account_type,account_name,status,created_by,created_at,updated_at,version)
-      VALUES(?1,'A1','BANK','Expense bank','ACTIVE',?2,?3,?3,1)`)
+      (account_id,store_id,account_type,account_name,status,opening_balance_status,created_by,created_at,updated_at,version)
+      VALUES(?1,'A1','BANK','Expense bank','ACTIVE','PENDING_ADMIN',?2,?3,?3,1)`)
       .bind(accountId,auth.principalId,now).run();
-    const openingId = uuid();
-    await db.prepare(`INSERT INTO financial_transactions
-      (transaction_id,store_id,account_id,transaction_type,direction,amount_mga,payment_method,payment_category,
-       source_type,source_id,idempotency_key,description,status,occurred_at,created_by,created_at)
-      VALUES(?1,'A1',?2,'OPENING_BALANCE','INFLOW',20000,'BANK','BANK','OPENING_BALANCE',?3,?4,
-       'Opening','CONFIRMED',?5,?6,?5)`)
-      .bind(uuid(),accountId,openingId,uuid(),now,auth.principalId).run();
+    await seedInitialOpening(accountId,"A1","BANK",20000,auth.principalId);
     const body = { storeId:"A1", idempotencyKey:uuid(), accountId, category:"ELECTRICITE",
       amountMga:2500, paymentMethod:"VIREMENT", description:"Facture électricité" };
     const request = await signedWorkerRequest(auth.pair,auth.deviceId,auth.token,"/v1/finance/expenses",body);
@@ -1456,16 +1465,11 @@ describe("D1-backed authoritative business handlers", () => {
     const destinationId = uuid();
     const transferId = uuid();
     await db.prepare(`INSERT INTO financial_accounts
-      (account_id,store_id,account_type,account_name,status,created_by,created_at,updated_at,version)
-      VALUES(?1,'A1','BANK','Transfer source','ACTIVE',?2,?3,?3,1),
-            (?4,'A1','CASH','Transfer destination','ACTIVE',?2,?3,?3,1)`)
+      (account_id,store_id,account_type,account_name,status,opening_balance_status,created_by,created_at,updated_at,version)
+      VALUES(?1,'A1','BANK','Transfer source','ACTIVE','PENDING_ADMIN',?2,?3,?3,1),
+            (?4,'A1','CASH','Transfer destination','ACTIVE','SET',?2,?3,?3,1)`)
       .bind(sourceId, auth.principalId, now, destinationId).run();
-    await db.prepare(`INSERT INTO financial_transactions
-      (transaction_id,store_id,account_id,transaction_type,direction,amount_mga,payment_method,payment_category,
-       source_type,source_id,idempotency_key,description,status,occurred_at,created_by,created_at)
-      VALUES(?1,'A1',?2,'OPENING_BALANCE','INFLOW',10000,'BANK','BANK','OPENING_BALANCE',?3,?4,
-       'Opening','CONFIRMED',?5,?6,?5)`)
-      .bind(uuid(), sourceId, uuid(), uuid(), now, auth.principalId).run();
+    await seedInitialOpening(sourceId,"A1","BANK",10000,auth.principalId);
 
     const body = { storeId:"A1", idempotencyKey:transferId, sourceAccountId:sourceId,
       destinationAccountId:destinationId, amountMga:4000, description:"Test transfer" };
@@ -1742,15 +1746,10 @@ describe("signed mutation readback authorization and disclosure", () => {
     const auth = await signedPrincipal("ADMIN", ["A1", "A2"]);
     const accountId = uuid();
     await db.prepare(`INSERT INTO financial_accounts
-      (account_id,store_id,account_type,account_name,status,created_by,created_at,updated_at,version)
-      VALUES(?1,'A1','BANK','Bank A1','ACTIVE',?2,?3,?3,1)`)
+      (account_id,store_id,account_type,account_name,status,opening_balance_status,created_by,created_at,updated_at,version)
+      VALUES(?1,'A1','BANK','Bank A1','ACTIVE','PENDING_ADMIN',?2,?3,?3,1)`)
       .bind(accountId, auth.principalId, now).run();
-    await db.prepare(`INSERT INTO financial_transactions
-      (transaction_id,store_id,account_id,transaction_type,direction,amount_mga,payment_method,payment_category,
-       source_type,source_id,idempotency_key,description,status,occurred_at,created_by,created_at)
-      VALUES(?1,'A1',?2,'OPENING_BALANCE','INFLOW',25000,'BANK','BANK','OPENING_BALANCE',?3,?4,
-       'Opening balance','CONFIRMED',?5,?6,?5)`)
-      .bind(uuid(), accountId, uuid(), uuid(), now, auth.principalId).run();
+    await seedInitialOpening(accountId,"A1","BANK",25000,auth.principalId);
     const request = await signedWorkerRequest(auth.pair, auth.deviceId, auth.token,
       "/v1/finance/accounts", {});
     const response = await worker.fetch(request, { DB: db, FANEVA_ENVIRONMENT: "staging" });
