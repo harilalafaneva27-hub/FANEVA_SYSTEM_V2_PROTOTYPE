@@ -1313,12 +1313,13 @@ describe("D1-backed authoritative business handlers", () => {
     const auth = await signedPrincipal("ADMIN", ["A1","A2"]);
     const sourceId = uuid();
     const destinationId = uuid();
+    const otherStoreId = uuid();
     await db.prepare(`INSERT INTO financial_accounts
       (account_id,store_id,account_type,account_name,status,created_by,created_at,updated_at,version)
       VALUES(?1,'A1','CASH','Empty source','ACTIVE',?2,?3,?3,1),
             (?4,'A1','BANK','Destination','ACTIVE',?2,?3,?3,1),
             (?5,'A2','CASH','Other store','ACTIVE',?2,?3,?3,1)`)
-      .bind(sourceId, auth.principalId, now, destinationId, uuid()).run();
+      .bind(sourceId, auth.principalId, now, destinationId, otherStoreId).run();
 
     const insufficient = await signedWorkerRequest(auth.pair, auth.deviceId, auth.token, "/v1/finance/transfers", {
       storeId:"A1", idempotencyKey:uuid(), sourceAccountId:sourceId,
@@ -1330,7 +1331,7 @@ describe("D1-backed authoritative business handlers", () => {
 
     const crossStore = await signedWorkerRequest(auth.pair, auth.deviceId, auth.token, "/v1/finance/transfers", {
       storeId:"A1", idempotencyKey:uuid(), sourceAccountId:sourceId,
-      destinationAccountId:uuid(), amountMga:1
+      destinationAccountId:otherStoreId, amountMga:1
     });
     const crossStoreResponse = await worker.fetch(crossStore, { DB: db, FANEVA_ENVIRONMENT:"staging" });
     expect(crossStoreResponse.status).toBe(404);
