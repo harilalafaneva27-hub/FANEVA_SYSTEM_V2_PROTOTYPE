@@ -786,9 +786,19 @@ export async function createPurchase(request: Request, env: SyncEnv): Promise<Re
   try { await env.DB.batch(statements); }
   catch(error){
     console.error("PURCHASE_D1_BATCH_FAILED",error instanceof Error?error.message:String(error));
-    const raced=await env.DB.prepare("SELECT purchase_id FROM business_purchases WHERE idempotency_key=?1")
-      .bind(key).first<{purchase_id:string}>();
-    return raced ? json({error:"PURCHASE_IDEMPOTENCY_CONFLICT"},409) : json({error:"PURCHASE_WRITE_CONFLICT"},409);
+    const raced=await env.DB.prepare("SELECT purchase_id,store_id,supplier_id,total_mga,status FROM business_purchases WHERE idempotency_key=?1")
+      .bind(key).first<{purchase_id:string;store_id:string;supplier_id:string;total_mga:number;status:string}>();
+    if(!raced)return json({error:"PURCHASE_WRITE_CONFLICT"},409);
+    const racedLines=await env.DB.prepare("SELECT product_id,quantity,unit_cost_mga,line_total_mga FROM business_purchase_lines WHERE purchase_id=?1 ORDER BY product_id")
+      .bind(raced.purchase_id).all<{product_id:string;quantity:number;unit_cost_mga:number;line_total_mga:number}>();
+    const requested=[...normalized].sort((a,b)=>a.productId.localeCompare(b.productId));
+    const existing=racedLines.results??[];
+    const same=raced.store_id===storeId&&raced.supplier_id===supplierId&&raced.total_mga===total&&
+      raced.status==="RECEIVED"&&existing.length===requested.length&&existing.every((line,i)=>
+        line.product_id===requested[i].productId&&line.quantity===requested[i].quantity&&
+        line.unit_cost_mga===requested[i].unitCostMga&&line.line_total_mga===requested[i].lineTotalMga);
+    return same?json({status:"RECEIVED",purchaseId:raced.purchase_id,replayed:true}):
+      json({error:"IDEMPOTENCY_KEY_REUSED"},409);
   }
   const readback=await env.DB.prepare(`SELECT
       (SELECT COUNT(*) FROM business_purchase_lines WHERE purchase_id=?1) AS line_count,
@@ -851,13 +861,18 @@ export async function createSupplierPayment(request: Request, env: SyncEnv): Pro
         (transaction_id,store_id,account_id,transaction_type,direction,amount_mga,payment_method,payment_category,
          source_type,source_id,idempotency_key,description,status,occurred_at,created_by,created_at)
         VALUES(?1,?2,?3,'SUPPLIER_PAYMENT','OUTFLOW',?4,?5,?6,'SUPPLIER_PAYMENT',?7,?8,?9,'CONFIRMED',?10,?11,?10)`)
-        .bind(transactionId,storeId,accountId,amount,method,paymentCategory,paymentId,key,note,paymentId?now:now,session.principalId)
+        .bind(transactionId,storeId,accountId,amount,method,paymentCategory,paymentId,key,note,now,session.principalId)
     ]);
   }catch(error){
     console.error("SUPPLIER_PAYMENT_D1_BATCH_FAILED",error instanceof Error?error.message:String(error));
-    const raced=await env.DB.prepare("SELECT payment_id FROM business_supplier_payments WHERE idempotency_key=?1")
-      .bind(key).first<{payment_id:string}>();
-    return raced?json({error:"SUPPLIER_PAYMENT_CONFLICT"},409):json({error:"SUPPLIER_PAYMENT_WRITE_CONFLICT"},409);
+    const raced=await env.DB.prepare(`SELECT payment_id,purchase_id,store_id,account_id,amount_mga,payment_method,payment_category,note
+      FROM business_supplier_payments WHERE idempotency_key=?1`).bind(key)
+      .first<{payment_id:string;purchase_id:string;store_id:string;account_id:string;amount_mga:number;payment_method:string;payment_category:string;note:string}>();
+    if(!raced)return json({error:"SUPPLIER_PAYMENT_WRITE_CONFLICT"},409);
+    const same=raced.purchase_id===purchaseId&&raced.store_id===storeId&&raced.account_id===accountId&&
+      raced.amount_mga===amount&&raced.payment_method===method&&raced.payment_category===paymentCategory&&raced.note===note;
+    return same?json({status:"APPLIED",paymentId:raced.payment_id,replayed:true}):
+      json({error:"IDEMPOTENCY_KEY_REUSED"},409);
   }
   const count=await env.DB.prepare(`SELECT COUNT(*) AS count FROM financial_transactions
     WHERE source_type='SUPPLIER_PAYMENT' AND source_id=?1 AND transaction_type='SUPPLIER_PAYMENT'
