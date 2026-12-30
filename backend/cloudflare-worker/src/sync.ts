@@ -865,3 +865,82 @@ export async function createSupplierPayment(request: Request, env: SyncEnv): Pro
   if(count?.count!==1)return json({error:"SUPPLIER_PAYMENT_READBACK_FAILED"},500);
   return json({status:"APPLIED",paymentId,transactionId},201);
 }
+
+
+/** Read the shared supplier directory and outstanding balances in granted stores. */
+export async function readSuppliers(request: Request, env: SyncEnv): Promise<Response> {
+  const session=await getSession(request,env);
+  if(isResponse(session))return session;
+  if(session.role==="VENDEUR")return json({error:"PERMISSION_DENIED"},403);
+  let input:unknown;
+  try{input=await request.json();}catch{return json({error:"REQUEST_INVALID"},400);}
+  if(!object(input)||Object.keys(input).some(k=>k!=="storeIds")||
+    (input.storeIds!==undefined&&(!Array.isArray(input.storeIds)||input.storeIds.length<1||
+      input.storeIds.some(s=>typeof s!=="string"||!STORE_IDS.has(s)))))
+    return json({error:"SUPPLIER_READ_PAYLOAD_INVALID"},400);
+  const stores=(input.storeIds as string[]|undefined)??session.storeIds;
+  if(!stores.length||stores.some(s=>!session.storeIds.includes(s)))return json({error:"STORE_ACCESS_DENIED"},403);
+  const placeholders=stores.map(()=>"?").join(",");
+  const suppliers=await env.DB.prepare(`SELECT s.supplier_id,s.display_name,s.phone,s.address,s.notes,s.status,s.version,
+      (SELECT COALESCE(SUM(p.total_mga),0) FROM business_purchases p
+        WHERE p.supplier_id=s.supplier_id AND p.store_id IN (${placeholders}) AND p.status='RECEIVED') AS purchased_mga,
+      (SELECT COALESCE(SUM(sp.amount_mga),0) FROM business_supplier_payments sp
+        JOIN business_purchases p ON p.purchase_id=sp.purchase_id
+        WHERE p.supplier_id=s.supplier_id AND p.store_id IN (${placeholders})) AS paid_mga
+    FROM business_suppliers s ORDER BY s.display_name,s.supplier_id`)
+    .bind(...stores,...stores).all<{supplier_id:string;display_name:string;phone:string;address:string;notes:string;status:string;version:number;purchased_mga:number;paid_mga:number}>();
+  const balances=await env.DB.prepare(`SELECT p.supplier_id,p.store_id,
+      SUM(p.total_mga) AS purchased_mga,
+      COALESCE((SELECT SUM(sp.amount_mga) FROM business_supplier_payments sp
+        WHERE sp.purchase_id IN (SELECT px.purchase_id FROM business_purchases px
+          WHERE px.supplier_id=p.supplier_id AND px.store_id=p.store_id)),0) AS paid_mga
+    FROM business_purchases p WHERE p.store_id IN (${placeholders}) AND p.status='RECEIVED'
+    GROUP BY p.supplier_id,p.store_id ORDER BY p.supplier_id,p.store_id`)
+    .bind(...stores).all<{supplier_id:string;store_id:string;purchased_mga:number;paid_mga:number}>();
+  return json({protocolVersion:1,storeIds:stores,suppliers:(suppliers.results??[]).map(s=>({
+    ...s,outstanding_mga:s.purchased_mga-s.paid_mga
+  })),balances:(balances.results??[]).map(b=>({...b,outstanding_mga:b.purchased_mga-b.paid_mga}))});
+}
+
+/** Read store-scoped purchases with their paid/debt totals and immutable line snapshots. */
+export async function readPurchases(request: Request, env: SyncEnv): Promise<Response> {
+  const session=await getSession(request,env);
+  if(isResponse(session))return session;
+  if(session.role==="VENDEUR")return json({error:"PERMISSION_DENIED"},403);
+  let input:unknown;
+  try{input=await request.json();}catch{return json({error:"REQUEST_INVALID"},400);}
+  if(!object(input)||Object.keys(input).some(k=>!["storeId","supplierId","limit"].includes(k))||
+    typeof input.storeId!=="string"||!STORE_IDS.has(input.storeId)||
+    (input.supplierId!==undefined&&(typeof input.supplierId!=="string"||input.supplierId.length>100))||
+    (input.limit!==undefined&&(!Number.isSafeInteger(input.limit)||Number(input.limit)<1||Number(input.limit)>100)))
+    return json({error:"PURCHASE_READ_PAYLOAD_INVALID"},400);
+  const storeId=input.storeId;
+  if(!session.storeIds.includes(storeId))return json({error:"STORE_ACCESS_DENIED"},403);
+  const limit=(input.limit as number|undefined)??50;
+  const supplierFilter=input.supplierId as string|undefined;
+  const result=await env.DB.prepare(`SELECT p.purchase_id,p.purchase_number,p.store_id,p.supplier_id,
+      s.display_name AS supplier_name,p.total_mga,p.status,p.created_at,
+      COALESCE((SELECT SUM(sp.amount_mga) FROM business_supplier_payments sp WHERE sp.purchase_id=p.purchase_id),0) AS paid_mga
+    FROM business_purchases p JOIN business_suppliers s ON s.supplier_id=p.supplier_id
+    WHERE p.store_id=?1 AND (?2 IS NULL OR p.supplier_id=?2)
+    ORDER BY p.created_at DESC,p.purchase_id DESC LIMIT ?3`)
+    .bind(storeId,supplierFilter??null,limit)
+    .all<{purchase_id:string;purchase_number:string;store_id:string;supplier_id:string;supplier_name:string;total_mga:number;status:string;created_at:number;paid_mga:number}>();
+  const purchases=result.results??[];
+  if(!purchases.length)return json({protocolVersion:1,storeId,purchases:[]});
+  const ids=purchases.map(p=>p.purchase_id);
+  const lines=await env.DB.prepare(`SELECT purchase_line_id,purchase_id,product_id,product_code_snapshot,
+      product_name_snapshot,quantity,unit_cost_mga,line_total_mga
+    FROM business_purchase_lines WHERE purchase_id IN (${ids.map(()=>"?").join(",")})
+    ORDER BY purchase_id,product_name_snapshot,purchase_line_id`)
+    .bind(...ids).all<{purchase_line_id:string;purchase_id:string;product_id:string;product_code_snapshot:string;product_name_snapshot:string;quantity:number;unit_cost_mga:number;line_total_mga:number}>();
+  const byPurchase=new Map<string,typeof lines.results>();
+  for(const line of lines.results??[]){
+    const list=byPurchase.get(line.purchase_id)??[];
+    list.push(line);
+    byPurchase.set(line.purchase_id,list);
+  }
+  return json({protocolVersion:1,storeId,purchases:purchases.map(p=>({
+    ...p,outstanding_mga:p.total_mga-p.paid_mga,lines:byPurchase.get(p.purchase_id)??[]
+  }))});
+}
