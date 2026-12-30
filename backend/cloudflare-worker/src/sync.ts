@@ -1065,7 +1065,7 @@ async function openDailySessionsForStores(
     const movement = await env.DB.prepare(`SELECT COALESCE(SUM(CASE
       WHEN direction='INFLOW' THEN amount_mga ELSE -amount_mga END),0) AS net_mga
       FROM financial_transactions WHERE account_id=?1 AND store_id=?2 AND status='CONFIRMED'
-      AND occurred_at>=?3 AND occurred_at<?4`)
+      AND source_type<>'OPENING_BALANCE' AND occurred_at>=?3 AND occurred_at<?4`)
       .bind(account.account_id,account.store_id,day.start,day.end).first<{net_mga:number}>();
     const net = Number(movement?.net_mga ?? 0);
     const opening = prior ? Number(prior.counted_balance_mga) : Number(balance.balance_mga) - net;
