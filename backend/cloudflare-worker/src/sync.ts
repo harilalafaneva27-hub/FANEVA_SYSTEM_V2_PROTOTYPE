@@ -1033,7 +1033,7 @@ export async function openDailyFinancialSessions(request: Request, env: SyncEnv)
   const blocked: Array<{accountId:string;storeId:string;reason:string}> = [];
   for (const account of accounts.results ?? []) {
     const prior = await env.DB.prepare(`SELECT status,counted_balance_mga FROM financial_daily_sessions
-      WHERE account_id=?1 AND business_date=?2`).bind(account.account_id,yesterday)
+      WHERE account_id=?1 AND business_date=?2 ORDER BY created_at DESC LIMIT 1`).bind(account.account_id,yesterday)
       .first<{status:string;counted_balance_mga:number|null}>();
     const anyPrior = await env.DB.prepare(`SELECT business_date FROM financial_daily_sessions
       WHERE account_id=?1 AND business_date<?2 ORDER BY business_date DESC LIMIT 1`)
@@ -1077,6 +1077,7 @@ export async function openDailyFinancialSessions(request: Request, env: SyncEnv)
     FROM financial_daily_sessions d JOIN financial_accounts a
       ON a.account_id=d.account_id AND a.store_id=d.store_id
     WHERE d.business_date=?1 AND d.store_id IN (${stores.map(() => "?").join(",")})
+      AND NOT EXISTS (SELECT 1 FROM financial_daily_sessions child WHERE child.reopened_from_session_id=d.session_id)
     ORDER BY d.store_id,a.account_name,d.account_id`).bind(day.date,...stores).all<DailySessionRow>();
   return json({protocolVersion:1,businessDate:day.date,timezone:MADAGASCAR_TZ,
     sessions:rows.results??[],blockedAccounts:blocked,storeIds:stores});

@@ -636,8 +636,7 @@ must_reject(
 )
 
 
-# A rejected dossier can only be reopened with an explicit correction reason;
-# reopening clears the submitted/validation snapshot before another submission.
+# Reopening is a new linked session; the rejected source dossier stays immutable.
 db.execute(
     """INSERT INTO financial_daily_sessions
        (session_id,store_id,account_id,business_date,timezone,status,opening_balance_mga,
@@ -662,19 +661,29 @@ db.execute(
        WHERE session_id='daily_reopen_test'"""
 )
 must_reject(
-    """UPDATE financial_daily_sessions
-       SET status='OPEN',counted_balance_mga=NULL,difference_mga=NULL,submitted_by=NULL,
-           submitted_at=NULL,validated_by=NULL,validated_at=NULL,updated_at=139,version=5
-       WHERE session_id='daily_reopen_test'"""
+    "UPDATE financial_daily_sessions SET status='OPEN' WHERE session_id='daily_reopen_test'"
+)
+must_reject(
+    "DELETE FROM financial_daily_sessions WHERE session_id='daily_reopen_test'"
 )
 db.execute(
-    """UPDATE financial_daily_sessions
-       SET status='OPEN',counted_balance_mga=NULL,difference_mga=NULL,submitted_by=NULL,
-           submitted_at=NULL,validated_by=NULL,validated_at=NULL,correction_reason='Rectification demandée',
-           updated_at=139,version=5
-       WHERE session_id='daily_reopen_test'"""
+    """INSERT INTO financial_daily_reopen_requests
+       (request_id,original_session_id,requested_by,reason,status,created_at)
+       VALUES ('reopen_req_1','daily_reopen_test','admin_test','Correction justificative','PENDING',139)"""
 )
-
+db.execute(
+    """INSERT INTO financial_daily_sessions
+       (session_id,store_id,account_id,business_date,timezone,status,opening_balance_mga,
+        expected_balance_mga,correction_reason,reopened_from_session_id,created_at,updated_at,version)
+       VALUES ('daily_reopen_child','A1','fa_bank_a1','2026-12-31','Africa/Antananarivo',
+               'OPEN',900,900,'Correction justificative','daily_reopen_test',140,140,1)"""
+)
+db.execute(
+    """UPDATE financial_daily_reopen_requests
+       SET status='APPROVED',decided_by='admin_test',decided_at=141,new_session_id='daily_reopen_child'
+       WHERE request_id='reopen_req_1'"""
+)
+must_reject("UPDATE financial_daily_reopen_requests SET reason='changed' WHERE request_id='reopen_req_1'")
 # The idempotency ledger is unique per principal + device + caller key.
 db.execute(
     """INSERT INTO sync_mutations
