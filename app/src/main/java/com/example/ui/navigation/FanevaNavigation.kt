@@ -110,7 +110,7 @@ private fun AuthenticatedFanevaApp(viewModel: FanevaViewModel, financeRepository
             FanevaScreen.POS -> PosScreen(viewModel, { currentScreen = FanevaScreen.SALES_HISTORY }, screenModifier)
             FanevaScreen.INVENTORY -> InventoryScreen(viewModel, { currentScreen = FanevaScreen.TRANSFERS }, screenModifier)
             FanevaScreen.CUSTOMERS -> CustomersDebtScreen(viewModel, screenModifier)
-            FanevaScreen.FINANCE -> CashFlowReadScreen(financeRepository, activeStoreId, allowedStoreIds, screenModifier)
+            FanevaScreen.FINANCE -> CashFlowReadScreen(financeRepository, activeStoreId, allowedStoreIds, screenModifier, currentRole.name)
             FanevaScreen.SETTINGS -> SettingsScreen(viewModel, { viewModel.logout() }, screenModifier)
             FanevaScreen.TRANSFERS -> StoreTransfersScreen(viewModel, { currentScreen = FanevaScreen.DASHBOARD }, screenModifier)
             FanevaScreen.SALES_HISTORY -> SalesHistoryScreen(viewModel, { currentScreen = FanevaScreen.POS }, screenModifier)
