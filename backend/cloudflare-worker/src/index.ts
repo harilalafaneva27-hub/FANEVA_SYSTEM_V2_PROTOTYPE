@@ -1,6 +1,6 @@
 import { canonicalRequest, decodeBase64Url, sha256Hex, verifyP256Signature } from "./crypto";
 import { approveDevice, login, logout, ownerBootstrap, recoverAdminDevice, revokeDevice, validateSession } from "./auth";
-import { confirmDailyFinancialOpening, createFinancialExpense, createPurchase, createSupplier, createSupplierPayment, decideDailyFinancialClosing, decideDailyFinancialOpening, decideDailyFinancialReopen, manageFinancialAccount, recordDailyCashAdjustment, recordDailyOpeningAdjustment, openDailyFinancialSessions, readFinancialAccounts, readPurchases, readSuppliers, requestDailyFinancialReopen, submitDailyFinancialClosing, transferFinancialAccount, syncBootstrap, syncMutationReadback, syncPull, syncPush } from "./sync";
+import { confirmDailyFinancialOpening, createFinancialExpense, createPurchase, createSupplier, createSupplierPayment, decideDailyFinancialClosing, decideDailyFinancialOpening, decideDailyFinancialReopen, manageFinancialAccount, recordDailyCashAdjustment, recordDailyOpeningAdjustment, openDailyFinancialSessions, openScheduledDailyFinancialSessions, readFinancialAccounts, readPurchases, readSuppliers, requestDailyFinancialReopen, submitDailyFinancialClosing, transferFinancialAccount, syncBootstrap, syncMutationReadback, syncPull, syncPush } from "./sync";
 
 interface Env {
   DB: D1Database;
@@ -189,6 +189,13 @@ export default {
       return syncBootstrap(request, env);
     }
     return json({ error: "NOT_FOUND" }, 404);
+  },
+  async scheduled(controller: ScheduledController, env: Env, ctx: ExecutionContext): Promise<void> {
+    if (env.FANEVA_ENVIRONMENT !== "staging" || env.FANEVA_STAGING_MAINTENANCE_MODE === "true") return;
+    ctx.waitUntil(openScheduledDailyFinancialSessions(env)
+      .then(result => console.log("DAILY_OPENING_CRON", controller.cron, result.businessDate,
+        result.sessions.length, result.blockedAccounts.length))
+      .catch(error => console.error("DAILY_OPENING_CRON_FAILED", controller.cron, error)));
   },
 };
 
