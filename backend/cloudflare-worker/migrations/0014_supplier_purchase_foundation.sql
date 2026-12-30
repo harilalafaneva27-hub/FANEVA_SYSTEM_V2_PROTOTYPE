@@ -169,3 +169,5 @@ WHEN NOT EXISTS (
   SELECT 1 FROM business_products p WHERE p.product_id=NEW.product_id AND p.is_active=1
 )
 BEGIN SELECT RAISE(ABORT,'PURCHASE_PRODUCT_INACTIVE'); END;
+
+-- Source schema only: Worker mutation handlers are introduced in the next isolated PR.
