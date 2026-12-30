@@ -123,7 +123,7 @@ export function parseBusinessPayload(m: BusinessMutationInput): BusinessPayload 
 }
 
 export function authorizeBusinessMutation(m: BusinessMutationInput, payload: BusinessPayload, session: BusinessSession): string | null {
-  if (m.entityType === "DEBT_PAYMENT" && session.role !== "ADMIN") return "PERMISSION_DENIED";
+  if (m.entityType === "DEBT_PAYMENT" && session.role === "VENDEUR") return "PERMISSION_DENIED";
   if (m.entityType === "SALE" && !session.storeIds.includes(m.storeId)) return "STORE_ACCESS_DENIED";
   if (payload.kind === "TRANSFER") {
     if (session.role === "VENDEUR") return "PERMISSION_DENIED";
