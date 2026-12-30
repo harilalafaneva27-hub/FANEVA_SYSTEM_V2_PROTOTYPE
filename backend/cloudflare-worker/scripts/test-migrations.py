@@ -648,6 +648,14 @@ must_reject(
 )
 
 
+# GERANT is the only role allowed to request a reopen.
+db.execute(
+    """INSERT INTO auth_principals
+       (principal_id,username_normalized,password_hash,status,created_at,role,display_name,password_salt_b64url)
+       VALUES ('gerant_test','gerant_test','eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee',
+               'ACTIVE',138,'GERANT','Gerant','EEEEEEEEEEEEEEEEEEEEEE')"""
+)
+
 # Reopening is a new linked session; the rejected source dossier stays immutable.
 db.execute(
     """INSERT INTO financial_daily_sessions
@@ -681,7 +689,7 @@ must_reject(
 db.execute(
     """INSERT INTO financial_daily_reopen_requests
        (request_id,original_session_id,requested_by,reason,status,created_at)
-       VALUES ('reopen_req_1','daily_reopen_test','admin_test','Correction justificative','PENDING',139)"""
+       VALUES ('reopen_req_1','daily_reopen_test','gerant_test','Correction justificative','PENDING',139)"""
 )
 db.execute(
     """INSERT INTO financial_daily_sessions
