@@ -41,9 +41,6 @@ enum class FanevaScreen(
 fun FanevaApp(viewModel: FanevaViewModel, financeRepository: WorkerFinanceRepository, modifier: Modifier = Modifier) {
     val authState by viewModel.authState.collectAsStateWithLifecycle()
     val authMessage by viewModel.authMessage.collectAsStateWithLifecycle()
-    val activeStoreId by viewModel.activeStoreId.collectAsStateWithLifecycle()
-    val currentRole by viewModel.currentRole.collectAsStateWithLifecycle()
-    val allowedStoreIds = viewModel.allowedStoreIds
     val enrolledDeviceId by viewModel.enrolledDeviceId.collectAsStateWithLifecycle()
     when (val state = authState) {
         AuthUiState.Loading -> CircularProgressIndicator(modifier = modifier.testTag("auth_loading"))
@@ -65,6 +62,9 @@ fun FanevaApp(viewModel: FanevaViewModel, financeRepository: WorkerFinanceReposi
 private fun AuthenticatedFanevaApp(viewModel: FanevaViewModel, financeRepository: WorkerFinanceRepository, modifier: Modifier) {
     var currentScreen by remember { mutableStateOf(FanevaScreen.DASHBOARD) }
     val authMessage by viewModel.authMessage.collectAsStateWithLifecycle()
+    val activeStoreId by viewModel.activeStoreId.collectAsStateWithLifecycle()
+    val currentRole by viewModel.currentRole.collectAsStateWithLifecycle()
+    val allowedStoreIds = viewModel.allowedStoreIds
     val snackbarHostState = remember { SnackbarHostState() }
     LaunchedEffect(authMessage) {
         authMessage?.takeIf { it.isNotBlank() }?.let { snackbarHostState.showSnackbar(it) }
