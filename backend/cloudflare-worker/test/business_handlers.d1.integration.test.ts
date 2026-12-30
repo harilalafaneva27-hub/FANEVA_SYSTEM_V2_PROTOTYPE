@@ -1291,6 +1291,106 @@ describe("D1-backed authoritative business handlers", () => {
     expect(await denied.json()).toEqual({ error: "STORE_ACCESS_DENIED" });
   });
 
+  it("creates a shared supplier, receives a store purchase and posts one supplier-payment OUTFLOW", async () => {
+    const auth=await signedPrincipal("GERANT",["A1"]);
+    const productId=uuid(),accountId=uuid();
+    await db.prepare(`INSERT INTO business_products
+      (product_id,product_code,name,purchase_price_mga,selling_price_mga,is_active,version,created_at,updated_at)
+      VALUES(?1,?2,'Supplier purchase test product',500,900,1,1,?3,?3)`)
+      .bind(productId,"SUP-"+uuid().slice(0,8),now).run();
+    await db.prepare("INSERT INTO business_stock(store_id,product_id,quantity,version,updated_at) VALUES('A1',?1,3,1,?2)")
+      .bind(productId,now).run();
+    await db.prepare(`INSERT INTO financial_accounts
+      (account_id,store_id,account_type,account_name,status,created_by,created_at,updated_at,version)
+      VALUES(?1,'A1','BANK','Supplier payments','ACTIVE',?2,?3,?3,1)`)
+      .bind(accountId,auth.principalId,now).run();
+    await db.prepare(`INSERT INTO financial_transactions
+      (transaction_id,store_id,account_id,transaction_type,direction,amount_mga,payment_method,payment_category,
+       source_type,source_id,idempotency_key,description,status,occurred_at,created_by,created_at)
+      VALUES(?1,'A1',?2,'OPENING_BALANCE','INFLOW',2000,'BANK','BANK','OPENING_BALANCE',?3,?4,
+       'Opening','CONFIRMED',?5,?6,?5)`)
+      .bind(uuid(),accountId,uuid(),uuid(),now,auth.principalId).run();
+
+    const supplierRequest=await signedWorkerRequest(auth.pair,auth.deviceId,auth.token,"/v1/suppliers",
+      {displayName:"Fournisseur API test",phone:"0340000000",address:"Antananarivo"});
+    const supplierResponse=await worker.fetch(supplierRequest,{DB:db,FANEVA_ENVIRONMENT:"staging"});
+    const supplierPayload=await supplierResponse.json() as Record<string,unknown>;
+    expect(supplierResponse.status,JSON.stringify(supplierPayload)).toBe(201);
+    const supplierId=supplierPayload.supplierId as string;
+
+    const purchaseBody={storeId:"A1",supplierId,idempotencyKey:uuid(),
+      lines:[{productId,quantity:2,unitCostMga:500}]};
+    const purchaseRequest=await signedWorkerRequest(auth.pair,auth.deviceId,auth.token,"/v1/purchases",purchaseBody);
+    const purchaseResponse=await worker.fetch(purchaseRequest,{DB:db,FANEVA_ENVIRONMENT:"staging"});
+    const purchasePayload=await purchaseResponse.json() as Record<string,unknown>;
+    expect(purchaseResponse.status,JSON.stringify(purchasePayload)).toBe(201);
+    const purchaseId=purchasePayload.purchaseId as string;
+    expect(purchasePayload).toMatchObject({status:"RECEIVED",totalMga:1000});
+    expect(await db.prepare("SELECT quantity FROM business_stock WHERE store_id='A1' AND product_id=?1")
+      .bind(productId).first()).toEqual({quantity:5});
+    expect(await db.prepare("SELECT COUNT(*) AS n FROM business_stock_movements WHERE reference_id=?1 AND movement_type='RECEIPT'")
+      .bind(purchaseId).first()).toEqual({n:1});
+
+    const purchaseReplay=await signedWorkerRequest(auth.pair,auth.deviceId,auth.token,"/v1/purchases",purchaseBody);
+    const purchaseReplayResponse=await worker.fetch(purchaseReplay,{DB:db,FANEVA_ENVIRONMENT:"staging"});
+    expect(purchaseReplayResponse.status).toBe(200);
+    expect(await purchaseReplayResponse.json()).toMatchObject({purchaseId,replayed:true});
+
+    const paymentBody={storeId:"A1",purchaseId,accountId,idempotencyKey:uuid(),amountMga:400,paymentMethod:"CHEQUE",note:"Acompte fournisseur"};
+    const paymentRequest=await signedWorkerRequest(auth.pair,auth.deviceId,auth.token,"/v1/finance/supplier-payments",paymentBody);
+    const paymentResponse=await worker.fetch(paymentRequest,{DB:db,FANEVA_ENVIRONMENT:"staging"});
+    const paymentPayload=await paymentResponse.json() as Record<string,unknown>;
+    expect(paymentResponse.status,JSON.stringify(paymentPayload)).toBe(201);
+    const paymentId=paymentPayload.paymentId as string;
+    expect(await db.prepare("SELECT payment_method,payment_category,amount_mga FROM business_supplier_payments WHERE payment_id=?1")
+      .bind(paymentId).first()).toEqual({payment_method:"CHEQUE",payment_category:"BANK",amount_mga:400});
+    expect(await db.prepare("SELECT transaction_type,direction,amount_mga,payment_method,payment_category FROM financial_transactions WHERE source_type='SUPPLIER_PAYMENT' AND source_id=?1")
+      .bind(paymentId).first()).toEqual({transaction_type:"SUPPLIER_PAYMENT",direction:"OUTFLOW",amount_mga:400,payment_method:"CHEQUE",payment_category:"BANK"});
+    expect(await db.prepare("SELECT balance_mga FROM financial_account_balances WHERE account_id=?1")
+      .bind(accountId).first()).toEqual({balance_mga:1600});
+
+    const paymentReplay=await signedWorkerRequest(auth.pair,auth.deviceId,auth.token,"/v1/finance/supplier-payments",paymentBody);
+    const paymentReplayResponse=await worker.fetch(paymentReplay,{DB:db,FANEVA_ENVIRONMENT:"staging"});
+    expect(paymentReplayResponse.status).toBe(200);
+    expect(await paymentReplayResponse.json()).toMatchObject({paymentId,replayed:true});
+    expect(await db.prepare("SELECT COUNT(*) AS n FROM financial_transactions WHERE source_type='SUPPLIER_PAYMENT' AND source_id=?1")
+      .bind(paymentId).first()).toEqual({n:1});
+
+    const overpay=await signedWorkerRequest(auth.pair,auth.deviceId,auth.token,"/v1/finance/supplier-payments",
+      {...paymentBody,idempotencyKey:uuid(),amountMga:601});
+    const overpayResponse=await worker.fetch(overpay,{DB:db,FANEVA_ENVIRONMENT:"staging"});
+    expect(overpayResponse.status).toBe(409);
+    expect(await overpayResponse.json()).toMatchObject({error:"SUPPLIER_PAYMENT_OVERPAYMENT"});
+
+    const supplierRead=await signedWorkerRequest(auth.pair,auth.deviceId,auth.token,"/v1/suppliers/read",{storeIds:["A1"]});
+    const supplierReadResponse=await worker.fetch(supplierRead,{DB:db,FANEVA_ENVIRONMENT:"staging"});
+    expect(supplierReadResponse.status).toBe(200);
+    const supplierReadPayload=await supplierReadResponse.json() as {suppliers:Array<Record<string,unknown>>;balances:Array<Record<string,unknown>>};
+    expect(supplierReadPayload.suppliers.find(s=>s.supplier_id===supplierId)).toMatchObject({
+      purchased_mga:1000,paid_mga:400,outstanding_mga:600
+    });
+    expect(supplierReadPayload.balances).toEqual(expect.arrayContaining([
+      expect.objectContaining({supplier_id:supplierId,store_id:"A1",purchased_mga:1000,paid_mga:400,outstanding_mga:600})
+    ]));
+
+    const purchaseRead=await signedWorkerRequest(auth.pair,auth.deviceId,auth.token,"/v1/purchases/read",{storeId:"A1",supplierId});
+    const purchaseReadResponse=await worker.fetch(purchaseRead,{DB:db,FANEVA_ENVIRONMENT:"staging"});
+    expect(purchaseReadResponse.status).toBe(200);
+    const purchaseReadPayload=await purchaseReadResponse.json() as {purchases:Array<Record<string,unknown>>};
+    expect(purchaseReadPayload.purchases).toHaveLength(1);
+    expect(purchaseReadPayload.purchases[0]).toMatchObject({
+      purchase_id:purchaseId,total_mga:1000,paid_mga:400,outstanding_mga:600
+    });
+    expect(purchaseReadPayload.purchases[0].lines).toHaveLength(1);
+
+    const vendor=await signedPrincipal("VENDEUR",["A1"]);
+    const vendorRequest=await signedWorkerRequest(vendor.pair,vendor.deviceId,vendor.token,"/v1/suppliers",
+      {displayName:"Forbidden supplier"});
+    const vendorResponse=await worker.fetch(vendorRequest,{DB:db,FANEVA_ENVIRONMENT:"staging"});
+    expect(vendorResponse.status).toBe(403);
+    expect(await vendorResponse.json()).toEqual({error:"PERMISSION_DENIED"});
+  });
+
   it("records one authorized expense OUTFLOW atomically and preserves BANK payment methods", async () => {
     const auth = await signedPrincipal("GERANT", ["A1"]);
     const accountId = uuid();

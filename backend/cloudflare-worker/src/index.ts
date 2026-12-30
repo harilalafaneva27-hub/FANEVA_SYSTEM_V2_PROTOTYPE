@@ -1,6 +1,6 @@
 import { canonicalRequest, decodeBase64Url, sha256Hex, verifyP256Signature } from "./crypto";
 import { approveDevice, login, logout, ownerBootstrap, recoverAdminDevice, revokeDevice, validateSession } from "./auth";
-import { createFinancialExpense, manageFinancialAccount, readFinancialAccounts, transferFinancialAccount, syncBootstrap, syncMutationReadback, syncPull, syncPush } from "./sync";
+import { createFinancialExpense, createPurchase, createSupplier, createSupplierPayment, manageFinancialAccount, readFinancialAccounts, readPurchases, readSuppliers, transferFinancialAccount, syncBootstrap, syncMutationReadback, syncPull, syncPush } from "./sync";
 
 interface Env {
   DB: D1Database;
@@ -89,6 +89,31 @@ export default {
       const authentication = await verifySignedRequest(request.clone() as unknown as Request, env);
       if (!authentication.ok) return authentication;
       return syncMutationReadback(request, env);
+    }
+    if (request.method === "POST" && url.pathname === "/v1/suppliers/read") {
+      const authentication = await verifySignedRequest(request.clone() as unknown as Request, env);
+      if (!authentication.ok) return authentication;
+      return readSuppliers(request, env);
+    }
+    if (request.method === "POST" && url.pathname === "/v1/purchases/read") {
+      const authentication = await verifySignedRequest(request.clone() as unknown as Request, env);
+      if (!authentication.ok) return authentication;
+      return readPurchases(request, env);
+    }
+    if (request.method === "POST" && url.pathname === "/v1/suppliers") {
+      const authentication = await verifySignedRequest(request.clone() as unknown as Request, env);
+      if (!authentication.ok) return authentication;
+      return createSupplier(request, env);
+    }
+    if (request.method === "POST" && url.pathname === "/v1/purchases") {
+      const authentication = await verifySignedRequest(request.clone() as unknown as Request, env);
+      if (!authentication.ok) return authentication;
+      return createPurchase(request, env);
+    }
+    if (request.method === "POST" && url.pathname === "/v1/finance/supplier-payments") {
+      const authentication = await verifySignedRequest(request.clone() as unknown as Request, env);
+      if (!authentication.ok) return authentication;
+      return createSupplierPayment(request, env);
     }
     if (request.method === "POST" && url.pathname === "/v1/finance/accounts/manage") {
       const authentication = await verifySignedRequest(request.clone() as unknown as Request, env);
