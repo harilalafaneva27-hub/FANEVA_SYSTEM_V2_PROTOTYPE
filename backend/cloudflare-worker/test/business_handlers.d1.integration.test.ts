@@ -1311,12 +1311,25 @@ describe("D1-backed authoritative business handlers", () => {
        'Opening','CONFIRMED',?5,?6,?5)`)
       .bind(uuid(),accountId,uuid(),uuid(),now,auth.principalId).run();
 
-    const supplierRequest=await signedWorkerRequest(auth.pair,auth.deviceId,auth.token,"/v1/suppliers",
-      {displayName:"Fournisseur API test",phone:"0340000000",address:"Antananarivo"});
+    const supplierBody={displayName:"Fournisseur API test",phone:"0340000000",address:"Antananarivo",idempotencyKey:uuid()};
+    const supplierRequest=await signedWorkerRequest(auth.pair,auth.deviceId,auth.token,"/v1/suppliers",supplierBody);
     const supplierResponse=await worker.fetch(supplierRequest,{DB:db,FANEVA_ENVIRONMENT:"staging"});
     const supplierPayload=await supplierResponse.json() as Record<string,unknown>;
     expect(supplierResponse.status,JSON.stringify(supplierPayload)).toBe(201);
     const supplierId=supplierPayload.supplierId as string;
+
+    const supplierReplayRequest=await signedWorkerRequest(auth.pair,auth.deviceId,auth.token,"/v1/suppliers",supplierBody);
+    const supplierReplayResponse=await worker.fetch(supplierReplayRequest,{DB:db,FANEVA_ENVIRONMENT:"staging"});
+    expect(supplierReplayResponse.status).toBe(200);
+    expect(await supplierReplayResponse.json()).toMatchObject({supplierId,replayed:true});
+    expect(await db.prepare("SELECT COUNT(*) AS n FROM business_suppliers WHERE idempotency_key=?1")
+      .bind(supplierBody.idempotencyKey).first()).toEqual({n:1});
+
+    const supplierKeyReuse=await signedWorkerRequest(auth.pair,auth.deviceId,auth.token,"/v1/suppliers",
+      {...supplierBody,displayName:"Different supplier"});
+    const supplierKeyReuseResponse=await worker.fetch(supplierKeyReuse,{DB:db,FANEVA_ENVIRONMENT:"staging"});
+    expect(supplierKeyReuseResponse.status).toBe(409);
+    expect(await supplierKeyReuseResponse.json()).toMatchObject({error:"IDEMPOTENCY_KEY_REUSED"});
 
     const purchaseBody={storeId:"A1",supplierId,idempotencyKey:uuid(),
       lines:[{productId,quantity:2,unitCostMga:500}]};

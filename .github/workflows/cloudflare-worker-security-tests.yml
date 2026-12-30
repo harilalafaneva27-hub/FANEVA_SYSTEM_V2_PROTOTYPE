@@ -15,6 +15,7 @@ on:
       - main
       - feature/product-edit-delete
       - feature/cash-flow-account-admin-management
+      - feature/cash-flow-android-read-integration
     paths:
       - "backend/cloudflare-worker/**"
       - ".github/workflows/cloudflare-worker-security-tests.yml"

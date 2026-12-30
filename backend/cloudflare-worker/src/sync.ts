@@ -680,27 +680,53 @@ export async function createSupplier(request: Request, env: SyncEnv): Promise<Re
   if (session.role === "VENDEUR") return json({ error: "PERMISSION_DENIED" }, 403);
   let input: unknown;
   try { input = await request.json(); } catch { return json({ error: "REQUEST_INVALID" }, 400); }
-  const allowed = ["displayName","phone","address","notes"];
+  const allowed = ["displayName","phone","address","notes","idempotencyKey"];
   if (!object(input) || Object.keys(input).some(k => !allowed.includes(k)) ||
       !text(input.displayName,160) ||
+      typeof input.idempotencyKey !== "string" || !UUID.test(input.idempotencyKey) ||
       (input.phone !== undefined && (typeof input.phone !== "string" || input.phone.length > 40)) ||
       (input.address !== undefined && (typeof input.address !== "string" || input.address.length > 300)) ||
       (input.notes !== undefined && (typeof input.notes !== "string" || input.notes.length > 1000)))
     return json({ error: "SUPPLIER_PAYLOAD_INVALID" }, 400);
+
+  const key = input.idempotencyKey;
+  const displayName = input.displayName.trim();
+  const phone = (input.phone as string|undefined)?.trim() ?? "";
+  const address = (input.address as string|undefined)?.trim() ?? "";
+  const notes = (input.notes as string|undefined)?.trim() ?? "";
+  const existing = await env.DB.prepare(`SELECT supplier_id,display_name,phone,address,notes,status
+    FROM business_suppliers WHERE idempotency_key=?1`).bind(key)
+    .first<{supplier_id:string;display_name:string;phone:string;address:string;notes:string;status:string}>();
+  if (existing) {
+    const same = existing.display_name===displayName && existing.phone===phone &&
+      existing.address===address && existing.notes===notes && existing.status==="ACTIVE";
+    return same ? json({status:"CREATED",supplierId:existing.supplier_id,displayName,replayed:true}) :
+      json({error:"IDEMPOTENCY_KEY_REUSED"},409);
+  }
+
   const supplierId = id("sup_");
   const now = Math.floor(Date.now()/1000);
   try {
     await env.DB.prepare(`INSERT INTO business_suppliers
-      (supplier_id,display_name,phone,address,notes,status,version,created_by,created_at,updated_at)
-      VALUES(?1,?2,?3,?4,?5,'ACTIVE',1,?6,?7,?7)`)
-      .bind(supplierId,input.displayName.trim(),(input.phone as string|undefined)?.trim() ?? "",
-        (input.address as string|undefined)?.trim() ?? "",(input.notes as string|undefined)?.trim() ?? "",
-        session.principalId,now).run();
+      (supplier_id,display_name,phone,address,notes,status,version,created_by,created_at,updated_at,idempotency_key)
+      VALUES(?1,?2,?3,?4,?5,'ACTIVE',1,?6,?7,?7,?8)`)
+      .bind(supplierId,displayName,phone,address,notes,session.principalId,now,key).run();
   } catch (error) {
     console.error("SUPPLIER_CREATE_FAILED",error instanceof Error ? error.message : String(error));
-    return json({ error: "SUPPLIER_CREATE_CONFLICT" },409);
+    const raced = await env.DB.prepare(`SELECT supplier_id,display_name,phone,address,notes,status
+      FROM business_suppliers WHERE idempotency_key=?1`).bind(key)
+      .first<{supplier_id:string;display_name:string;phone:string;address:string;notes:string;status:string}>();
+    if (!raced) return json({ error: "SUPPLIER_CREATE_CONFLICT" },409);
+    const same = raced.display_name===displayName && raced.phone===phone &&
+      raced.address===address && raced.notes===notes && raced.status==="ACTIVE";
+    return same ? json({status:"CREATED",supplierId:raced.supplier_id,displayName,replayed:true}) :
+      json({error:"IDEMPOTENCY_KEY_REUSED"},409);
   }
-  return json({ status:"CREATED",supplierId,displayName:input.displayName.trim() },201);
+  const readback = await env.DB.prepare(`SELECT supplier_id FROM business_suppliers
+    WHERE supplier_id=?1 AND idempotency_key=?2`).bind(supplierId,key)
+    .first<{supplier_id:string}>();
+  if (readback?.supplier_id !== supplierId) return json({error:"SUPPLIER_READBACK_FAILED"},500);
+  return json({ status:"CREATED",supplierId,displayName },201);
 }
 
 /** Create a received purchase and its stock receipt movements as one D1 batch. */

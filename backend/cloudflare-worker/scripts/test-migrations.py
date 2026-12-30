@@ -22,6 +22,7 @@ EXPECTED_MIGRATIONS = [
     "0012_cash_flow_transfer_guards.sql",
     "0013_cash_flow_expenses.sql",
     "0014_supplier_purchase_foundation.sql",
+    "0015_supplier_idempotency.sql",
 ]
 assert [migration.name for migration in MIGRATIONS] == EXPECTED_MIGRATIONS, (
     "Unexpected D1 migration set"
@@ -488,8 +489,13 @@ must_reject(
 # Shared supplier master; purchases and supplier debt/payments are store-scoped.
 db.execute(
     """INSERT INTO business_suppliers
-       (supplier_id,display_name,phone,address,notes,status,version,created_by,created_at,updated_at)
-       VALUES ('supplier_test','Fournisseur test','','','','ACTIVE',1,'admin_test',118,118)"""
+       (supplier_id,display_name,phone,address,notes,status,version,created_by,created_at,updated_at,idempotency_key)
+       VALUES ('supplier_test','Fournisseur test','','','','ACTIVE',1,'admin_test',118,118,'supplier-test-idem')"""
+)
+must_reject(
+    """INSERT INTO business_suppliers
+       (supplier_id,display_name,phone,address,notes,status,version,created_by,created_at,updated_at,idempotency_key)
+       VALUES ('supplier_duplicate','Fournisseur doublon','','','','ACTIVE',1,'admin_test',118,118,'supplier-test-idem')"""
 )
 db.execute(
     """INSERT INTO business_purchases
