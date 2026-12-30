@@ -1033,7 +1033,7 @@ export async function openDailyFinancialSessions(request: Request, env: SyncEnv)
   const blocked: Array<{accountId:string;storeId:string;reason:string}> = [];
   for (const account of accounts.results ?? []) {
     const prior = await env.DB.prepare(`SELECT status,counted_balance_mga FROM financial_daily_sessions
-      WHERE account_id=?1 AND business_date=?2 ORDER BY created_at DESC LIMIT 1`).bind(account.account_id,yesterday)
+      WHERE account_id=?1 AND business_date=?2 AND NOT EXISTS (SELECT 1 FROM financial_daily_sessions child WHERE child.reopened_from_session_id=financial_daily_sessions.session_id) ORDER BY created_at DESC LIMIT 1`).bind(account.account_id,yesterday)
       .first<{status:string;counted_balance_mga:number|null}>();
     const anyPrior = await env.DB.prepare(`SELECT business_date FROM financial_daily_sessions
       WHERE account_id=?1 AND business_date<?2 ORDER BY business_date DESC LIMIT 1`)
@@ -1079,8 +1079,14 @@ export async function openDailyFinancialSessions(request: Request, env: SyncEnv)
     WHERE d.business_date=?1 AND d.store_id IN (${stores.map(() => "?").join(",")})
       AND NOT EXISTS (SELECT 1 FROM financial_daily_sessions child WHERE child.reopened_from_session_id=d.session_id)
     ORDER BY d.store_id,a.account_name,d.account_id`).bind(day.date,...stores).all<DailySessionRow>();
+  const reopenRequests = await env.DB.prepare(`SELECT r.request_id,r.original_session_id,r.requested_by,
+      r.reason,r.created_at,d.store_id,d.account_id,d.business_date
+    FROM financial_daily_reopen_requests r
+    JOIN financial_daily_sessions d ON d.session_id=r.original_session_id
+    WHERE r.status='PENDING' AND d.store_id IN (${stores.map(() => "?").join(",")})
+    ORDER BY r.created_at,r.request_id`).bind(...stores).all<Record<string,unknown>>();
   return json({protocolVersion:1,businessDate:day.date,timezone:MADAGASCAR_TZ,
-    sessions:rows.results??[],blockedAccounts:blocked,storeIds:stores});
+    sessions:rows.results??[],reopenRequests:reopenRequests.results??[],blockedAccounts:blocked,storeIds:stores});
 }
 
 /** GERANT submits counted cash; expected and difference are recalculated by D1 Worker. */
@@ -1110,11 +1116,16 @@ export async function submitDailyFinancialClosing(request: Request, env: SyncEnv
   const expected = Number(balance.balance_mga);
   const difference = Number(input.countedBalanceMga) - expected;
   if (!Number.isSafeInteger(difference)) return json({error:"FINANCIAL_DAILY_AMOUNT_INVALID"},400);
+  const movementCount = await env.DB.prepare(`SELECT COUNT(*) AS total FROM financial_transactions
+    WHERE account_id=?1 AND store_id=?2 AND status='CONFIRMED' AND transaction_type<>'OPENING_BALANCE'
+      AND occurred_at>=?3 AND occurred_at<?4`)
+    .bind(row.account_id,row.store_id,day.start,day.end).first<{total:number}>();
   const noMove = input.noMovementConfirmed === true;
-  if (noMove && (difference !== 0 || (input.closingReason !== "AUCUN_MOUVEMENT")))
-    return json({error:"AUCUN_MOUVEMENT_CONFIRMATION_INVALID"},400);
+  const actualNoMovement = Number(movementCount?.total ?? 0) === 0;
+  if (noMove !== actualNoMovement || (noMove && (difference !== 0 || input.closingReason !== "AUCUN_MOUVEMENT")))
+    return json({error:"AUCUN_MOUVEMENT_CONFIRMATION_INVALID",movementCount:Number(movementCount?.total ?? 0)},400);
   if (!noMove && input.closingReason === "AUCUN_MOUVEMENT")
-    return json({error:"AUCUN_MOUVEMENT_CONFIRMATION_REQUIRED"},400);
+    return json({error:"AUCUN_MOUVEMENT_CONFIRMATION_INVALID"},400);
   const now = Math.floor(Date.now()/1000);
   const eventId = crypto.randomUUID();
   await env.DB.batch([
@@ -1218,10 +1229,12 @@ export async function requestDailyFinancialReopen(request: Request, env: SyncEnv
         .bind(crypto.randomUUID(),session.principalId,now,JSON.stringify({requestId:input.requestId,reason:input.reason.trim()}),input.requestId)
     ]);
   } catch {
-    const existing=await env.DB.prepare(`SELECT status,requested_by,reason FROM financial_daily_reopen_requests WHERE request_id=?1`)
-      .bind(input.requestId).first<{status:string;requested_by:string;reason:string}>();
+    const existing=await env.DB.prepare(`SELECT status,requested_by,reason,new_session_id FROM financial_daily_reopen_requests WHERE request_id=?1`)
+      .bind(input.requestId).first<{status:string;requested_by:string;reason:string;new_session_id:string|null}>();
     if(!existing || existing.requested_by!==session.principalId || existing.reason!==input.reason.trim())
       return json({error:"FINANCIAL_DAILY_REOPEN_REQUEST_CONFLICT"},409);
+    return json({status:existing.status,requestId:input.requestId,sessionId:input.sessionId,
+      newSessionId:existing.new_session_id??undefined});
   }
   return json({status:"PENDING",requestId:input.requestId,sessionId:input.sessionId},201);
 }
