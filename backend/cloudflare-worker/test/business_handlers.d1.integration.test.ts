@@ -2,7 +2,7 @@ import { env } from "cloudflare:workers";
 import { beforeAll, describe, expect, it } from "vitest";
 import { applyBusinessSale } from "../src/business_transactions";
 import { applyBusinessDebtPayment, applyBusinessTransfer } from "../src/business_transfer_debt";
-import { manageFinancialAccount, readFinancialAccounts, syncBootstrap, syncPull, syncPush } from "../src/sync";
+import { manageFinancialAccount, readFinancialAccounts, transferFinancialAccount, syncBootstrap, syncPull, syncPush } from "../src/sync";
 import { canonicalRequest, sha256Hex } from "../src/crypto";
 import worker from "../src/index";
 import type { BusinessMutationInput, BusinessSession } from "../src/business_handlers";
@@ -1263,6 +1263,92 @@ describe("D1-backed authoritative business handlers", () => {
     const denied = await worker.fetch(outside, { DB: db, FANEVA_ENVIRONMENT: "staging" });
     expect(denied.status).toBe(403);
     expect(await denied.json()).toEqual({ error: "STORE_ACCESS_DENIED" });
+  });
+
+  it("atomically transfers between active same-store accounts and replays idempotently", async () => {
+    const auth = await signedPrincipal("GERANT", ["A1"]);
+    const sourceId = uuid();
+    const destinationId = uuid();
+    const transferId = uuid();
+    await db.prepare(`INSERT INTO financial_accounts
+      (account_id,store_id,account_type,account_name,status,created_by,created_at,updated_at,version)
+      VALUES(?1,'A1','BANK','Transfer source','ACTIVE',?2,?3,?3,1),
+            (?4,'A1','CASH','Transfer destination','ACTIVE',?2,?3,?3,1)`)
+      .bind(sourceId, auth.principalId, now, destinationId).run();
+    await db.prepare(`INSERT INTO financial_transactions
+      (transaction_id,store_id,account_id,transaction_type,direction,amount_mga,payment_method,payment_category,
+       source_type,source_id,idempotency_key,description,status,occurred_at,created_by,created_at)
+      VALUES(?1,'A1',?2,'OPENING_BALANCE','INFLOW',10000,'BANK','BANK','OPENING_BALANCE',?3,?4,
+       'Opening','CONFIRMED',?5,?6,?5)`)
+      .bind(uuid(), sourceId, uuid(), uuid(), now, auth.principalId).run();
+
+    const body = { storeId:"A1", idempotencyKey:transferId, sourceAccountId:sourceId,
+      destinationAccountId:destinationId, amountMga:4000, description:"Test transfer" };
+    const request = await signedWorkerRequest(auth.pair, auth.deviceId, auth.token, "/v1/finance/transfers", body);
+    const response = await worker.fetch(request, { DB: db, FANEVA_ENVIRONMENT:"staging" });
+    expect(response.status).toBe(201);
+    expect(await response.json()).toMatchObject({ status:"APPLIED", transferId });
+
+    const balances = await db.prepare("SELECT account_id,balance_mga FROM financial_account_balances WHERE account_id IN (?1,?2) ORDER BY account_id")
+      .bind(sourceId,destinationId).all<{account_id:string;balance_mga:number}>();
+    expect(balances.results).toEqual(expect.arrayContaining([
+      { account_id: sourceId, balance_mga: 6000 },
+      { account_id: destinationId, balance_mga: 4000 }
+    ]));
+    const rows = await db.prepare("SELECT transaction_type,account_id,amount_mga FROM financial_transactions WHERE source_type='ACCOUNT_TRANSFER' AND source_id=?1")
+      .bind(transferId).all<{transaction_type:string;account_id:string;amount_mga:number}>();
+    expect(rows.results).toHaveLength(2);
+    expect(rows.results).toEqual(expect.arrayContaining([
+      { transaction_type:"TRANSFER_OUT", account_id:sourceId, amount_mga:4000 },
+      { transaction_type:"TRANSFER_IN", account_id:destinationId, amount_mga:4000 }
+    ]));
+
+    const replay = await signedWorkerRequest(auth.pair, auth.deviceId, auth.token, "/v1/finance/transfers", body);
+    const replayResponse = await worker.fetch(replay, { DB: db, FANEVA_ENVIRONMENT:"staging" });
+    expect(replayResponse.status).toBe(200);
+    expect(await replayResponse.json()).toMatchObject({ status:"APPLIED", transferId, replayed:true });
+  });
+
+  it("rejects insufficient balance, cross-store accounts, same account and VENDEUR", async () => {
+    const auth = await signedPrincipal("ADMIN", ["A1","A2"]);
+    const sourceId = uuid();
+    const destinationId = uuid();
+    await db.prepare(`INSERT INTO financial_accounts
+      (account_id,store_id,account_type,account_name,status,created_by,created_at,updated_at,version)
+      VALUES(?1,'A1','CASH','Empty source','ACTIVE',?2,?3,?3,1),
+            (?4,'A1','BANK','Destination','ACTIVE',?2,?3,?3,1),
+            (?5,'A2','CASH','Other store','ACTIVE',?2,?3,?3,1)`)
+      .bind(sourceId, auth.principalId, now, destinationId, uuid()).run();
+
+    const insufficient = await signedWorkerRequest(auth.pair, auth.deviceId, auth.token, "/v1/finance/transfers", {
+      storeId:"A1", idempotencyKey:uuid(), sourceAccountId:sourceId,
+      destinationAccountId:destinationId, amountMga:1
+    });
+    const insufficientResponse = await worker.fetch(insufficient, { DB: db, FANEVA_ENVIRONMENT:"staging" });
+    expect(insufficientResponse.status).toBe(409);
+    expect(await insufficientResponse.json()).toMatchObject({ error:"INSUFFICIENT_SOURCE_BALANCE" });
+
+    const crossStore = await signedWorkerRequest(auth.pair, auth.deviceId, auth.token, "/v1/finance/transfers", {
+      storeId:"A1", idempotencyKey:uuid(), sourceAccountId:sourceId,
+      destinationAccountId:uuid(), amountMga:1
+    });
+    const crossStoreResponse = await worker.fetch(crossStore, { DB: db, FANEVA_ENVIRONMENT:"staging" });
+    expect(crossStoreResponse.status).toBe(404);
+
+    const sameAccount = await signedWorkerRequest(auth.pair, auth.deviceId, auth.token, "/v1/finance/transfers", {
+      storeId:"A1", idempotencyKey:uuid(), sourceAccountId:sourceId,
+      destinationAccountId:sourceId, amountMga:1
+    });
+    const sameAccountResponse = await worker.fetch(sameAccount, { DB: db, FANEVA_ENVIRONMENT:"staging" });
+    expect(sameAccountResponse.status).toBe(400);
+
+    const vendor = await signedPrincipal("VENDEUR", ["A1"]);
+    const denied = await signedWorkerRequest(vendor.pair, vendor.deviceId, vendor.token, "/v1/finance/transfers", {
+      storeId:"A1", idempotencyKey:uuid(), sourceAccountId:sourceId,
+      destinationAccountId:destinationId, amountMga:1
+    });
+    const deniedResponse = await worker.fetch(denied, { DB: db, FANEVA_ENVIRONMENT:"staging" });
+    expect(deniedResponse.status).toBe(403);
   });
 
 });
