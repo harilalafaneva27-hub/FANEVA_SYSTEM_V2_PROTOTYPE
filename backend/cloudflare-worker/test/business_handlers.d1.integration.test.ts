@@ -1913,7 +1913,7 @@ describe("signed mutation readback authorization and disclosure", () => {
     expect(openingRes.status).toBe(200);
     const submitReq=await signedWorkerRequest(manager.pair,manager.deviceId,manager.token,
       "/v1/finance/daily-closings/submit",{sessionId,countedBalanceMga:90,
-        noMovementConfirmed:false,expectedVersion:version+2});
+        noMovementConfirmed:false,expectedVersion:version+1});
     const submitRes=await worker.fetch(submitReq,{DB:db,FANEVA_ENVIRONMENT:"staging"});
     expect(submitRes.status).toBe(200);
     const preAdjustApprove=await signedWorkerRequest(admin.pair,admin.deviceId,admin.token,
