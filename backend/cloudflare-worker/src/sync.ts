@@ -671,3 +671,197 @@ export async function createFinancialExpense(request: Request, env: SyncEnv): Pr
   if (count?.count !== 1) return json({ error: "EXPENSE_LEDGER_READBACK_FAILED" }, 500);
   return json({ status: "APPLIED", expenseId, transactionId }, 201);
 }
+
+
+/** Create a shared supplier master record; purchases remain store-scoped. */
+export async function createSupplier(request: Request, env: SyncEnv): Promise<Response> {
+  const session = await getSession(request, env);
+  if (isResponse(session)) return session;
+  if (session.role === "VENDEUR") return json({ error: "PERMISSION_DENIED" }, 403);
+  let input: unknown;
+  try { input = await request.json(); } catch { return json({ error: "REQUEST_INVALID" }, 400); }
+  const allowed = ["displayName","phone","address","notes"];
+  if (!object(input) || Object.keys(input).some(k => !allowed.includes(k)) ||
+      !text(input.displayName,160) ||
+      (input.phone !== undefined && (typeof input.phone !== "string" || input.phone.length > 40)) ||
+      (input.address !== undefined && (typeof input.address !== "string" || input.address.length > 300)) ||
+      (input.notes !== undefined && (typeof input.notes !== "string" || input.notes.length > 1000)))
+    return json({ error: "SUPPLIER_PAYLOAD_INVALID" }, 400);
+  const supplierId = id("sup_");
+  const now = Math.floor(Date.now()/1000);
+  try {
+    await env.DB.prepare(`INSERT INTO business_suppliers
+      (supplier_id,display_name,phone,address,notes,status,version,created_by,created_at,updated_at)
+      VALUES(?1,?2,?3,?4,?5,'ACTIVE',1,?6,?7,?7)`)
+      .bind(supplierId,input.displayName.trim(),(input.phone as string|undefined)?.trim() ?? "",
+        (input.address as string|undefined)?.trim() ?? "",(input.notes as string|undefined)?.trim() ?? "",
+        session.principalId,now).run();
+  } catch (error) {
+    console.error("SUPPLIER_CREATE_FAILED",error instanceof Error ? error.message : String(error));
+    return json({ error: "SUPPLIER_CREATE_CONFLICT" },409);
+  }
+  return json({ status:"CREATED",supplierId,displayName:input.displayName.trim() },201);
+}
+
+/** Create a received purchase and its stock receipt movements as one D1 batch. */
+export async function createPurchase(request: Request, env: SyncEnv): Promise<Response> {
+  const session = await getSession(request, env);
+  if (isResponse(session)) return session;
+  if (session.role === "VENDEUR") return json({ error: "PERMISSION_DENIED" },403);
+  let input: unknown;
+  try { input = await request.json(); } catch { return json({ error:"REQUEST_INVALID" },400); }
+  const allowed = ["storeId","supplierId","idempotencyKey","lines"];
+  if (!object(input) || Object.keys(input).some(k=>!allowed.includes(k)) ||
+      typeof input.storeId!=="string" || !STORE_IDS.has(input.storeId) ||
+      typeof input.supplierId!=="string" || input.supplierId.length>100 ||
+      typeof input.idempotencyKey!=="string" || !UUID.test(input.idempotencyKey) ||
+      !Array.isArray(input.lines) || input.lines.length<1 || input.lines.length>100)
+    return json({error:"PURCHASE_PAYLOAD_INVALID"},400);
+  const storeId=input.storeId;
+  if (!session.storeIds.includes(storeId)) return json({error:"STORE_ACCESS_DENIED"},403);
+  const supplierId=input.supplierId;
+  const key=input.idempotencyKey;
+  const normalized: Array<{productId:string;quantity:number;unitCostMga:number;productCode:string;productName:string;lineTotalMga:number}>=[];
+  const seen=new Set<string>();
+  let total=0;
+  for (const raw of input.lines) {
+    if (!object(raw) || Object.keys(raw).some(k=>!["productId","quantity","unitCostMga"].includes(k)) ||
+        typeof raw.productId!=="string" || !UUID.test(raw.productId) ||
+        !Number.isSafeInteger(raw.quantity) || Number(raw.quantity)<1 || Number(raw.quantity)>2147483647 ||
+        !isMGA(raw.unitCostMga,true) || seen.has(raw.productId))
+      return json({error:"PURCHASE_LINE_INVALID"},400);
+    seen.add(raw.productId);
+    const product=await env.DB.prepare("SELECT product_code,name,is_active FROM business_products WHERE product_id=?1")
+      .bind(raw.productId).first<{product_code:string;name:string;is_active:number}>();
+    if(!product || product.is_active!==1) return json({error:"PURCHASE_PRODUCT_UNAVAILABLE",productId:raw.productId},409);
+    const lineTotal=Number(raw.quantity)*Number(raw.unitCostMga);
+    if(!Number.isSafeInteger(lineTotal) || lineTotal<0 || total>Number.MAX_SAFE_INTEGER-lineTotal)
+      return json({error:"PURCHASE_TOTAL_INVALID"},400);
+    total+=lineTotal;
+    normalized.push({productId:raw.productId,quantity:Number(raw.quantity),unitCostMga:Number(raw.unitCostMga),
+      productCode:product.product_code,productName:product.name,lineTotalMga:lineTotal});
+  }
+  if(total<1) return json({error:"PURCHASE_TOTAL_INVALID"},400);
+  const supplier=await env.DB.prepare("SELECT status FROM business_suppliers WHERE supplier_id=?1")
+    .bind(supplierId).first<{status:string}>();
+  if(!supplier || supplier.status!=="ACTIVE") return json({error:"SUPPLIER_UNAVAILABLE"},409);
+  const prior=await env.DB.prepare("SELECT purchase_id,store_id,supplier_id,total_mga,status FROM business_purchases WHERE idempotency_key=?1")
+    .bind(key).first<{purchase_id:string;store_id:string;supplier_id:string;total_mga:number;status:string}>();
+  if(prior){
+    const priorLines=await env.DB.prepare(`SELECT product_id,quantity,unit_cost_mga,line_total_mga
+      FROM business_purchase_lines WHERE purchase_id=?1 ORDER BY product_id`).bind(prior.purchase_id)
+      .all<{product_id:string;quantity:number;unit_cost_mga:number;line_total_mga:number}>();
+    const requested=[...normalized].sort((a,b)=>a.productId.localeCompare(b.productId));
+    const existing=priorLines.results??[];
+    const same=prior.store_id===storeId && prior.supplier_id===supplierId && prior.total_mga===total &&
+      prior.status==="RECEIVED" && existing.length===requested.length &&
+      existing.every((line,i)=>line.product_id===requested[i].productId && line.quantity===requested[i].quantity &&
+        line.unit_cost_mga===requested[i].unitCostMga && line.line_total_mga===requested[i].lineTotalMga);
+    return same ? json({status:"RECEIVED",purchaseId:prior.purchase_id,replayed:true}) :
+      json({error:"IDEMPOTENCY_KEY_REUSED"},409);
+  }
+  const now=Math.floor(Date.now()/1000);
+  const purchaseNumber="ACH-"+key.toUpperCase();
+  const statements:D1PreparedStatement[]=[
+    env.DB.prepare(`INSERT INTO business_purchases
+      (purchase_id,purchase_number,store_id,supplier_id,total_mga,status,idempotency_key,actor_principal_id,created_at)
+      VALUES(?1,?2,?3,?4,?5,'RECEIVED',?6,?7,?8)`)
+      .bind(key,purchaseNumber,storeId,supplierId,total,key,session.principalId,now)
+  ];
+  for(const line of normalized){
+    statements.push(env.DB.prepare(`INSERT INTO business_purchase_lines
+      (purchase_line_id,purchase_id,product_id,product_code_snapshot,product_name_snapshot,quantity,unit_cost_mga,line_total_mga)
+      VALUES(?1,?2,?3,?4,?5,?6,?7,?8)`)
+      .bind(id("pl_"),key,line.productId,line.productCode,line.productName,line.quantity,line.unitCostMga,line.lineTotalMga));
+    statements.push(env.DB.prepare(`INSERT INTO business_stock_movements
+      (movement_id,store_id,product_id,movement_type,quantity_delta,reference_id,actor_principal_id,created_at)
+      VALUES(?1,?2,?3,'RECEIPT',?4,?5,?6,?7)`)
+      .bind(id("sm_"),storeId,line.productId,line.quantity,key,session.principalId,now));
+    statements.push(env.DB.prepare(`INSERT INTO business_stock(store_id,product_id,quantity,version,updated_at)
+      VALUES(?1,?2,?3,1,?4)
+      ON CONFLICT(store_id,product_id) DO UPDATE SET quantity=quantity+excluded.quantity,
+        version=version+1,updated_at=excluded.updated_at`)
+      .bind(storeId,line.productId,line.quantity,now));
+  }
+  try { await env.DB.batch(statements); }
+  catch(error){
+    console.error("PURCHASE_D1_BATCH_FAILED",error instanceof Error?error.message:String(error));
+    const raced=await env.DB.prepare("SELECT purchase_id FROM business_purchases WHERE idempotency_key=?1")
+      .bind(key).first<{purchase_id:string}>();
+    return raced ? json({error:"PURCHASE_IDEMPOTENCY_CONFLICT"},409) : json({error:"PURCHASE_WRITE_CONFLICT"},409);
+  }
+  const readback=await env.DB.prepare(`SELECT
+      (SELECT COUNT(*) FROM business_purchase_lines WHERE purchase_id=?1) AS line_count,
+      (SELECT COUNT(*) FROM business_stock_movements WHERE reference_id=?1 AND movement_type='RECEIPT') AS receipt_count`)
+    .bind(key).first<{line_count:number;receipt_count:number}>();
+  if(readback?.line_count!==normalized.length || readback?.receipt_count!==normalized.length)
+    return json({error:"PURCHASE_READBACK_FAILED"},500);
+  return json({status:"RECEIVED",purchaseId:key,purchaseNumber,totalMga:total},201);
+}
+
+/** Record only the amount actually paid to a supplier as one financial OUTFLOW. */
+export async function createSupplierPayment(request: Request, env: SyncEnv): Promise<Response> {
+  const session=await getSession(request,env);
+  if(isResponse(session))return session;
+  if(session.role==="VENDEUR")return json({error:"PERMISSION_DENIED"},403);
+  let input:unknown;
+  try{input=await request.json();}catch{return json({error:"REQUEST_INVALID"},400);}
+  const allowed=["storeId","purchaseId","accountId","idempotencyKey","amountMga","paymentMethod","note"];
+  const methods=["CASH","MVOLA","ORANGE_MONEY","AIRTEL_MONEY","CHEQUE","VIREMENT","BANK","OTHER"];
+  if(!object(input)||Object.keys(input).some(k=>!allowed.includes(k))||
+    typeof input.storeId!=="string"||!STORE_IDS.has(input.storeId)||
+    typeof input.purchaseId!=="string"||input.purchaseId.length>100||
+    typeof input.accountId!=="string"||!UUID.test(input.accountId)||
+    typeof input.idempotencyKey!=="string"||!UUID.test(input.idempotencyKey)||
+    !isMGA(input.amountMga,false)||typeof input.paymentMethod!=="string"||!methods.includes(input.paymentMethod)||
+    (input.note!==undefined&&(typeof input.note!=="string"||input.note.length>500)))
+    return json({error:"SUPPLIER_PAYMENT_PAYLOAD_INVALID"},400);
+  const storeId=input.storeId;
+  if(!session.storeIds.includes(storeId))return json({error:"STORE_ACCESS_DENIED"},403);
+  const purchaseId=input.purchaseId,accountId=input.accountId,key=input.idempotencyKey,amount=input.amountMga;
+  const method=input.paymentMethod,note=(input.note as string|undefined)?.trim()??"";
+  const paymentCategory=["CHEQUE","VIREMENT","BANK"].includes(method)?"BANK":method;
+  const prior=await env.DB.prepare(`SELECT payment_id,purchase_id,store_id,account_id,amount_mga,payment_method,payment_category,note
+    FROM business_supplier_payments WHERE idempotency_key=?1`).bind(key)
+    .first<{payment_id:string;purchase_id:string;store_id:string;account_id:string;amount_mga:number;payment_method:string;payment_category:string;note:string}>();
+  if(prior){
+    const same=prior.purchase_id===purchaseId&&prior.store_id===storeId&&prior.account_id===accountId&&
+      prior.amount_mga===amount&&prior.payment_method===method&&prior.payment_category===paymentCategory&&prior.note===note;
+    return same?json({status:"APPLIED",paymentId:prior.payment_id,replayed:true}):json({error:"IDEMPOTENCY_KEY_REUSED"},409);
+  }
+  const purchase=await env.DB.prepare(`SELECT p.total_mga,p.status,
+      COALESCE((SELECT SUM(sp.amount_mga) FROM business_supplier_payments sp WHERE sp.purchase_id=p.purchase_id),0) AS paid_mga
+    FROM business_purchases p WHERE p.purchase_id=?1 AND p.store_id=?2`)
+    .bind(purchaseId,storeId).first<{total_mga:number;status:string;paid_mga:number}>();
+  if(!purchase||purchase.status!=="RECEIVED")return json({error:"PURCHASE_NOT_FOUND"},404);
+  if(amount>purchase.total_mga-purchase.paid_mga)return json({error:"SUPPLIER_PAYMENT_OVERPAYMENT"},409);
+  const account=await env.DB.prepare("SELECT account_type,status FROM financial_accounts WHERE account_id=?1 AND store_id=?2")
+    .bind(accountId,storeId).first<{account_type:string;status:string}>();
+  if(!account)return json({error:"FINANCIAL_ACCOUNT_NOT_FOUND"},404);
+  if(account.status!=="ACTIVE")return json({error:"FINANCIAL_ACCOUNT_INACTIVE"},409);
+  if(account.account_type!==paymentCategory)return json({error:"PAYMENT_METHOD_ACCOUNT_MISMATCH"},409);
+  const now=Math.floor(Date.now()/1000),paymentId=key,transactionId=id("ft_");
+  try{
+    await env.DB.batch([
+      env.DB.prepare(`INSERT INTO business_supplier_payments
+        (payment_id,purchase_id,store_id,amount_mga,payment_method,payment_category,account_id,idempotency_key,note,actor_principal_id,created_at)
+        VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11)`)
+        .bind(paymentId,purchaseId,storeId,amount,method,paymentCategory,accountId,key,note,session.principalId,now),
+      env.DB.prepare(`INSERT INTO financial_transactions
+        (transaction_id,store_id,account_id,transaction_type,direction,amount_mga,payment_method,payment_category,
+         source_type,source_id,idempotency_key,description,status,occurred_at,created_by,created_at)
+        VALUES(?1,?2,?3,'SUPPLIER_PAYMENT','OUTFLOW',?4,?5,?6,'SUPPLIER_PAYMENT',?7,?8,?9,'CONFIRMED',?10,?11,?10)`)
+        .bind(transactionId,storeId,accountId,amount,method,paymentCategory,paymentId,key,note,paymentId?now:now,session.principalId)
+    ]);
+  }catch(error){
+    console.error("SUPPLIER_PAYMENT_D1_BATCH_FAILED",error instanceof Error?error.message:String(error));
+    const raced=await env.DB.prepare("SELECT payment_id FROM business_supplier_payments WHERE idempotency_key=?1")
+      .bind(key).first<{payment_id:string}>();
+    return raced?json({error:"SUPPLIER_PAYMENT_CONFLICT"},409):json({error:"SUPPLIER_PAYMENT_WRITE_CONFLICT"},409);
+  }
+  const count=await env.DB.prepare(`SELECT COUNT(*) AS count FROM financial_transactions
+    WHERE source_type='SUPPLIER_PAYMENT' AND source_id=?1 AND transaction_type='SUPPLIER_PAYMENT'
+      AND direction='OUTFLOW' AND status='CONFIRMED'`).bind(paymentId).first<{count:number}>();
+  if(count?.count!==1)return json({error:"SUPPLIER_PAYMENT_READBACK_FAILED"},500);
+  return json({status:"APPLIED",paymentId,transactionId},201);
+}
