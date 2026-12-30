@@ -16,6 +16,8 @@ on:
       - feature/product-edit-delete
       - feature/cash-flow-account-admin-management
       - feature/cash-flow-android-read-integration
+      - feature/cash-flow-daily-closing
+      - feature/cash-flow-adjustment-ledger
     paths:
       - "backend/cloudflare-worker/**"
       - ".github/workflows/cloudflare-worker-security-tests.yml"
