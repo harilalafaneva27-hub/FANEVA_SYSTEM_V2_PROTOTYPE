@@ -48,7 +48,7 @@ required = {
     "business_debt_payments", "business_transfers",
     "business_stock_movements", "business_customer_balances", "business_customer_store_accounts", "business_customer_store_balances",
     "security_audit_head", "security_audit_events", "admin_device_recovery_challenges",
-    "financial_accounts", "financial_transactions", "financial_account_balances", "financial_expenses", "business_suppliers", "business_purchases", "business_purchase_lines", "business_supplier_payments", "financial_daily_sessions", "financial_daily_session_events",
+    "financial_accounts", "financial_transactions", "financial_account_balances", "financial_expenses", "business_suppliers", "business_purchases", "business_purchase_lines", "business_supplier_payments", "financial_daily_sessions", "financial_daily_session_events", "financial_daily_reopen_requests",
 }
 assert required <= tables, f"Missing tables/views: {required - tables}"
 
@@ -82,6 +82,8 @@ assert "idx_admin_device_recovery_target" in indexes
 assert "idx_financial_accounts_store_status" in indexes
 assert "idx_financial_transactions_store_time" in indexes
 assert "idx_financial_transactions_account_time" in indexes
+assert "idx_financial_daily_primary_account_day" in indexes
+assert "idx_financial_daily_reopen_pending" in indexes
 
 db.execute(
     """INSERT INTO device_registry
@@ -625,7 +627,7 @@ must_reject(
         payment_method,payment_category,source_type,source_id,idempotency_key,
         description,status,occurred_at,created_by,created_at)
        VALUES ('blocked_after_close','A1','fa_bank_a1','EXPENSE','OUTFLOW',1,
-               'CASH','CASH','EXPENSE','blocked_after_close','blocked_after_close_key',
+               'BANK','BANK','EXPENSE','blocked_after_close','blocked_after_close_key',
                'Must be blocked after approved closing','CONFIRMED',
                unixepoch('2026-12-30 12:00:00'),'admin_test',150)"""
 )
