@@ -1779,4 +1779,55 @@ describe("signed mutation readback authorization and disclosure", () => {
     expect(await managerResponse.json()).toEqual({ error: "STORE_ACCESS_DENIED" });
   });
 
+  it("opens a daily account session, accepts a GERANT no-movement close and requires ADMIN approval", async () => {
+    const manager = await signedPrincipal("GERANT", ["A1"]);
+    const admin = await signedPrincipal("ADMIN", ["A1"]);
+    const accountId = uuid();
+    await db.prepare(`INSERT INTO financial_accounts
+      (account_id,store_id,account_type,account_name,status,created_by,created_at,updated_at,version)
+      VALUES(?1,'A1','CASH','Daily closing cash','ACTIVE',?2,?3,?3,1)`)
+      .bind(accountId, manager.principalId, now).run();
+    const openRequest = await signedWorkerRequest(manager.pair, manager.deviceId, manager.token,
+      "/v1/finance/daily-closings/open", { storeId: "A1" });
+    const opened = await worker.fetch(openRequest, { DB: db, FANEVA_ENVIRONMENT: "staging" });
+    expect(opened.status).toBe(200);
+    const openedBody = await opened.json() as { sessions: Array<Record<string, unknown>>; blockedAccounts: unknown[] };
+    expect(openedBody.blockedAccounts).toEqual([]);
+    const daily = openedBody.sessions.find(row => row.account_id === accountId);
+    expect(daily).toMatchObject({ status: "OPEN", opening_balance_mga: 0, expected_balance_mga: 0 });
+    const sessionId = String(daily?.session_id);
+    const version = Number(daily?.version);
+    const submitRequest = await signedWorkerRequest(manager.pair, manager.deviceId, manager.token,
+      "/v1/finance/daily-closings/submit", {
+        sessionId, countedBalanceMga: 0, noMovementConfirmed: true,
+        closingReason: "AUCUN_MOUVEMENT", expectedVersion: version
+      });
+    const submitted = await worker.fetch(submitRequest, { DB: db, FANEVA_ENVIRONMENT: "staging" });
+    expect(submitted.status).toBe(200);
+    expect(await submitted.json()).toMatchObject({
+      status: "CLOSING_SUBMITTED", expectedBalanceMga: 0, countedBalanceMga: 0, differenceMga: 0
+    });
+    const decisionRequest = await signedWorkerRequest(admin.pair, admin.deviceId, admin.token,
+      "/v1/finance/daily-closings/decision", {
+        sessionId, decision: "APPROVE", expectedVersion: version + 1
+      });
+    const decision = await worker.fetch(decisionRequest, { DB: db, FANEVA_ENVIRONMENT: "staging" });
+    expect(decision.status).toBe(200);
+    expect(await decision.json()).toMatchObject({ status: "APPROVED", sessionId, version: version + 3 });
+    const saved = await db.prepare("SELECT status,validated_by FROM financial_daily_sessions WHERE session_id=?1")
+      .bind(sessionId).first<{status:string;validated_by:string}>();
+    expect(saved).toEqual({ status: "APPROVED", validated_by: admin.principalId });
+    await expect(db.prepare("UPDATE financial_daily_sessions SET correction_reason='mutate' WHERE session_id=?1")
+      .bind(sessionId).run()).rejects.toThrow(/FINANCIAL_DAILY_SESSION_APPROVED_IMMUTABLE/);
+  });
+
+  it("denies VENDEUR daily closing access", async () => {
+    const vendor = await signedPrincipal("VENDEUR", ["A1"]);
+    const deniedRequest = await signedWorkerRequest(vendor.pair, vendor.deviceId, vendor.token,
+      "/v1/finance/daily-closings/open", { storeId: "A1" });
+    const denied = await worker.fetch(deniedRequest, { DB: db, FANEVA_ENVIRONMENT: "staging" });
+    expect(denied.status).toBe(403);
+    expect(await denied.json()).toEqual({ error: "PERMISSION_DENIED" });
+  });
+
 });
