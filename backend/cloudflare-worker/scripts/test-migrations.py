@@ -25,6 +25,7 @@ EXPECTED_MIGRATIONS = [
     "0015_supplier_idempotency.sql",
     "0016_cash_flow_daily_closing.sql",
     "0017_cash_flow_signed_adjustments.sql",
+    "0018_cash_flow_opening_confirmation.sql",
 ]
 assert [migration.name for migration in MIGRATIONS] == EXPECTED_MIGRATIONS, (
     "Unexpected D1 migration set"
@@ -720,9 +721,9 @@ balance_before_adjustment = db.execute(
 ).fetchone()[0]
 db.execute(
     """INSERT INTO financial_cash_adjustments
-       (adjustment_id,session_id,store_id,account_id,difference_mga,amount_mga,direction,
+       (adjustment_id,session_id,adjustment_phase,store_id,account_id,difference_mga,amount_mga,direction,
         reason,expected_session_version,idempotency_key,created_by,created_at)
-       VALUES ('adjust_out','daily_adjust_out','A1','fa_bank_a1',-150,150,'OUTFLOW',
+       VALUES ('adjust_out','daily_adjust_out','CLOSING','A1','fa_bank_a1',-150,150,'OUTFLOW',
                'Ecart de caisse négatif',2,'adjust_out_key','admin_test',201)"""
 )
 db.execute(
