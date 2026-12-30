@@ -142,7 +142,7 @@ class WorkerFinanceRepository(
                 accountType = row.getString("account_type"),
                 accountName = row.getString("account_name"),
                 status = row.getString("status"),
-                balanceMga = safeMga(row, "balance_mga"),
+                balanceMga = safeMga(row, "balance_mga", allowNegative = true),
             )
         }
     }
@@ -197,11 +197,11 @@ class WorkerFinanceRepository(
         }
     }
 
-    private fun safeMga(row: JSONObject, key: String): Long {
+    private fun safeMga(row: JSONObject, key: String, allowNegative: Boolean = false): Long {
         val value = row.opt(key)
         require(value is Number) { "FINANCE_AMOUNT_INVALID" }
         val number = value.toDouble()
-        require(number.isFinite() && number >= 0.0 && number % 1.0 == 0.0 &&
+        require(number.isFinite() && number >= if (allowNegative) -9007199254740991.0 else 0.0 && number % 1.0 == 0.0 &&
             number <= 9007199254740991.0) { "FINANCE_AMOUNT_INVALID" }
         return number.toLong()
     }
