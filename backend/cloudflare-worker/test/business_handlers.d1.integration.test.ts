@@ -1362,6 +1362,27 @@ describe("D1-backed authoritative business handlers", () => {
     expect(overpayResponse.status).toBe(409);
     expect(await overpayResponse.json()).toMatchObject({error:"SUPPLIER_PAYMENT_OVERPAYMENT"});
 
+    const supplierRead=await signedWorkerRequest(auth.pair,auth.deviceId,auth.token,"/v1/suppliers/read",{storeIds:["A1"]});
+    const supplierReadResponse=await worker.fetch(supplierRead,{DB:db,FANEVA_ENVIRONMENT:"staging"});
+    expect(supplierReadResponse.status).toBe(200);
+    const supplierReadPayload=await supplierReadResponse.json() as {suppliers:Array<Record<string,unknown>>;balances:Array<Record<string,unknown>>};
+    expect(supplierReadPayload.suppliers.find(s=>s.supplier_id===supplierId)).toMatchObject({
+      purchased_mga:1000,paid_mga:400,outstanding_mga:600
+    });
+    expect(supplierReadPayload.balances).toEqual(expect.arrayContaining([
+      expect.objectContaining({supplier_id:supplierId,store_id:"A1",purchased_mga:1000,paid_mga:400,outstanding_mga:600})
+    ]));
+
+    const purchaseRead=await signedWorkerRequest(auth.pair,auth.deviceId,auth.token,"/v1/purchases/read",{storeId:"A1",supplierId});
+    const purchaseReadResponse=await worker.fetch(purchaseRead,{DB:db,FANEVA_ENVIRONMENT:"staging"});
+    expect(purchaseReadResponse.status).toBe(200);
+    const purchaseReadPayload=await purchaseReadResponse.json() as {purchases:Array<Record<string,unknown>>};
+    expect(purchaseReadPayload.purchases).toHaveLength(1);
+    expect(purchaseReadPayload.purchases[0]).toMatchObject({
+      purchase_id:purchaseId,total_mga:1000,paid_mga:400,outstanding_mga:600
+    });
+    expect(purchaseReadPayload.purchases[0].lines).toHaveLength(1);
+
     const vendor=await signedPrincipal("VENDEUR",["A1"]);
     const vendorRequest=await signedWorkerRequest(vendor.pair,vendor.deviceId,vendor.token,"/v1/suppliers",
       {displayName:"Forbidden supplier"});
