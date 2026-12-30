@@ -336,6 +336,30 @@ class WorkerFinanceRepository(
         }
     }
 
+
+    suspend fun recordDailyCashAdjustment(
+        sessionId: String,
+        idempotencyKey: String,
+        reason: String,
+        expectedVersion: Int,
+    ) {
+        require(sessionId.isCanonicalUuid() && idempotencyKey.isCanonicalUuid()) {
+            "FINANCIAL_CASH_ADJUSTMENT_ID_INVALID"
+        }
+        require(reason.isNotBlank() && reason.length <= 500) { "FINANCIAL_CASH_ADJUSTMENT_REASON_INVALID" }
+        require(expectedVersion >= 2) { "FINANCIAL_CASH_ADJUSTMENT_VERSION_INVALID" }
+        val response = post("/v1/finance/daily-closings/adjustment", JSONObject()
+            .put("sessionId", sessionId)
+            .put("idempotencyKey", idempotencyKey)
+            .put("reason", reason.trim())
+            .put("expectedVersion", expectedVersion))
+        require(response.optString("status") == "APPLIED" &&
+            response.optString("direction") in setOf("INFLOW", "OUTFLOW") &&
+            response.optLong("amountMga", 0) > 0) {
+            "FINANCIAL_CASH_ADJUSTMENT_RESPONSE_INVALID"
+        }
+    }
+
     suspend fun decideDailyReopen(requestId: String, decision: String, reason: String = "") {
         require(requestId.isCanonicalUuid()) { "FINANCIAL_DAILY_REOPEN_ID_INVALID" }
         require(decision in setOf("APPROVE", "REJECT")) { "FINANCIAL_DAILY_REOPEN_DECISION_INVALID" }
