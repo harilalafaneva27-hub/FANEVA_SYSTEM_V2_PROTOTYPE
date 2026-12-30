@@ -97,6 +97,48 @@ class WorkerFinanceRepository(
         )
     }
 
+
+    suspend fun createSupplier(displayName: String, phone: String, address: String, notes: String, idempotencyKey: String): String {
+        require(displayName.trim().isNotEmpty() && displayName.trim().length <= 160) { "SUPPLIER_NAME_INVALID" }
+        require(idempotencyKey.isCanonicalUuid()) { "IDEMPOTENCY_KEY_INVALID" }
+        val response = post("/v1/suppliers", JSONObject()
+            .put("displayName", displayName.trim()).put("phone", phone.trim())
+            .put("address", address.trim()).put("notes", notes.trim())
+            .put("idempotencyKey", idempotencyKey))
+        require(response.optString("status") == "CREATED" && response.optString("supplierId").isNotBlank()) {
+            "SUPPLIER_CREATE_RESPONSE_INVALID"
+        }
+        return response.getString("supplierId")
+    }
+
+    suspend fun recordExpense(
+        storeId: String, accountId: String, category: String, amountMga: Long,
+        paymentMethod: String, description: String, idempotencyKey: String,
+    ): String {
+        require(storeId.matches(Regex("A[1-5]"))) { "STORE_ID_INVALID" }
+        require(accountId.isCanonicalUuid()) { "FINANCIAL_ACCOUNT_ID_INVALID" }
+        require(category in setOf("LOYER","ELECTRICITE","EAU","INTERNET_TELEPHONE","TRANSPORT","CARBURANT",
+            "SALAIRE","ENTRETIEN_REPARATION","FOURNITURES","FRAIS_BANCAIRES","AUTRES")) { "EXPENSE_CATEGORY_INVALID" }
+        require(amountMga in 1..9_007_199_254_740_991L) { "EXPENSE_AMOUNT_INVALID" }
+        require(paymentMethod in setOf("CASH","MVOLA","ORANGE_MONEY","AIRTEL_MONEY","CHEQUE","VIREMENT","BANK","OTHER")) {
+            "PAYMENT_METHOD_INVALID"
+        }
+        require(description.length <= 500) { "EXPENSE_DESCRIPTION_INVALID" }
+        require(idempotencyKey.isCanonicalUuid()) { "IDEMPOTENCY_KEY_INVALID" }
+        val response = post("/v1/finance/expenses", JSONObject()
+            .put("storeId",storeId).put("accountId",accountId).put("category",category)
+            .put("amountMga",amountMga).put("paymentMethod",paymentMethod)
+            .put("description",description.trim()).put("idempotencyKey",idempotencyKey))
+        require(response.optString("status") == "APPLIED" && response.optString("expenseId").isNotBlank()) {
+            "EXPENSE_CREATE_RESPONSE_INVALID"
+        }
+        return response.getString("expenseId")
+    }
+
+    private fun String.isCanonicalUuid(): Boolean = runCatching {
+        java.util.UUID.fromString(this).toString().equals(this, ignoreCase = true) && length == 36
+    }.getOrDefault(false)
+
     private suspend fun post(path: String, body: JSONObject): JSONObject = withContext(Dispatchers.IO) {
         val session = sessions.read() ?: error("WORKER_SESSION_REQUIRED")
         require(session.expiresAt > System.currentTimeMillis() / 1000L) { "WORKER_SESSION_EXPIRED" }
