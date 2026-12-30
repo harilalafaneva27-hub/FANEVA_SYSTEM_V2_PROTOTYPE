@@ -19,6 +19,7 @@ import com.example.data.repository.SignedWorkerAuthGateway
 import com.example.data.repository.SyncRepositoryImpl
 import com.example.data.repository.WorkerV1SyncCoordinator
 import com.example.data.repository.WorkerBackedAuthRepository
+import com.example.data.repository.WorkerFinanceRepository
 import com.example.data.security.DeviceRequestSigner
 import com.example.data.security.WorkerAuthResponseParser
 import com.example.data.security.WorkerAuthTransport
@@ -28,6 +29,10 @@ import com.example.ui.navigation.FanevaApp
 import com.example.ui.theme.FanevaTheme
 
 class MainActivity : ComponentActivity() {
+
+    private val financeRepository by lazy {
+        WorkerFinanceRepository(applicationContext, BuildConfig.WORKER_BASE_URL)
+    }
 
     private val viewModel: FanevaViewModel by viewModels {
         object : ViewModelProvider.Factory {
@@ -53,17 +58,17 @@ class MainActivity : ComponentActivity() {
                     .takeIf { it }
                     ?.let { BuildConfig.WORKER_BASE_URL.takeIf(String::isNotBlank) }
                     ?.let { origin ->
-                    runCatching {
-                        val transport = WorkerAuthTransport(origin, DeviceRequestSigner())
-                        WorkerBackedAuthRepository(
-                            gateway = SignedWorkerAuthGateway(transport),
-                            credentials = EncryptedWorkerSessionCredentials(
-                                WorkerSessionStore(applicationContext)
-                            ),
-                            parser = WorkerAuthResponseParser(),
-                        )
-                    }.getOrNull()
-                }
+                        runCatching {
+                            val transport = WorkerAuthTransport(origin, DeviceRequestSigner())
+                            WorkerBackedAuthRepository(
+                                gateway = SignedWorkerAuthGateway(transport),
+                                credentials = EncryptedWorkerSessionCredentials(
+                                    WorkerSessionStore(applicationContext)
+                                ),
+                                parser = WorkerAuthResponseParser(),
+                            )
+                        }.getOrNull()
+                    }
                 val authRepository = AuthRepository(workerAuth)
                 return FanevaViewModel(fanevaRepository, syncRepository, authRepository) as T
             }
@@ -76,7 +81,7 @@ class MainActivity : ComponentActivity() {
         setContent {
             FanevaTheme {
                 Surface(modifier = Modifier.fillMaxSize()) {
-                    FanevaApp(viewModel = viewModel)
+                    FanevaApp(viewModel = viewModel, financeRepository = financeRepository)
                 }
             }
         }
