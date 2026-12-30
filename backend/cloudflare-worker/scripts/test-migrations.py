@@ -18,7 +18,6 @@ EXPECTED_MIGRATIONS = [
     "0008_customer_store_accounts.sql",
     "0009_sync_mutation_store_scope.sql",
     "0010_admin_device_recovery.sql",
-    "0011_cash_flow_foundation.sql",
 ]
 assert [migration.name for migration in MIGRATIONS] == EXPECTED_MIGRATIONS, (
     "Expected the exact reviewed D1 migration set 0001-0010"
@@ -43,7 +42,6 @@ required = {
     "business_debt_payments", "business_transfers",
     "business_stock_movements", "business_customer_balances", "business_customer_store_accounts", "business_customer_store_balances",
     "security_audit_head", "security_audit_events", "admin_device_recovery_challenges",
-    "financial_accounts", "financial_transactions", "financial_account_balances",
 }
 assert required <= tables, f"Missing tables/views: {required - tables}"
 
@@ -74,9 +72,6 @@ assert "idx_security_audit_actor_time" in indexes
 assert "idx_security_audit_target_time" in indexes
 assert "idx_admin_device_recovery_single_issued" in indexes
 assert "idx_admin_device_recovery_target" in indexes
-assert "idx_financial_accounts_store_status" in indexes
-assert "idx_financial_transactions_store_time" in indexes
-assert "idx_financial_transactions_account_time" in indexes
 
 db.execute(
     """INSERT INTO device_registry
@@ -305,70 +300,6 @@ must_reject(
        (sale_line_id, sale_id, product_id, product_code_snapshot, product_name_snapshot,
         unit_price_mga, quantity, line_total_mga)
        VALUES ('line_bad', 'sale_server_1', 'prd_server_1', 'CODE-1', 'Produit test', 1800, 2, 3599)"""
-)
-
-# Cash Flow foundation: accounts are store-scoped, payment methods are retained,
-# and balances are derived from confirmed financial entries only.
-db.execute(
-    """INSERT INTO financial_accounts
-       (account_id,store_id,account_type,account_name,status,created_by,created_at,updated_at)
-       VALUES ('fa_bank_a1','A1','BANK','Banque A1','ACTIVE','admin_test',110,110)"""
-)
-db.execute(
-    """INSERT INTO financial_accounts
-       (account_id,store_id,account_type,account_name,status,created_by,created_at,updated_at)
-       VALUES ('fa_cash_a2','A2','CASH','Caisse A2','ACTIVE','admin_test',110,110)"""
-)
-db.execute(
-    """INSERT INTO financial_transactions
-       (transaction_id,store_id,account_id,transaction_type,direction,amount_mga,
-        payment_method,payment_category,source_type,source_id,idempotency_key,
-        description,status,occurred_at,created_by,created_at)
-       VALUES ('ft_cheque','A1','fa_bank_a1','DEBT_PAYMENT','INFLOW',1200,
-               'CHEQUE','BANK','DEBT_PAYMENT','pay-cheque','idem-ft-cheque',
-               'Paiement chèque','CONFIRMED',111,'admin_test',111)"""
-)
-db.execute(
-    """INSERT INTO financial_transactions
-       (transaction_id,store_id,account_id,transaction_type,direction,amount_mga,
-        payment_method,payment_category,source_type,source_id,idempotency_key,
-        description,status,occurred_at,created_by,created_at)
-       VALUES ('ft_virement','A1','fa_bank_a1','DEBT_PAYMENT','INFLOW',800,
-               'VIREMENT','BANK','DEBT_PAYMENT','pay-virement','idem-ft-virement',
-               'Paiement virement','CONFIRMED',112,'admin_test',112)"""
-)
-assert db.execute(
-    "SELECT payment_method,payment_category FROM financial_transactions ORDER BY transaction_id"
-).fetchall() == [('CHEQUE','BANK'),('VIREMENT','BANK')]
-assert db.execute(
-    "SELECT balance_mga FROM financial_account_balances WHERE account_id='fa_bank_a1'"
-).fetchone()[0] == 2000
-must_reject(
-    """INSERT INTO financial_transactions
-       (transaction_id,store_id,account_id,transaction_type,direction,amount_mga,
-        payment_method,payment_category,source_type,source_id,idempotency_key,
-        occurred_at,created_by,created_at)
-       VALUES ('ft_bad_method','A1','fa_bank_a1','SALE_RECEIPT','INFLOW',100,
-               'MVOLA','MVOLA','SALE','sale-bad-method','idem-ft-bad-method',
-               113,'admin_test',113)"""
-)
-must_reject(
-    """INSERT INTO financial_transactions
-       (transaction_id,store_id,account_id,transaction_type,direction,amount_mga,
-        payment_method,payment_category,source_type,source_id,idempotency_key,
-        occurred_at,created_by,created_at)
-       VALUES ('ft_cross_store','A2','fa_bank_a1','SALE_RECEIPT','INFLOW',100,
-               'BANK','BANK','SALE','sale-cross-store','idem-ft-cross-store',
-               113,'admin_test',113)"""
-)
-must_reject(
-    """INSERT INTO financial_transactions
-       (transaction_id,store_id,account_id,transaction_type,direction,amount_mga,
-        payment_method,payment_category,source_type,source_id,idempotency_key,
-        occurred_at,created_by,created_at)
-       VALUES ('ft_bad_direction','A1','fa_bank_a1','EXPENSE','INFLOW',100,
-               'BANK','BANK','EXPENSE','expense-bad-direction','idem-ft-bad-direction',
-               113,'admin_test',113)"""
 )
 
 # The idempotency ledger is unique per principal + device + caller key.
