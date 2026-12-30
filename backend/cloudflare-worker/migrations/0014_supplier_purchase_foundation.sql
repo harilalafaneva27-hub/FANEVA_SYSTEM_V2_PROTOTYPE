@@ -171,3 +171,11 @@ WHEN NOT EXISTS (
 BEGIN SELECT RAISE(ABORT,'PURCHASE_PRODUCT_INACTIVE'); END;
 
 -- Source schema only: Worker mutation handlers are introduced in the next isolated PR.
+
+CREATE TRIGGER IF NOT EXISTS trg_purchase_receipt_stock_capacity
+BEFORE INSERT ON business_stock_movements
+FOR EACH ROW
+WHEN NEW.movement_type='RECEIPT'
+ AND COALESCE((SELECT quantity FROM business_stock
+   WHERE store_id=NEW.store_id AND product_id=NEW.product_id),0) > 2147483647-NEW.quantity_delta
+BEGIN SELECT RAISE(ABORT,'PURCHASE_RECEIPT_STOCK_OVERFLOW'); END;
