@@ -139,6 +139,32 @@ async function registerSession(principalId: string, deviceId: string, stores: st
   return token;
 }
 
+async function signedPrincipal(role: "ADMIN" | "GERANT" | "VENDEUR", stores: string[]) {
+  const pair = await crypto.subtle.generateKey(
+    { name: "ECDSA", namedCurve: "P-256" }, true, ["sign", "verify"]
+  );
+  const spki = new Uint8Array(await crypto.subtle.exportKey("spki", pair.publicKey));
+  const deviceId = "dev_" + await sha256Hex(spki);
+  const existing = await db.prepare("SELECT principal_id FROM auth_principals WHERE role=?1 AND status='ACTIVE' LIMIT 1")
+    .bind(role).first<{ principal_id: string }>();
+  const principalId = existing?.principal_id ?? ("usr_" + uuid());
+  await db.prepare("INSERT INTO device_registry (device_id,public_key_spki_b64url,key_algorithm,status,key_version,created_at) VALUES(?1,?2,'ECDSA_P256_SHA256','ACTIVE',1,?3)")
+    .bind(deviceId, base64Url(spki), now).run();
+  if (!existing) {
+    await db.prepare("INSERT INTO auth_principals (principal_id,username_normalized,password_hash,status,created_at,role,display_name) VALUES(?1,?2,'test-hash','ACTIVE',?3,?4,'Cash Flow integration test')")
+      .bind(principalId, principalId, now, role).run();
+  }
+  const storePlaceholders = stores.map((_, index) => "?" + (index + 2)).join(",");
+  await db.prepare("DELETE FROM auth_store_grants WHERE principal_id=?1 AND store_id NOT IN (" + storePlaceholders + ")")
+    .bind(principalId, ...stores).run();
+  for (const store of stores) {
+    await db.prepare("INSERT OR IGNORE INTO auth_store_grants (principal_id,store_id,granted_at,granted_by_principal_id) VALUES(?1,?2,?3,?1)")
+      .bind(principalId, store, now).run();
+  }
+  const token = await registerSession(principalId, deviceId, []);
+  return { pair, deviceId, token, principalId };
+}
+
 function syncRequest(path: string, body: unknown, auth: { deviceId: string; token: string } = sharedAdmin): Request {
   return new Request("https://d1-worker.test" + path, {
     method: "POST",
