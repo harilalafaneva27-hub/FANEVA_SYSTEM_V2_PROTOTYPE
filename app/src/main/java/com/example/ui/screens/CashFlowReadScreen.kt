@@ -14,7 +14,10 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Button
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -48,6 +51,17 @@ fun CashFlowReadScreen(
     var supplierRequestKey by remember { mutableStateOf<String?>(null) }
     var supplierSaving by remember { mutableStateOf(false) }
     var supplierMessage by remember { mutableStateOf<String?>(null) }
+    var expenseAmount by remember { mutableStateOf("") }
+    var expenseDescription by remember { mutableStateOf("") }
+    var expenseCategory by remember { mutableStateOf("AUTRES") }
+    var expenseMethod by remember { mutableStateOf("CASH") }
+    var expenseAccountId by remember { mutableStateOf<String?>(null) }
+    var expenseCategoryMenu by remember { mutableStateOf(false) }
+    var expenseMethodMenu by remember { mutableStateOf(false) }
+    var expenseAccountMenu by remember { mutableStateOf(false) }
+    var expenseRequestKey by remember { mutableStateOf<String?>(null) }
+    var expenseSaving by remember { mutableStateOf(false) }
+    var expenseMessage by remember { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
 
     fun refresh() {
@@ -125,6 +139,67 @@ fun CashFlowReadScreen(
         }
         error?.let { message ->
             item { Text(message, color = MaterialTheme.colorScheme.error) }
+        }
+
+        item {
+            Card(Modifier.fillMaxWidth()) {
+                Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Enregistrer une dépense", style = MaterialTheme.typography.titleLarge)
+                    val activeAccounts = snapshot?.accounts?.filter { it.status == "ACTIVE" }.orEmpty()
+                    TextButton(onClick = { expenseAccountMenu = true }, enabled = activeAccounts.isNotEmpty()) {
+                        Text(activeAccounts.firstOrNull { it.accountId == expenseAccountId }?.let {
+                            "Compte : ${it.accountName} (${it.accountType})"
+                        } ?: "Choisir un compte financier")
+                    }
+                    DropdownMenu(expanded = expenseAccountMenu, onDismissRequest = { expenseAccountMenu = false }) {
+                        activeAccounts.forEach { account ->
+                            DropdownMenuItem(text = { Text("${account.accountName} · ${account.accountType}") },
+                                onClick = { expenseAccountId = account.accountId; expenseAccountMenu = false })
+                        }
+                    }
+                    OutlinedTextField(expenseAmount, { expenseAmount = it.filter(Char::isDigit) },
+                        label = { Text("Montant (MGA)") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
+                    TextButton(onClick = { expenseCategoryMenu = true }) { Text("Catégorie : $expenseCategory") }
+                    DropdownMenu(expanded = expenseCategoryMenu, onDismissRequest = { expenseCategoryMenu = false }) {
+                        listOf("LOYER","ELECTRICITE","EAU","INTERNET_TELEPHONE","TRANSPORT","CARBURANT",
+                            "SALAIRE","ENTRETIEN_REPARATION","FOURNITURES","FRAIS_BANCAIRES","AUTRES").forEach { value ->
+                            DropdownMenuItem(text = { Text(value) }, onClick = { expenseCategory = value; expenseCategoryMenu = false })
+                        }
+                    }
+                    TextButton(onClick = { expenseMethodMenu = true }) { Text("Mode : $expenseMethod") }
+                    DropdownMenu(expanded = expenseMethodMenu, onDismissRequest = { expenseMethodMenu = false }) {
+                        listOf("CASH","MVOLA","ORANGE_MONEY","AIRTEL_MONEY","CHEQUE","VIREMENT","OTHER").forEach { value ->
+                            DropdownMenuItem(text = { Text(value) }, onClick = { expenseMethod = value; expenseMethodMenu = false })
+                        }
+                    }
+                    OutlinedTextField(expenseDescription, { expenseDescription = it },
+                        label = { Text("Motif / description") }, modifier = Modifier.fillMaxWidth())
+                    expenseMessage?.let { Text(it, color = MaterialTheme.colorScheme.primary) }
+                    val parsedAmount = expenseAmount.toLongOrNull()
+                    Button(enabled = !expenseSaving && expenseAccountId != null && parsedAmount != null &&
+                        parsedAmount > 0 && parsedAmount <= 9_007_199_254_740_991L && expenseDescription.length <= 500,
+                        onClick = {
+                            val requestKey = expenseRequestKey ?: UUID.randomUUID().toString()
+                            expenseRequestKey = requestKey
+                            scope.launch {
+                                expenseSaving = true
+                                expenseMessage = null
+                                try {
+                                    repository.recordExpense(storeId, expenseAccountId!!, expenseCategory,
+                                        parsedAmount!!, expenseMethod, expenseDescription, requestKey)
+                                    expenseRequestKey = null
+                                    expenseAmount = ""; expenseDescription = ""
+                                    expenseMessage = "Dépense confirmée par le serveur."
+                                    refresh()
+                                } catch (failure: Exception) {
+                                    expenseMessage = failure.message ?: "Échec. Réessayez avec la même clé."
+                                } finally { expenseSaving = false }
+                            }
+                        }) { Text(if (expenseSaving) "Enregistrement…" else "Confirmer la dépense") }
+                    Text("Le Worker vérifie le magasin, le compte et le moyen de paiement avant écriture.",
+                        style = MaterialTheme.typography.bodySmall)
+                }
+            }
         }
         snapshot?.let { data ->
             item { Text("Comptes financiers", style = MaterialTheme.typography.titleLarge) }
