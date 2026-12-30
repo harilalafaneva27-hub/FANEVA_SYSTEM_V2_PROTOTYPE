@@ -3,6 +3,9 @@ package com.example.data.repository
 import android.content.Context
 import com.example.data.security.DeviceRequestSigner
 import com.example.data.security.WorkerSessionStore
+import com.example.data.local.dao.ProductDao
+import com.example.data.local.entity.ProductEntity
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
@@ -50,6 +53,8 @@ data class PurchaseRow(
     val lines: List<PurchaseLineRow>,
 )
 
+data class LocalPurchaseLineInput(val localProductId: Long, val quantity: Int, val unitCostMga: Long)
+
 data class FinanceReadSnapshot(
     val accounts: List<FinancialAccountRow>,
     val suppliers: List<SupplierBalanceRow>,
@@ -64,6 +69,8 @@ data class FinanceReadSnapshot(
 class WorkerFinanceRepository(
     context: Context,
     private val baseUrl: String,
+    private val identityMappings: RemoteIdentityMappingStore? = null,
+    private val productDao: ProductDao? = null,
     private val signer: DeviceRequestSigner = DeviceRequestSigner(),
     private val client: OkHttpClient = OkHttpClient.Builder()
         .connectTimeout(20, TimeUnit.SECONDS)
@@ -133,6 +140,76 @@ class WorkerFinanceRepository(
             "EXPENSE_CREATE_RESPONSE_INVALID"
         }
         return response.getString("expenseId")
+    }
+
+
+    suspend fun loadActiveLocalProducts(): List<ProductEntity> {
+        val dao = productDao ?: error("LOCAL_PRODUCT_CATALOG_UNAVAILABLE")
+        return dao.getAllProducts().first().filter { it.isActive }
+    }
+
+    suspend fun createPurchase(
+        storeId: String,
+        supplierId: String,
+        lines: List<LocalPurchaseLineInput>,
+        idempotencyKey: String,
+    ): String {
+        require(storeId.matches(Regex("A[1-5]"))) { "STORE_ID_INVALID" }
+        require(supplierId.isCanonicalUuid()) { "SUPPLIER_ID_INVALID" }
+        require(lines.isNotEmpty() && lines.size <= 100) { "PURCHASE_LINES_INVALID" }
+        require(idempotencyKey.isCanonicalUuid()) { "IDEMPOTENCY_KEY_INVALID" }
+        val mappings = identityMappings ?: error("REMOTE_PRODUCT_IDENTITY_MAPPING_REQUIRED")
+        val seen = mutableSetOf<Long>()
+        val jsonLines = JSONArray()
+        lines.forEach { line ->
+            require(line.localProductId > 0 && seen.add(line.localProductId)) { "PURCHASE_PRODUCT_DUPLICATE_OR_INVALID" }
+            require(line.quantity in 1..Int.MAX_VALUE) { "PURCHASE_QUANTITY_INVALID" }
+            require(line.unitCostMga in 0..9_007_199_254_740_991L) { "PURCHASE_UNIT_COST_INVALID" }
+            val serverProductId = mappings.requireServerId("PRODUCT", line.localProductId)
+            require(serverProductId.isCanonicalUuid()) { "REMOTE_PRODUCT_UUID_INVALID" }
+            jsonLines.put(JSONObject()
+                .put("productId", serverProductId)
+                .put("quantity", line.quantity)
+                .put("unitCostMga", line.unitCostMga))
+        }
+        val response = post("/v1/purchases", JSONObject()
+            .put("storeId", storeId)
+            .put("supplierId", supplierId)
+            .put("idempotencyKey", idempotencyKey)
+            .put("lines", jsonLines))
+        require(response.optString("status") == "RECEIVED" && response.optString("purchaseId").isNotBlank()) {
+            "PURCHASE_CREATE_RESPONSE_INVALID"
+        }
+        return response.getString("purchaseId")
+    }
+
+    suspend fun recordSupplierPayment(
+        storeId: String,
+        purchaseId: String,
+        accountId: String,
+        amountMga: Long,
+        paymentMethod: String,
+        note: String,
+        idempotencyKey: String,
+    ): String {
+        require(storeId.matches(Regex("A[1-5]"))) { "STORE_ID_INVALID" }
+        require(purchaseId.isNotBlank() && purchaseId.length <= 100) { "PURCHASE_ID_INVALID" }
+        require(accountId.isCanonicalUuid()) { "FINANCIAL_ACCOUNT_ID_INVALID" }
+        require(amountMga in 1..9_007_199_254_740_991L) { "SUPPLIER_PAYMENT_AMOUNT_INVALID" }
+        require(paymentMethod in setOf("CASH","MVOLA","ORANGE_MONEY","AIRTEL_MONEY","CHEQUE","VIREMENT","BANK","OTHER")) {
+            "PAYMENT_METHOD_INVALID"
+        }
+        require(note.length <= 500) { "SUPPLIER_PAYMENT_NOTE_INVALID" }
+        require(idempotencyKey.isCanonicalUuid()) { "IDEMPOTENCY_KEY_INVALID" }
+        val response = post("/v1/finance/supplier-payments", JSONObject()
+            .put("storeId", storeId).put("purchaseId", purchaseId)
+            .put("accountId", accountId).put("amountMga", amountMga)
+            .put("paymentMethod", paymentMethod).put("note", note.trim())
+            .put("idempotencyKey", idempotencyKey))
+        require(response.optString("status") == "APPLIED" && response.optString("paymentId").isNotBlank()) {
+            "SUPPLIER_PAYMENT_RESPONSE_INVALID"
+        }
+        return response.getString("paymentId")
     }
 
     private fun String.isCanonicalUuid(): Boolean = runCatching {
