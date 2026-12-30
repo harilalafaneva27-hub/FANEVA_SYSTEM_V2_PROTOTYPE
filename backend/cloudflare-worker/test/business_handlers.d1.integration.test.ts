@@ -1312,8 +1312,9 @@ describe("D1-backed authoritative business handlers", () => {
       destinationAccountId:destinationId, amountMga:4000, description:"Test transfer" };
     const request = await signedWorkerRequest(auth.pair, auth.deviceId, auth.token, "/v1/finance/transfers", body);
     const response = await worker.fetch(request, { DB: db, FANEVA_ENVIRONMENT:"staging" });
-    expect(response.status).toBe(201);
-    expect(await response.json()).toMatchObject({ status:"APPLIED", transferId });
+    const transferPayload = await response.json();
+    expect(response.status, JSON.stringify(transferPayload)).toBe(201);
+    expect(transferPayload).toMatchObject({ status:"APPLIED", transferId });
 
     const balances = await db.prepare("SELECT account_id,balance_mga FROM financial_account_balances WHERE account_id IN (?1,?2) ORDER BY account_id")
       .bind(sourceId,destinationId).all<{account_id:string;balance_mga:number}>();
