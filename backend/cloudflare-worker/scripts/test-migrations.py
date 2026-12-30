@@ -19,9 +19,10 @@ EXPECTED_MIGRATIONS = [
     "0009_sync_mutation_store_scope.sql",
     "0010_admin_device_recovery.sql",
     "0011_cash_flow_foundation.sql",
+    "0012_cash_flow_transfer_guards.sql",
 ]
 assert [migration.name for migration in MIGRATIONS] == EXPECTED_MIGRATIONS, (
-    "Expected the exact reviewed D1 migration set 0001-0010"
+    "Unexpected D1 migration set"
 )
 
 db = sqlite3.connect(":memory:")
