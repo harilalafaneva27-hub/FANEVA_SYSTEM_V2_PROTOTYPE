@@ -95,7 +95,12 @@ export default {
       if (!authentication.ok) return authentication;
       return manageFinancialAccount(request, env);
     }
-    if (request.method === "POST" && url.pathname === "/v1/finance/expenses") {\n      const authentication = await verifySignedRequest(request.clone() as unknown as Request, env);\n      if (!authentication.ok) return authentication;\n      return createFinancialExpense(request, env);\n    }\n    if (request.method === "POST" && url.pathname === "/v1/finance/transfers") {
+    if (request.method === "POST" && url.pathname === "/v1/finance/expenses") {
+      const authentication = await verifySignedRequest(request.clone() as unknown as Request, env);
+      if (!authentication.ok) return authentication;
+      return createFinancialExpense(request, env);
+    }
+    if (request.method === "POST" && url.pathname === "/v1/finance/transfers") {
       const authentication = await verifySignedRequest(request.clone() as unknown as Request, env);
       if (!authentication.ok) return authentication;
       return transferFinancialAccount(request, env);
