@@ -19,6 +19,7 @@ const MIGRATIONS = [
   "0011_cash_flow_foundation.sql",
   "0012_cash_flow_transfer_guards.sql",
   "0013_cash_flow_expenses.sql",
+  "0014_supplier_purchase_foundation.sql",
 ];
 
 function required(name) {
@@ -66,7 +67,7 @@ function expectedSchemaDefinitions() {
   });
   if (result.error) throw result.error;
   assert.equal(result.status, 0,
-    "Could not build expected schema from the thirteen reviewed migrations: " + (result.stderr ?? ""));
+    "Could not build expected schema from the fourteen reviewed migrations: " + (result.stderr ?? ""));
   return JSON.parse(result.stdout);
 }
 
@@ -184,7 +185,7 @@ async function main() {
   const history = await d1Select(accountId, databaseId,
     "SELECT name FROM d1_migrations ORDER BY id");
   assert.deepEqual(history.map(row => row.name), MIGRATIONS,
-    "Applied migration history must match all thirteen reviewed files in order");
+    "Applied migration history must match all fourteen reviewed files in order");
 
   const actual = await d1Select(accountId, databaseId,
     "SELECT type,name,tbl_name,sql FROM sqlite_master WHERE name NOT LIKE 'sqlite_%' AND name NOT LIKE '_cf_%' AND name <> 'd1_migrations' ORDER BY type,name,tbl_name");
