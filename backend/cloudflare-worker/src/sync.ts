@@ -477,6 +477,88 @@ export async function manageFinancialAccount(request: Request, env: SyncEnv): Pr
     accountId, storeId, version: Number(input.expectedVersion) + 1 });
 }
 
+/** Atomic same-store transfer between two financial accounts. */
+export async function transferFinancialAccount(request: Request, env: SyncEnv): Promise<Response> {
+  const session = await getSession(request, env);
+  if (isResponse(session)) return session;
+  if (session.role === "VENDEUR") return json({ error: "PERMISSION_DENIED" }, 403);
+  let input: unknown;
+  try { input = await request.json(); } catch { return json({ error: "REQUEST_INVALID" }, 400); }
+  const allowed = ["storeId","idempotencyKey","sourceAccountId","destinationAccountId","amountMga","description"];
+  if (!object(input) || Object.keys(input).some(k => !allowed.includes(k)) ||
+      typeof input.storeId !== "string" || !STORE_IDS.has(input.storeId) ||
+      typeof input.idempotencyKey !== "string" || !UUID.test(input.idempotencyKey) ||
+      typeof input.sourceAccountId !== "string" || !UUID.test(input.sourceAccountId) ||
+      typeof input.destinationAccountId !== "string" || !UUID.test(input.destinationAccountId) ||
+      input.sourceAccountId === input.destinationAccountId || !isMGA(input.amountMga, false) ||
+      (input.description !== undefined && !text(input.description, 500))) {
+    return json({ error: "FINANCIAL_TRANSFER_PAYLOAD_INVALID" }, 400);
+  }
+  const storeId = input.storeId;
+  if (!session.storeIds.includes(storeId)) return json({ error: "STORE_ACCESS_DENIED" }, 403);
+  const transferId = input.idempotencyKey;
+  const sourceId = input.sourceAccountId;
+  const destinationId = input.destinationAccountId;
+  const amount = input.amountMga;
+  const description = (input.description as string | undefined)?.trim() ?? "";
+  const prior = await env.DB.prepare(`SELECT transaction_type,account_id,amount_mga,store_id,idempotency_key
+    FROM financial_transactions WHERE source_type='ACCOUNT_TRANSFER' AND source_id=?1
+    ORDER BY transaction_type`)
+    .bind(transferId).all<{transaction_type:string;account_id:string;amount_mga:number;store_id:string;idempotency_key:string}>();
+  if ((prior.results?.length ?? 0) > 0) {
+    const rows = prior.results ?? [];
+    const out = rows.find(r => r.transaction_type === "TRANSFER_OUT");
+    const incoming = rows.find(r => r.transaction_type === "TRANSFER_IN");
+    if (rows.length === 2 && out?.account_id === sourceId && incoming?.account_id === destinationId &&
+        out.amount_mga === amount && incoming.amount_mga === amount && out.store_id === storeId &&
+        incoming.store_id === storeId && out.idempotency_key === transferId + ":OUT" &&
+        incoming.idempotency_key === transferId + ":IN") {
+      return json({ status: "APPLIED", transferId, replayed: true });
+    }
+    return json({ error: "IDEMPOTENCY_KEY_REUSED" }, 409);
+  }
+  const accounts = await env.DB.prepare(`SELECT account_id,account_type,status FROM financial_accounts
+    WHERE store_id=?1 AND account_id IN (?2,?3)`)
+    .bind(storeId,sourceId,destinationId).all<{account_id:string;account_type:string;status:string}>();
+  const source = accounts.results?.find(a => a.account_id === sourceId);
+  const destination = accounts.results?.find(a => a.account_id === destinationId);
+  if (!source || !destination) return json({ error: "FINANCIAL_ACCOUNT_NOT_FOUND" }, 404);
+  if (source.status !== "ACTIVE" || destination.status !== "ACTIVE")
+    return json({ error: "FINANCIAL_ACCOUNT_INACTIVE" }, 409);
+  const method = (kind: string): string => kind === "CASH" ? "CASH" : kind;
+  const now = Math.floor(Date.now() / 1000);
+  const outId = id("ft_");
+  const inId = id("ft_");
+  const statements = [
+    env.DB.prepare(`INSERT INTO financial_transactions
+      (transaction_id,store_id,account_id,transaction_type,direction,amount_mga,payment_method,payment_category,
+       source_type,source_id,idempotency_key,description,status,occurred_at,created_by,created_at)
+      VALUES(?1,?2,?3,'TRANSFER_OUT','OUTFLOW',?4,?5,?5,'ACCOUNT_TRANSFER',?6,?7,?8,'CONFIRMED',?9,?10,?9)`)
+      .bind(outId,storeId,sourceId,amount,method(source.account_type),transferId,transferId+":OUT",description,now,session.principalId),
+    env.DB.prepare(`INSERT INTO financial_transactions
+      (transaction_id,store_id,account_id,transaction_type,direction,amount_mga,payment_method,payment_category,
+       source_type,source_id,idempotency_key,description,status,occurred_at,created_by,created_at)
+      VALUES(?1,?2,?3,'TRANSFER_IN','INFLOW',?4,?5,?5,'ACCOUNT_TRANSFER',?6,?7,?8,'CONFIRMED',?9,?10)`)
+      .bind(inId,storeId,destinationId,amount,method(destination.account_type),transferId,transferId+":IN",description,now,session.principalId),
+  ];
+  try {
+    await env.DB.batch(statements);
+  } catch {
+    const raced = await env.DB.prepare(`SELECT COUNT(*) AS count FROM financial_transactions
+      WHERE source_type='ACCOUNT_TRANSFER' AND source_id=?1`).bind(transferId).first<{count:number}>();
+    if ((raced?.count ?? 0) === 2) return json({ status: "APPLIED", transferId, replayed: true });
+    const balance = await env.DB.prepare("SELECT balance_mga FROM financial_account_balances WHERE account_id=?1 AND store_id=?2")
+      .bind(sourceId,storeId).first<{balance_mga:number}>();
+    if ((balance?.balance_mga ?? 0) < amount) return json({ error: "INSUFFICIENT_SOURCE_BALANCE", availableMga: balance?.balance_mga ?? 0 }, 409);
+    return json({ error: "FINANCIAL_TRANSFER_CONFLICT" }, 409);
+  }
+  const confirmed = await env.DB.prepare(`SELECT COUNT(*) AS count FROM financial_transactions
+    WHERE source_type='ACCOUNT_TRANSFER' AND source_id=?1 AND status='CONFIRMED'`)
+    .bind(transferId).first<{count:number}>();
+  if (confirmed?.count !== 2) return json({ error: "ATOMIC_COMMIT_NOT_CONFIRMED" }, 500);
+  return json({ status: "APPLIED", transferId }, 201);
+}
+
 /** Read-only financial account projection. Store scope always comes from the authenticated session. */
 export async function readFinancialAccounts(request: Request, env: SyncEnv): Promise<Response> {
   const session = await getSession(request, env);
