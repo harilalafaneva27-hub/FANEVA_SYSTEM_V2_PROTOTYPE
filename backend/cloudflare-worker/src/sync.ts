@@ -1141,7 +1141,14 @@ export async function submitDailyFinancialClosing(request: Request, env: SyncEnv
       SELECT ?1,session_id,'CLOSING_SUBMITTED',?2,?3,?4 FROM financial_daily_sessions
       WHERE session_id=?5 AND status='CLOSING_SUBMITTED' AND version=?6`)
       .bind(eventId,session.principalId,now,JSON.stringify({countedBalanceMga:input.countedBalanceMga,
-        expectedBalanceMga:expected,differenceMga:difference}),input.sessionId,Number(input.expectedVersion)+1)
+        expectedBalanceMga:expected,differenceMga:difference}),input.sessionId,Number(input.expectedVersion)+1),
+    env.DB.prepare(`INSERT INTO financial_daily_session_events
+      (event_id,session_id,event_type,actor_principal_id,occurred_at,metadata_json)
+      SELECT ?1,session_id,'CASH_ADJUSTMENT_REQUIRED',?2,?3,?4
+      FROM financial_daily_sessions WHERE session_id=?5 AND status='CLOSING_SUBMITTED'
+        AND version=?6 AND difference_mga<>0`)
+      .bind(crypto.randomUUID(),session.principalId,now,JSON.stringify({differenceMga:difference}),
+        input.sessionId,Number(input.expectedVersion)+1)
   ]);
   const saved=await env.DB.prepare(`SELECT status,version,difference_mga FROM financial_daily_sessions WHERE session_id=?1`)
     .bind(input.sessionId).first<{status:string;version:number;difference_mga:number}>();
@@ -1309,4 +1316,95 @@ export async function decideDailyFinancialReopen(request: Request, env: SyncEnv)
   if(!saved || saved.status!=="APPROVED" || saved.new_session_id!==newSessionId)
     return json({error:"FINANCIAL_DAILY_REOPEN_DECISION_CONFLICT"},409);
   return json({status:"APPROVED",requestId:input.requestId,newSessionId});
+}
+
+
+/** ADMIN-only signed cash adjustment that reconciles a non-zero daily closing difference. */
+export async function recordDailyCashAdjustment(request: Request, env: SyncEnv): Promise<Response> {
+  const session=await dailyScope(request,env);
+  if(isResponse(session)) return session;
+  if(session.role!=="ADMIN") return json({error:"ADMIN_REQUIRED"},403);
+  let input:unknown;
+  try { input=await request.json(); } catch { return json({error:"REQUEST_INVALID"},400); }
+  if(!object(input) || Object.keys(input).some(k=>!["sessionId","idempotencyKey","reason","expectedVersion"].includes(k)) ||
+     typeof input.sessionId!=="string" || !UUID.test(input.sessionId) ||
+     typeof input.idempotencyKey!=="string" || !UUID.test(input.idempotencyKey) ||
+     typeof input.reason!=="string" || !input.reason.trim() || input.reason.length>500 ||
+     !Number.isSafeInteger(input.expectedVersion) || Number(input.expectedVersion)<2)
+    return json({error:"FINANCIAL_CASH_ADJUSTMENT_INVALID"},400);
+
+  const replay=await env.DB.prepare(`SELECT adjustment_id,session_id,amount_mga,direction,reason
+    FROM financial_cash_adjustments WHERE idempotency_key=?1`)
+    .bind(input.idempotencyKey).first<{adjustment_id:string;session_id:string;amount_mga:number;direction:string;reason:string}>();
+  if(replay) {
+    if(replay.session_id!==input.sessionId || replay.reason!==input.reason.trim())
+      return json({error:"IDEMPOTENCY_KEY_REUSED"},409);
+    return json({status:"APPLIED",adjustmentId:replay.adjustment_id,replayed:true,
+      amountMga:replay.amount_mga,direction:replay.direction});
+  }
+
+  const row=await env.DB.prepare(`SELECT d.store_id,d.account_id,d.status,d.difference_mga,
+      d.counted_balance_mga,d.version,a.account_type,a.status AS account_status
+    FROM financial_daily_sessions d JOIN financial_accounts a
+      ON a.account_id=d.account_id AND a.store_id=d.store_id
+    WHERE d.session_id=?1`)
+    .bind(input.sessionId).first<{store_id:string;account_id:string;status:string;difference_mga:number|null;
+      counted_balance_mga:number|null;version:number;account_type:string;account_status:string}>();
+  if(!row) return json({error:"FINANCIAL_DAILY_SESSION_NOT_FOUND"},404);
+  if(!session.storeIds.includes(row.store_id)) return json({error:"STORE_ACCESS_DENIED"},403);
+  if(row.status!=="CLOSING_SUBMITTED" || row.version!==input.expectedVersion)
+    return json({error:"VERSION_CONFLICT"},409);
+  if(row.account_status!=="ACTIVE") return json({error:"FINANCIAL_ACCOUNT_NOT_ACTIVE"},409);
+  const difference=Number(row.difference_mga);
+  if(!Number.isSafeInteger(difference) || difference===0 || row.counted_balance_mga===null)
+    return json({error:"CASH_ADJUSTMENT_NOT_REQUIRED"},409);
+  const amount=Math.abs(difference);
+  if(!Number.isSafeInteger(amount) || amount<1) return json({error:"CASH_ADJUSTMENT_AMOUNT_INVALID"},400);
+  const direction=difference>0?"INFLOW":"OUTFLOW";
+  const adjustmentId=crypto.randomUUID(),transactionId=crypto.randomUUID();
+  const now=Math.floor(Date.now()/1000);
+  const method=row.account_type;
+  try {
+    await env.DB.batch([
+      env.DB.prepare(`INSERT INTO financial_cash_adjustments
+        (adjustment_id,session_id,store_id,account_id,difference_mga,amount_mga,direction,
+         reason,expected_session_version,idempotency_key,created_by,created_at)
+        VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12)`)
+        .bind(adjustmentId,input.sessionId,row.store_id,row.account_id,difference,amount,direction,
+          input.reason.trim(),input.expectedVersion,input.idempotencyKey,session.principalId,now),
+      env.DB.prepare(`INSERT INTO financial_transactions
+        (transaction_id,store_id,account_id,transaction_type,direction,amount_mga,
+         payment_method,payment_category,source_type,source_id,idempotency_key,description,
+         status,occurred_at,created_by,created_at)
+        VALUES(?1,?2,?3,'CASH_ADJUSTMENT',?4,?5,?6,?6,'CASH_ADJUSTMENT',?7,?8,?9,
+         'CONFIRMED',?10,?11,?10)`)
+        .bind(transactionId,row.store_id,row.account_id,direction,amount,method,adjustmentId,
+          input.idempotencyKey,input.reason.trim(),now,session.principalId),
+      env.DB.prepare(`UPDATE financial_daily_sessions SET expected_balance_mga=counted_balance_mga,
+        difference_mga=0,updated_at=?1,version=version+1
+        WHERE session_id=?2 AND status='CLOSING_SUBMITTED' AND version=?3 AND difference_mga=?4`)
+        .bind(now,input.sessionId,input.expectedVersion,difference),
+      env.DB.prepare(`INSERT INTO financial_daily_session_events
+        (event_id,session_id,event_type,actor_principal_id,occurred_at,metadata_json)
+        SELECT ?1,session_id,'CASH_ADJUSTMENT_APPLIED',?2,?3,?4
+        FROM financial_daily_sessions WHERE session_id=?5 AND status='CLOSING_SUBMITTED'
+          AND version=?6 AND difference_mga=0`)
+        .bind(crypto.randomUUID(),session.principalId,now,
+          JSON.stringify({adjustmentId,amountMga:amount,direction,reason:input.reason.trim()}),
+          input.sessionId,Number(input.expectedVersion)+1)
+    ]);
+  } catch {
+    const existing=await env.DB.prepare(`SELECT adjustment_id,session_id,amount_mga,direction,reason
+      FROM financial_cash_adjustments WHERE idempotency_key=?1`)
+      .bind(input.idempotencyKey).first<{adjustment_id:string;session_id:string;amount_mga:number;direction:string;reason:string}>();
+    if(existing && existing.session_id===input.sessionId && existing.reason===input.reason.trim())
+      return json({status:"APPLIED",adjustmentId:existing.adjustment_id,replayed:true,
+        amountMga:existing.amount_mga,direction:existing.direction});
+    return json({error:"FINANCIAL_CASH_ADJUSTMENT_CONFLICT"},409);
+  }
+  const saved=await env.DB.prepare(`SELECT status,version,difference_mga FROM financial_daily_sessions WHERE session_id=?1`)
+    .bind(input.sessionId).first<{status:string;version:number;difference_mga:number}>();
+  if(!saved || saved.status!=="CLOSING_SUBMITTED" || saved.version!==Number(input.expectedVersion)+1 || saved.difference_mga!==0)
+    return json({error:"FINANCIAL_CASH_ADJUSTMENT_READBACK_FAILED"},409);
+  return json({status:"APPLIED",adjustmentId,amountMga:amount,direction,version:saved.version});
 }

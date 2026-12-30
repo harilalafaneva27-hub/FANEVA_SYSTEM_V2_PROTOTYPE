@@ -24,6 +24,7 @@ EXPECTED_MIGRATIONS = [
     "0014_supplier_purchase_foundation.sql",
     "0015_supplier_idempotency.sql",
     "0016_cash_flow_daily_closing.sql",
+    "0017_cash_flow_signed_adjustments.sql",
 ]
 assert [migration.name for migration in MIGRATIONS] == EXPECTED_MIGRATIONS, (
     "Unexpected D1 migration set"
@@ -48,7 +49,7 @@ required = {
     "business_debt_payments", "business_transfers",
     "business_stock_movements", "business_customer_balances", "business_customer_store_accounts", "business_customer_store_balances",
     "security_audit_head", "security_audit_events", "admin_device_recovery_challenges",
-    "financial_accounts", "financial_transactions", "financial_account_balances", "financial_expenses", "business_suppliers", "business_purchases", "business_purchase_lines", "business_supplier_payments", "financial_daily_sessions", "financial_daily_session_events", "financial_daily_reopen_requests",
+    "financial_accounts", "financial_transactions", "financial_account_balances", "financial_expenses", "business_suppliers", "business_purchases", "business_purchase_lines", "business_supplier_payments", "financial_daily_sessions", "financial_daily_session_events", "financial_daily_reopen_requests", "financial_cash_adjustments",
 }
 assert required <= tables, f"Missing tables/views: {required - tables}"
 
@@ -704,6 +705,57 @@ db.execute(
        WHERE request_id='reopen_req_1'"""
 )
 must_reject("UPDATE financial_daily_reopen_requests SET reason='changed' WHERE request_id='reopen_req_1'")
+
+# Signed cash adjustments may be INFLOW or OUTFLOW and must match the submitted difference.
+db.execute(
+    """INSERT INTO financial_daily_sessions
+       (session_id,store_id,account_id,business_date,timezone,status,opening_balance_mga,
+        expected_balance_mga,counted_balance_mga,difference_mga,submitted_by,submitted_at,
+        created_at,updated_at,version)
+       VALUES ('daily_adjust_out','A1','fa_bank_a1','2027-01-02','Africa/Antananarivo',
+               'CLOSING_SUBMITTED',900,900,750,-150,'admin_test',200,199,200,2)"""
+)
+balance_before_adjustment = db.execute(
+    "SELECT balance_mga FROM financial_account_balances WHERE account_id='fa_bank_a1'"
+).fetchone()[0]
+db.execute(
+    """INSERT INTO financial_cash_adjustments
+       (adjustment_id,session_id,store_id,account_id,difference_mga,amount_mga,direction,
+        reason,expected_session_version,idempotency_key,created_by,created_at)
+       VALUES ('adjust_out','daily_adjust_out','A1','fa_bank_a1',-150,150,'OUTFLOW',
+               'Ecart de caisse négatif',2,'adjust_out_key','admin_test',201)"""
+)
+db.execute(
+    """INSERT INTO financial_transactions
+       (transaction_id,store_id,account_id,transaction_type,direction,amount_mga,
+        payment_method,payment_category,source_type,source_id,idempotency_key,description,
+        status,occurred_at,created_by,created_at)
+       VALUES ('adjust_out_tx','A1','fa_bank_a1','CASH_ADJUSTMENT','OUTFLOW',150,
+               'BANK','BANK','CASH_ADJUSTMENT','adjust_out','adjust_out_key',
+               'Correction de caisse','CONFIRMED',unixepoch('2027-01-02 12:00:00'),'admin_test',201)"""
+)
+db.execute(
+    """UPDATE financial_daily_sessions SET expected_balance_mga=750,difference_mga=0,version=3
+       WHERE session_id='daily_adjust_out' AND status='CLOSING_SUBMITTED' AND version=2"""
+)
+assert db.execute("SELECT balance_mga FROM financial_account_balances WHERE account_id='fa_bank_a1'").fetchone()[0] == balance_before_adjustment - 150
+must_reject(
+    """INSERT INTO financial_cash_adjustments
+       (adjustment_id,session_id,store_id,account_id,difference_mga,amount_mga,direction,
+        reason,expected_session_version,idempotency_key,created_by,created_at)
+       VALUES ('adjust_duplicate','daily_adjust_out','A1','fa_bank_a1',-150,150,'OUTFLOW',
+               'Doublon',2,'adjust_duplicate_key','admin_test',202)"""
+)
+must_reject(
+    """INSERT INTO financial_transactions
+       (transaction_id,store_id,account_id,transaction_type,direction,amount_mga,
+        payment_method,payment_category,source_type,source_id,idempotency_key,description,
+        status,occurred_at,created_by,created_at)
+       VALUES ('adjust_without_source','A1','fa_bank_a1','CASH_ADJUSTMENT','INFLOW',1,
+               'BANK','BANK','CASH_ADJUSTMENT','missing_adjustment','missing_adjustment_key',
+               'No source row','CONFIRMED',unixepoch('2027-01-02 12:00:00'),'admin_test',203)"""
+)
+
 # The idempotency ledger is unique per principal + device + caller key.
 db.execute(
     """INSERT INTO sync_mutations

@@ -485,20 +485,45 @@ fun CashFlowReadScreen(
                                 style = MaterialTheme.typography.bodySmall)
                         }
                         if (currentRole == "ADMIN" && closing.status == "CLOSING_SUBMITTED") {
+                            if (closing.differenceMga == 0L) {
+                                Button(enabled = !dailySaving, onClick = {
+                                    scope.launch {
+                                        dailySaving = true
+                                        dailyActionMessage = null
+                                        try {
+                                            repository.decideDailyClosing(closing.sessionId, "APPROVE", "", closing.version)
+                                            dailyActionMessage = "Clôture approuvée."
+                                            refresh()
+                                        } catch (failure: Exception) {
+                                            dailyActionMessage = failure.message ?: "Approbation impossible."
+                                        } finally { dailySaving = false }
+                                    }
+                                }) { Text("Approuver la clôture") }
+                            } else {
+                                var adjustmentReason by remember(closing.sessionId) { mutableStateOf("") }
+                                var adjustmentKey by remember(closing.sessionId) { mutableStateOf<String?>(null) }
+                                Text("Un CASH_ADJUSTMENT obligatoire de ${money.format(kotlin.math.abs(closing.differenceMga ?: 0L))} MGA sera calculé par le Worker.")
+                                OutlinedTextField(adjustmentReason, { adjustmentReason = it },
+                                    label = { Text("Motif obligatoire de l'ajustement") }, modifier = Modifier.fillMaxWidth())
+                                Button(enabled = !dailySaving && adjustmentReason.isNotBlank(), onClick = {
+                                    val requestKey = adjustmentKey ?: UUID.randomUUID().toString()
+                                    adjustmentKey = requestKey
+                                    scope.launch {
+                                        dailySaving = true
+                                        dailyActionMessage = null
+                                        try {
+                                            repository.recordDailyCashAdjustment(closing.sessionId, requestKey,
+                                                adjustmentReason, closing.version)
+                                            adjustmentKey = null
+                                            dailyActionMessage = "CASH_ADJUSTMENT appliqué. Vérifiez le solde puis approuvez la clôture."
+                                            refresh()
+                                        } catch (failure: Exception) {
+                                            dailyActionMessage = failure.message ?: "Ajustement impossible."
+                                        } finally { dailySaving = false }
+                                    }
+                                }) { Text(if (dailySaving) "Ajustement…" else "Appliquer CASH_ADJUSTMENT") }
+                            }
                             var rejectReason by remember(closing.sessionId) { mutableStateOf("") }
-                            Button(enabled = !dailySaving, onClick = {
-                                scope.launch {
-                                    dailySaving = true
-                                    dailyActionMessage = null
-                                    try {
-                                        repository.decideDailyClosing(closing.sessionId, "APPROVE", "", closing.version)
-                                        dailyActionMessage = "Clôture approuvée."
-                                        refresh()
-                                    } catch (failure: Exception) {
-                                        dailyActionMessage = failure.message ?: "Approbation impossible."
-                                    } finally { dailySaving = false }
-                                }
-                            }) { Text("Approuver la clôture") }
                             OutlinedTextField(rejectReason, { rejectReason = it }, label = { Text("Motif du rejet obligatoire") },
                                 modifier = Modifier.fillMaxWidth())
                             OutlinedButton(enabled = !dailySaving && rejectReason.isNotBlank(), onClick = {
