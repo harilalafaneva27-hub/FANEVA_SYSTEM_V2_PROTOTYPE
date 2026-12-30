@@ -1,6 +1,6 @@
 import { canonicalRequest, decodeBase64Url, sha256Hex, verifyP256Signature } from "./crypto";
 import { approveDevice, login, logout, ownerBootstrap, recoverAdminDevice, revokeDevice, validateSession } from "./auth";
-import { syncBootstrap, syncMutationReadback, syncPull, syncPush } from "./sync";
+import { readFinancialAccounts, syncBootstrap, syncMutationReadback, syncPull, syncPush } from "./sync";
 
 interface Env {
   DB: D1Database;
@@ -89,6 +89,11 @@ export default {
       const authentication = await verifySignedRequest(request.clone() as unknown as Request, env);
       if (!authentication.ok) return authentication;
       return syncMutationReadback(request, env);
+    }
+    if (request.method === "POST" && url.pathname === "/v1/finance/accounts") {
+      const authentication = await verifySignedRequest(request.clone() as unknown as Request, env);
+      if (!authentication.ok) return authentication;
+      return readFinancialAccounts(request, env);
     }
     if (request.method === "POST" && ["/v1/sync/push", "/v1/sync/pull", "/v1/sync/bootstrap"].includes(url.pathname)) {
       // Verify the signed device proof on a clone so the handler can consume the original body.

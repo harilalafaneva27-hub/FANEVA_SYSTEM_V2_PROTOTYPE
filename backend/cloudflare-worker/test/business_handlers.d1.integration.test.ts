@@ -2,7 +2,7 @@ import { env } from "cloudflare:workers";
 import { beforeAll, describe, expect, it } from "vitest";
 import { applyBusinessSale } from "../src/business_transactions";
 import { applyBusinessDebtPayment, applyBusinessTransfer } from "../src/business_transfer_debt";
-import { syncBootstrap, syncPull, syncPush } from "../src/sync";
+import { readFinancialAccounts, syncBootstrap, syncPull, syncPush } from "../src/sync";
 import { canonicalRequest, sha256Hex } from "../src/crypto";
 import worker from "../src/index";
 import type { BusinessMutationInput, BusinessSession } from "../src/business_handlers";
@@ -1394,4 +1394,46 @@ describe("signed mutation readback authorization and disclosure", () => {
     expect(response.status).toBe(404);
     expect(await response.json()).toEqual({ error: "MUTATION_READBACK_UNAVAILABLE" });
   });
+
+  it("returns financial accounts and derived balances only within authenticated store grants", async () => {
+    const auth = await signedPrincipal("ADMIN", ["A1", "A2"]);
+    const accountId = uuid();
+    await db.prepare(`INSERT INTO financial_accounts
+      (account_id,store_id,account_type,account_name,status,created_by,created_at,updated_at,version)
+      VALUES(?1,'A1','BANK','Bank A1','ACTIVE',?2,?3,?3,1)`)
+      .bind(accountId, auth.principalId, now).run();
+    await db.prepare(`INSERT INTO financial_transactions
+      (transaction_id,store_id,account_id,transaction_type,direction,amount_mga,payment_method,payment_category,
+       source_type,source_id,idempotency_key,description,status,occurred_at,created_by,created_at)
+      VALUES(?1,'A1',?2,'OPENING_BALANCE','INFLOW',25000,'BANK','BANK','OPENING_BALANCE',?3,?4,
+       'Opening balance','CONFIRMED',?5,?6,?5)`)
+      .bind(uuid(), accountId, uuid(), uuid(), now, auth.principalId).run();
+    const request = await signedWorkerRequest(auth.pair, auth.deviceId, auth.token,
+      "/v1/finance/accounts", {});
+    const response = await worker.fetch(request, { DB: db, FANEVA_ENVIRONMENT: "staging" });
+    expect(response.status).toBe(200);
+    const body = await response.json() as { accounts: Array<Record<string, unknown>>; storeIds: string[] };
+    expect(body.storeIds).toEqual(["A1", "A2"]);
+    expect(body.accounts).toContainEqual(expect.objectContaining({
+      account_id: accountId, store_id: "A1", account_type: "BANK", balance_mga: 25000
+    }));
+    expect(body.accounts.every(row => row.store_id === "A1" || row.store_id === "A2")).toBe(true);
+  });
+
+  it("denies VENDEUR and rejects a GERANT request outside granted stores", async () => {
+    const vendor = await signedPrincipal("VENDEUR", ["A1"]);
+    const vendorRequest = await signedWorkerRequest(vendor.pair, vendor.deviceId, vendor.token,
+      "/v1/finance/accounts", {});
+    const vendorResponse = await worker.fetch(vendorRequest, { DB: db, FANEVA_ENVIRONMENT: "staging" });
+    expect(vendorResponse.status).toBe(403);
+    expect(await vendorResponse.json()).toEqual({ error: "PERMISSION_DENIED" });
+
+    const manager = await signedPrincipal("GERANT", ["A1"]);
+    const managerRequest = await signedWorkerRequest(manager.pair, manager.deviceId, manager.token,
+      "/v1/finance/accounts", { storeId: "A2" });
+    const managerResponse = await worker.fetch(managerRequest, { DB: db, FANEVA_ENVIRONMENT: "staging" });
+    expect(managerResponse.status).toBe(403);
+    expect(await managerResponse.json()).toEqual({ error: "STORE_ACCESS_DENIED" });
+  });
+
 });
