@@ -1307,6 +1307,13 @@ describe("D1-backed authoritative business handlers", () => {
     const replayResponse = await worker.fetch(replay, { DB: db, FANEVA_ENVIRONMENT:"staging" });
     expect(replayResponse.status).toBe(200);
     expect(await replayResponse.json()).toMatchObject({ status:"APPLIED", transferId, replayed:true });
+
+    const reusedKey = await signedWorkerRequest(auth.pair, auth.deviceId, auth.token, "/v1/finance/transfers", {
+      ...body, amountMga:4500
+    });
+    const reusedKeyResponse = await worker.fetch(reusedKey, { DB: db, FANEVA_ENVIRONMENT:"staging" });
+    expect(reusedKeyResponse.status).toBe(409);
+    expect(await reusedKeyResponse.json()).toMatchObject({ error:"IDEMPOTENCY_KEY_REUSED" });
   });
 
   it("rejects insufficient balance, cross-store accounts, same account and VENDEUR", async () => {
