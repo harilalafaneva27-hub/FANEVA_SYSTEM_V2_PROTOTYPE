@@ -543,7 +543,10 @@ export async function transferFinancialAccount(request: Request, env: SyncEnv): 
   ];
   try {
     await env.DB.batch(statements);
-  } catch {
+  } catch (error) {
+    // Keep the client response generic, but expose the database constraint name
+    // in CI/runtime logs so a failed atomic batch can be diagnosed precisely.
+    console.error("FINANCIAL_TRANSFER_D1_BATCH_FAILED", error instanceof Error ? error.message : String(error));
     const raced = await env.DB.prepare(`SELECT transaction_type,account_id,amount_mga,store_id,idempotency_key
       FROM financial_transactions WHERE source_type='ACCOUNT_TRANSFER' AND source_id=?1`)
       .bind(transferId).all<{transaction_type:string;account_id:string;amount_mga:number;store_id:string;idempotency_key:string}>();
