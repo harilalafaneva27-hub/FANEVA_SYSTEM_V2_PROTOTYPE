@@ -674,7 +674,8 @@ db.execute(
            updated_at=139,version=5
        WHERE session_id='daily_reopen_test'"""
 )
-\n# The idempotency ledger is unique per principal + device + caller key.
+
+# The idempotency ledger is unique per principal + device + caller key.
 db.execute(
     """INSERT INTO sync_mutations
        (mutation_id, idempotency_key, principal_id, device_id, request_sha256_hex,
