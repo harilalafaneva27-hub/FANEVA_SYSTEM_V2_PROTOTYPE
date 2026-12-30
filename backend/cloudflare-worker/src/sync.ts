@@ -442,6 +442,16 @@ export async function manageFinancialAccount(request: Request, env: SyncEnv): Pr
     if (input.expectedVersion !== 0 || typeof input.accountType !== "string" || !types.includes(input.accountType) ||
         !text(input.accountName,120) || input.accountName.trim().length > 120)
       return json({ error: "FINANCIAL_ACCOUNT_PAYLOAD_INVALID" }, 400);
+    const prior = await env.DB.prepare(`SELECT store_id,account_type,account_name,opening_balance_status,version
+      FROM financial_accounts WHERE account_id=?1`).bind(accountId)
+      .first<{store_id:string;account_type:string;account_name:string;opening_balance_status:string;version:number}>();
+    if (prior) {
+      if (prior.store_id===storeId && prior.account_type===input.accountType &&
+          prior.account_name===input.accountName.trim())
+        return json({status:"CREATED",accountId,storeId,openingBalanceStatus:prior.opening_balance_status,
+          version:prior.version,replayed:true},201);
+      return json({error:"FINANCIAL_ACCOUNT_CREATE_CONFLICT"},409);
+    }
     try {
       await env.DB.prepare(`INSERT INTO financial_accounts
         (account_id,store_id,account_type,account_name,status,opening_balance_status,opening_balance_mga,created_by,created_at,updated_at,version)

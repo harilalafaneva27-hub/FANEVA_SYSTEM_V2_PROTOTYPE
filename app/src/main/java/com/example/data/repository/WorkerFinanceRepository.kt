@@ -150,7 +150,7 @@ class WorkerFinanceRepository(
 
 
 
-    suspend fun createFinancialAccount(storeId: String, accountType: String, accountName: String): String {
+    suspend fun createFinancialAccount(storeId: String, accountType: String, accountName: String, accountId: String = UUID.randomUUID().toString()): String {
         require(storeId.matches(Regex("A[1-5]"))) { "FINANCIAL_ACCOUNT_STORE_INVALID" }
         require(accountType in setOf("CASH", "MVOLA", "ORANGE_MONEY", "AIRTEL_MONEY", "BANK", "OTHER")) {
             "FINANCIAL_ACCOUNT_TYPE_INVALID"
@@ -158,14 +158,14 @@ class WorkerFinanceRepository(
         require(accountName.trim().isNotEmpty() && accountName.trim().length <= 120) {
             "FINANCIAL_ACCOUNT_NAME_INVALID"
         }
-        val accountId = UUID.randomUUID().toString()
+        require(accountId.isCanonicalUuid()) { "FINANCIAL_ACCOUNT_ID_INVALID" }
         val response = post("/v1/finance/accounts/manage", JSONObject()
             .put("action", "CREATE").put("accountId", accountId).put("storeId", storeId)
             .put("accountType", accountType).put("accountName", accountName.trim())
             .put("expectedVersion", 0))
         require(response.optString("status") == "CREATED" &&
             response.optString("accountId") == accountId &&
-            response.optString("openingBalanceStatus") == "PENDING_ADMIN") {
+            response.optString("openingBalanceStatus") in setOf("PENDING_ADMIN", "SET")) {
             "FINANCIAL_ACCOUNT_CREATE_RESPONSE_INVALID"
         }
         return accountId

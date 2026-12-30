@@ -2027,6 +2027,11 @@ describe("signed mutation readback authorization and disclosure", () => {
     const createRes=await worker.fetch(createReq,{DB:db,FANEVA_ENVIRONMENT:"staging"});
     expect(createRes.status).toBe(201);
     expect(await createRes.json()).toMatchObject({status:"CREATED",openingBalanceStatus:"PENDING_ADMIN",version:1});
+    const createReplay=await signedWorkerRequest(admin.pair,admin.deviceId,admin.token,
+      "/v1/finance/accounts/manage",{action:"CREATE",accountId,storeId:"A1",accountType:"CASH",
+        accountName:"Opening balance API test",expectedVersion:0});
+    expect(await (await worker.fetch(createReplay,{DB:db,FANEVA_ENVIRONMENT:"staging"})).json())
+      .toMatchObject({status:"CREATED",openingBalanceStatus:"PENDING_ADMIN",replayed:true});
     const idempotencyKey=uuid();
     const payload={accountId,storeId:"A1",amountMga:500,reason:"Solde initial vérifié",
       idempotencyKey,expectedVersion:1};
