@@ -93,7 +93,7 @@ CREATE TABLE IF NOT EXISTS financial_account_opening_corrections (
   CHECK (amount_mga=abs(delta_mga)),
   CHECK (direction=CASE WHEN delta_mga>0 THEN 'INFLOW' ELSE 'OUTFLOW' END),
   CHECK ((session_id IS NULL AND expected_session_version IS NULL) OR
-         (session_id IS NOT NULL AND expected_session_version>=1))
+         (session_id IS NOT NULL AND expected_session_version IS NOT NULL AND expected_session_version>=1))
 );
 CREATE TRIGGER IF NOT EXISTS trg_financial_account_opening_correction_guard
 BEFORE INSERT ON financial_account_opening_corrections

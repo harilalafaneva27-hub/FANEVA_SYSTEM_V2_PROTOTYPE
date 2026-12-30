@@ -51,7 +51,7 @@ required = {
     "business_debt_payments", "business_transfers",
     "business_stock_movements", "business_customer_balances", "business_customer_store_accounts", "business_customer_store_balances",
     "security_audit_head", "security_audit_events", "admin_device_recovery_challenges",
-    "financial_accounts", "financial_transactions", "financial_account_balances", "financial_expenses", "business_suppliers", "business_purchases", "business_purchase_lines", "business_supplier_payments", "financial_daily_sessions", "financial_daily_session_events", "financial_daily_reopen_requests", "financial_cash_adjustments", "financial_account_openings", "financial_account_opening_corrections",
+    "financial_accounts", "financial_transactions", "financial_account_balances", "financial_expenses", "business_suppliers", "business_purchases", "business_purchase_lines", "business_supplier_payments", "financial_daily_sessions", "financial_daily_session_events", "financial_daily_reopen_requests", "financial_cash_adjustments", "financial_account_openings", "financial_account_opening_corrections", "financial_account_openings", "financial_account_opening_corrections",
 }
 assert required <= tables, f"Missing tables/views: {required - tables}"
 
@@ -761,6 +761,69 @@ must_reject(
                'BANK','BANK','CASH_ADJUSTMENT','missing_adjustment','missing_adjustment_key',
                'No source row','CONFIRMED',unixepoch('2027-01-02 12:00:00'),'admin_test',203)"""
 )
+
+
+# ADMIN-only initial account opening is immutable; corrections are separate signed ledger entries.
+db.execute(
+    """INSERT INTO financial_accounts
+       (account_id,store_id,account_type,account_name,status,opening_balance_status,
+        created_by,created_at,updated_at,version)
+       VALUES ('fa_opening_a3','A3','CASH','Opening A3','ACTIVE','PENDING_ADMIN',
+               'admin_test',200,200,1)"""
+)
+must_reject(
+    """INSERT INTO financial_transactions
+       (transaction_id,store_id,account_id,transaction_type,direction,amount_mga,payment_method,
+        payment_category,source_type,source_id,idempotency_key,description,status,occurred_at,created_by,created_at)
+       VALUES ('ft_opening_blocked','A3','fa_opening_a3','SALE_RECEIPT','INFLOW',1,'CASH','CASH',
+               'SALE','sale_before_open','sale_before_open_key','Blocked','CONFIRMED',201,'admin_test',201)"""
+)
+db.execute(
+    """INSERT INTO financial_account_openings
+       (opening_id,account_id,store_id,amount_mga,reason,expected_account_version,
+        idempotency_key,created_by,created_at)
+       VALUES ('opening_a3','fa_opening_a3','A3',500,'Solde initial vérifié',1,
+               'opening_a3_key','admin_test',202)"""
+)
+db.execute(
+    """INSERT INTO financial_transactions
+       (transaction_id,store_id,account_id,transaction_type,direction,amount_mga,payment_method,
+        payment_category,source_type,source_id,idempotency_key,description,status,occurred_at,created_by,created_at)
+       VALUES ('opening_a3_tx','A3','fa_opening_a3','OPENING_BALANCE','INFLOW',500,'CASH','CASH',
+               'OPENING_BALANCE','opening_a3','opening_a3_key','Solde initial','CONFIRMED',202,'admin_test',202)"""
+)
+db.execute(
+    """UPDATE financial_accounts SET opening_balance_status='SET',opening_balance_mga=500,
+       opening_balance_reason='Solde initial vérifié',opening_balance_set_by='admin_test',
+       opening_balance_set_at=202,version=2 WHERE account_id='fa_opening_a3' AND version=1"""
+)
+assert db.execute("SELECT balance_mga FROM financial_account_balances WHERE account_id='fa_opening_a3'").fetchone()[0] == 500
+must_reject(
+    """INSERT INTO financial_account_openings
+       (opening_id,account_id,store_id,amount_mga,reason,expected_account_version,
+        idempotency_key,created_by,created_at)
+       VALUES ('opening_a3_duplicate','fa_opening_a3','A3',600,'Deuxième ouverture',2,
+               'opening_a3_duplicate_key','admin_test',203)"""
+)
+db.execute(
+    """INSERT INTO financial_account_opening_corrections
+       (correction_id,account_id,store_id,session_id,delta_mga,amount_mga,direction,reason,
+        expected_account_version,expected_session_version,idempotency_key,created_by,created_at)
+       VALUES ('opening_correction_a3','fa_opening_a3','A3',NULL,-75,75,'OUTFLOW',
+               'Rectification du solde initial',2,NULL,'opening_correction_a3_key','admin_test',204)"""
+)
+db.execute(
+    """INSERT INTO financial_transactions
+       (transaction_id,store_id,account_id,transaction_type,direction,amount_mga,payment_method,
+        payment_category,source_type,source_id,idempotency_key,description,status,occurred_at,created_by,created_at)
+       VALUES ('opening_correction_a3_tx','A3','fa_opening_a3','CASH_ADJUSTMENT','OUTFLOW',75,'CASH','CASH',
+               'OPENING_BALANCE','opening_correction_a3','opening_correction_a3_key',
+               'Rectification du solde initial','CONFIRMED',204,'admin_test',204)"""
+)
+db.execute("UPDATE financial_accounts SET version=3 WHERE account_id='fa_opening_a3' AND version=2")
+assert db.execute("SELECT balance_mga FROM financial_account_balances WHERE account_id='fa_opening_a3'").fetchone()[0] == 425
+must_reject("UPDATE financial_account_openings SET amount_mga=501 WHERE opening_id='opening_a3'")
+must_reject("DELETE FROM financial_account_opening_corrections WHERE correction_id='opening_correction_a3'")
 
 
 # ADMIN-only initial account opening is immutable; corrections are separate signed ledger entries.

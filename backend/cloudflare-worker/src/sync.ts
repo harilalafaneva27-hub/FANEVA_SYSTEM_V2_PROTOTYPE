@@ -444,13 +444,13 @@ export async function manageFinancialAccount(request: Request, env: SyncEnv): Pr
       return json({ error: "FINANCIAL_ACCOUNT_PAYLOAD_INVALID" }, 400);
     try {
       await env.DB.prepare(`INSERT INTO financial_accounts
-        (account_id,store_id,account_type,account_name,status,created_by,created_at,updated_at,version)
-        VALUES(?1,?2,?3,?4,'ACTIVE',?5,?6,?6,1)`)
+        (account_id,store_id,account_type,account_name,status,opening_balance_status,opening_balance_mga,created_by,created_at,updated_at,version)
+        VALUES(?1,?2,?3,?4,'ACTIVE','PENDING_ADMIN',0,?5,?6,?6,1)`)
         .bind(accountId,storeId,input.accountType,input.accountName.trim(),session.principalId,now).run();
     } catch {
       return json({ error: "FINANCIAL_ACCOUNT_CREATE_CONFLICT" }, 409);
     }
-    return json({ status: "CREATED", accountId, storeId, version: 1 }, 201);
+    return json({ status: "CREATED", accountId, storeId, openingBalanceStatus: "PENDING_ADMIN", version: 1 }, 201);
   }
   if (action !== "RENAME" && action !== "DEACTIVATE")
     return json({ error: "FINANCIAL_ACCOUNT_ACTION_INVALID" }, 400);
@@ -584,11 +584,13 @@ export async function readFinancialAccounts(request: Request, env: SyncEnv): Pro
     typeof input.storeId === "string" ? [input.storeId] : [];
   if (!stores.length || stores.some(store => !STORE_IDS.has(store) || !session.storeIds.includes(store)))
     return json({ error: "STORE_ACCESS_DENIED" }, 403);
-  const result = await env.DB.prepare(`SELECT account_id,store_id,account_type,account_name,status,balance_mga
-    FROM financial_account_balances
-    WHERE store_id IN (${stores.map(() => "?").join(",")})
-    ORDER BY store_id,account_type,account_name,account_id`).bind(...stores)
-    .all<{account_id:string;store_id:string;account_type:string;account_name:string;status:string;balance_mga:number}>();
+  const result = await env.DB.prepare(`SELECT b.account_id,b.store_id,b.account_type,b.account_name,b.status,b.balance_mga,
+      a.opening_balance_status,a.opening_balance_mga,a.opening_balance_reason
+    FROM financial_account_balances b JOIN financial_accounts a
+      ON a.account_id=b.account_id AND a.store_id=b.store_id
+    WHERE b.store_id IN (${stores.map(() => "?").join(",")})
+    ORDER BY b.store_id,b.account_type,b.account_name,b.account_id`).bind(...stores)
+    .all<{account_id:string;store_id:string;account_type:string;account_name:string;status:string;balance_mga:number;opening_balance_status:string;opening_balance_mga:number;opening_balance_reason:string}>();
   return json({ protocolVersion: 1, accounts: result.results ?? [], storeIds: stores });
 }
 
@@ -1034,12 +1036,16 @@ async function openDailySessionsForStores(
 ): Promise<DailyOpeningResult> {
   const day = madagascarDay();
   const yesterday = previousBusinessDate(day.date);
-  const accounts = await env.DB.prepare(`SELECT account_id,store_id FROM financial_accounts
+  const accounts = await env.DB.prepare(`SELECT account_id,store_id,opening_balance_status FROM financial_accounts
     WHERE status='ACTIVE' AND store_id IN (${stores.map(() => "?").join(",")})
     ORDER BY store_id,account_id`).bind(...stores)
-    .all<{account_id:string;store_id:string}>();
+    .all<{account_id:string;store_id:string;opening_balance_status:string}>();
   const blocked: Array<{accountId:string;storeId:string;reason:string}> = [];
   for (const account of accounts.results ?? []) {
+    if (account.opening_balance_status !== "SET") {
+      blocked.push({accountId:account.account_id,storeId:account.store_id,reason:"OPENING_BALANCE_NOT_SET"});
+      continue;
+    }
     const prior = await env.DB.prepare(`SELECT status,counted_balance_mga,opening_status FROM financial_daily_sessions
       WHERE account_id=?1 AND business_date=?2
         AND NOT EXISTS (SELECT 1 FROM financial_daily_sessions child WHERE child.reopened_from_session_id=financial_daily_sessions.session_id)
@@ -1627,4 +1633,159 @@ export async function recordDailyOpeningAdjustment(request: Request, env: SyncEn
   if(!saved || saved.opening_status!=="CONFIRMED" || saved.version!==Number(input.expectedVersion)+1 || saved.opening_difference_mga!==0)
     return json({error:"FINANCIAL_OPENING_ADJUSTMENT_READBACK_FAILED"},409);
   return json({status:"APPLIED",adjustmentId,amountMga:amount,direction,version:saved.version});
+}
+
+
+/** ADMIN sets the immutable initial balance exactly once for a newly created account. */
+export async function setFinancialAccountOpeningBalance(request: Request, env: SyncEnv): Promise<Response> {
+  const session=await getSession(request,env);
+  if(isResponse(session)) return session;
+  if(session.role!=="ADMIN") return json({error:"ADMIN_REQUIRED"},403);
+  let input:unknown;
+  try { input=await request.json(); } catch { return json({error:"REQUEST_INVALID"},400); }
+  if(!object(input) || Object.keys(input).some(k=>!["accountId","storeId","amountMga","reason","idempotencyKey","expectedVersion"].includes(k)) ||
+     typeof input.accountId!=="string" || !UUID.test(input.accountId) ||
+     typeof input.storeId!=="string" || !STORE_IDS.has(input.storeId) || !session.storeIds.includes(input.storeId) ||
+     !isMGA(input.amountMga) || typeof input.reason!=="string" || !input.reason.trim() || input.reason.length>500 ||
+     typeof input.idempotencyKey!=="string" || !UUID.test(input.idempotencyKey) ||
+     !Number.isSafeInteger(input.expectedVersion) || Number(input.expectedVersion)<1)
+    return json({error:"FINANCIAL_ACCOUNT_OPENING_INVALID"},400);
+  const replay=await env.DB.prepare(`SELECT opening_id,account_id,store_id,amount_mga,reason
+    FROM financial_account_openings WHERE idempotency_key=?1`)
+    .bind(input.idempotencyKey).first<{opening_id:string;account_id:string;store_id:string;amount_mga:number;reason:string}>();
+  if(replay) {
+    if(replay.account_id!==input.accountId || replay.store_id!==input.storeId ||
+       replay.amount_mga!==input.amountMga || replay.reason!==input.reason.trim())
+      return json({error:"IDEMPOTENCY_KEY_REUSED"},409);
+    return json({status:"SET",openingId:replay.opening_id,replayed:true,amountMga:replay.amount_mga});
+  }
+  const account=await env.DB.prepare(`SELECT account_type,status,opening_balance_status,version
+    FROM financial_accounts WHERE account_id=?1 AND store_id=?2`)
+    .bind(input.accountId,input.storeId).first<{account_type:string;status:string;opening_balance_status:string;version:number}>();
+  if(!account) return json({error:"FINANCIAL_ACCOUNT_NOT_FOUND"},404);
+  if(account.status!=="ACTIVE" || account.opening_balance_status!=="PENDING_ADMIN")
+    return json({error:"FINANCIAL_ACCOUNT_OPENING_ALREADY_SET_OR_INACTIVE"},409);
+  if(account.version!==input.expectedVersion) return json({error:"VERSION_CONFLICT"},409);
+  const openingId=crypto.randomUUID(),transactionId=crypto.randomUUID(),now=Math.floor(Date.now()/1000);
+  try {
+    await env.DB.batch([
+      env.DB.prepare(`INSERT INTO financial_account_openings
+        (opening_id,account_id,store_id,amount_mga,reason,expected_account_version,idempotency_key,created_by,created_at)
+        VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9)`)
+        .bind(openingId,input.accountId,input.storeId,input.amountMga,input.reason.trim(),
+          input.expectedVersion,input.idempotencyKey,session.principalId,now),
+      env.DB.prepare(`INSERT INTO financial_transactions
+        (transaction_id,store_id,account_id,transaction_type,direction,amount_mga,payment_method,
+         payment_category,source_type,source_id,idempotency_key,description,status,occurred_at,created_by,created_at)
+        VALUES(?1,?2,?3,'OPENING_BALANCE','INFLOW',?4,?5,?5,'OPENING_BALANCE',?6,?7,?8,
+         'CONFIRMED',?9,?10,?9)`)
+        .bind(transactionId,input.storeId,input.accountId,input.amountMga,account.account_type,
+          openingId,input.idempotencyKey,input.reason.trim(),now,session.principalId),
+      env.DB.prepare(`UPDATE financial_accounts SET opening_balance_status='SET',opening_balance_mga=?1,
+        opening_balance_reason=?2,opening_balance_set_by=?3,opening_balance_set_at=?4,
+        updated_at=?4,version=version+1 WHERE account_id=?5 AND store_id=?6
+        AND opening_balance_status='PENDING_ADMIN' AND version=?7`)
+        .bind(input.amountMga,input.reason.trim(),session.principalId,now,input.accountId,input.storeId,input.expectedVersion)
+    ]);
+  } catch {
+    const existing=await env.DB.prepare(`SELECT opening_id,account_id,store_id,amount_mga,reason
+      FROM financial_account_openings WHERE idempotency_key=?1`)
+      .bind(input.idempotencyKey).first<{opening_id:string;account_id:string;store_id:string;amount_mga:number;reason:string}>();
+    if(existing && existing.account_id===input.accountId && existing.store_id===input.storeId &&
+       existing.amount_mga===input.amountMga && existing.reason===input.reason.trim())
+      return json({status:"SET",openingId:existing.opening_id,replayed:true,amountMga:existing.amount_mga});
+    return json({error:"FINANCIAL_ACCOUNT_OPENING_CONFLICT"},409);
+  }
+  const saved=await env.DB.prepare(`SELECT opening_balance_status,opening_balance_mga,version
+    FROM financial_accounts WHERE account_id=?1 AND store_id=?2`)
+    .bind(input.accountId,input.storeId).first<{opening_balance_status:string;opening_balance_mga:number;version:number}>();
+  if(!saved || saved.opening_balance_status!=="SET" || saved.opening_balance_mga!==input.amountMga ||
+     saved.version!==Number(input.expectedVersion)+1)
+    return json({error:"FINANCIAL_ACCOUNT_OPENING_READBACK_FAILED"},409);
+  return json({status:"SET",openingId,amountMga:saved.opening_balance_mga,version:saved.version});
+}
+
+/** ADMIN corrects an immutable opening with a separate signed CASH_ADJUSTMENT source. */
+export async function correctFinancialAccountOpening(request: Request, env: SyncEnv): Promise<Response> {
+  const session=await getSession(request,env);
+  if(isResponse(session)) return session;
+  if(session.role!=="ADMIN") return json({error:"ADMIN_REQUIRED"},403);
+  let input:unknown;
+  try { input=await request.json(); } catch { return json({error:"REQUEST_INVALID"},400); }
+  if(!object(input) || Object.keys(input).some(k=>!["accountId","storeId","deltaMga","reason","idempotencyKey","expectedVersion"].includes(k)) ||
+     typeof input.accountId!=="string" || !UUID.test(input.accountId) ||
+     typeof input.storeId!=="string" || !STORE_IDS.has(input.storeId) || !session.storeIds.includes(input.storeId) ||
+     !Number.isSafeInteger(input.deltaMga) || Number(input.deltaMga)===0 ||
+     Math.abs(Number(input.deltaMga))>Number.MAX_SAFE_INTEGER ||
+     typeof input.reason!=="string" || !input.reason.trim() || input.reason.length>500 ||
+     typeof input.idempotencyKey!=="string" || !UUID.test(input.idempotencyKey) ||
+     !Number.isSafeInteger(input.expectedVersion) || Number(input.expectedVersion)<2)
+    return json({error:"FINANCIAL_ACCOUNT_OPENING_CORRECTION_INVALID"},400);
+  const replay=await env.DB.prepare(`SELECT correction_id,account_id,store_id,delta_mga,reason
+    FROM financial_account_opening_corrections WHERE idempotency_key=?1`)
+    .bind(input.idempotencyKey).first<{correction_id:string;account_id:string;store_id:string;delta_mga:number;reason:string}>();
+  if(replay) {
+    if(replay.account_id!==input.accountId || replay.store_id!==input.storeId ||
+       replay.delta_mga!==input.deltaMga || replay.reason!==input.reason.trim())
+      return json({error:"IDEMPOTENCY_KEY_REUSED"},409);
+    return json({status:"APPLIED",correctionId:replay.correction_id,deltaMga:replay.delta_mga,replayed:true});
+  }
+  const account=await env.DB.prepare(`SELECT account_type,status,opening_balance_status,version
+    FROM financial_accounts WHERE account_id=?1 AND store_id=?2`)
+    .bind(input.accountId,input.storeId).first<{account_type:string;status:string;opening_balance_status:string;version:number}>();
+  if(!account) return json({error:"FINANCIAL_ACCOUNT_NOT_FOUND"},404);
+  if(account.status!=="ACTIVE" || account.opening_balance_status!=="SET")
+    return json({error:"FINANCIAL_ACCOUNT_OPENING_NOT_SET_OR_INACTIVE"},409);
+  if(account.version!==input.expectedVersion) return json({error:"VERSION_CONFLICT"},409);
+  const day=madagascarDay();
+  const daily=await env.DB.prepare(`SELECT session_id,status,opening_status,version
+    FROM financial_daily_sessions WHERE account_id=?1 AND store_id=?2 AND business_date=?3
+      AND NOT EXISTS (SELECT 1 FROM financial_daily_sessions child WHERE child.reopened_from_session_id=financial_daily_sessions.session_id)
+    LIMIT 1`).bind(input.accountId,input.storeId,day.date)
+    .first<{session_id:string;status:string;opening_status:string;version:number}>();
+  if(daily && (daily.status!=="OPEN" || daily.opening_status!=="CONFIRMED"))
+    return json({error:"FINANCIAL_DAILY_SESSION_CLOSED_OR_OPENING_UNCONFIRMED"},409);
+  const sessionId=daily?.session_id??null,sessionVersion=daily?.version??null;
+  const delta=Number(input.deltaMga),amount=Math.abs(delta),direction=delta>0?"INFLOW":"OUTFLOW";
+  const correctionId=crypto.randomUUID(),transactionId=crypto.randomUUID(),now=Math.floor(Date.now()/1000);
+  try {
+    await env.DB.batch([
+      env.DB.prepare(`INSERT INTO financial_account_opening_corrections
+        (correction_id,account_id,store_id,session_id,delta_mga,amount_mga,direction,reason,
+         expected_account_version,expected_session_version,idempotency_key,created_by,created_at)
+        VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13)`)
+        .bind(correctionId,input.accountId,input.storeId,sessionId,delta,amount,direction,input.reason.trim(),
+          input.expectedVersion,sessionVersion,input.idempotencyKey,session.principalId,now),
+      env.DB.prepare(`INSERT INTO financial_transactions
+        (transaction_id,store_id,account_id,transaction_type,direction,amount_mga,payment_method,
+         payment_category,source_type,source_id,idempotency_key,description,status,occurred_at,created_by,created_at)
+        VALUES(?1,?2,?3,'CASH_ADJUSTMENT',?4,?5,?6,?6,'OPENING_BALANCE',?7,?8,?9,
+         'CONFIRMED',?10,?11,?10)`)
+        .bind(transactionId,input.storeId,input.accountId,direction,amount,account.account_type,
+          correctionId,input.idempotencyKey,input.reason.trim(),now,session.principalId),
+      env.DB.prepare(`UPDATE financial_accounts SET version=version+1,updated_at=?1
+        WHERE account_id=?2 AND store_id=?3 AND version=?4 AND opening_balance_status='SET'`)
+        .bind(now,input.accountId,input.storeId,input.expectedVersion),
+      ...(sessionId ? [env.DB.prepare(`INSERT INTO financial_daily_session_events
+        (event_id,session_id,event_type,actor_principal_id,occurred_at,metadata_json)
+        SELECT ?1,session_id,'CASH_ADJUSTMENT_APPLIED',?2,?3,?4
+        FROM financial_daily_sessions WHERE session_id=?5 AND version=?6`)
+        .bind(crypto.randomUUID(),session.principalId,now,
+          JSON.stringify({phase:"OPENING_CORRECTION",correctionId,deltaMga:delta,reason:input.reason.trim()}),
+          sessionId,Number(sessionVersion)+1)] : [])
+    ]);
+  } catch {
+    const existing=await env.DB.prepare(`SELECT correction_id,account_id,store_id,delta_mga,reason
+      FROM financial_account_opening_corrections WHERE idempotency_key=?1`)
+      .bind(input.idempotencyKey).first<{correction_id:string;account_id:string;store_id:string;delta_mga:number;reason:string}>();
+    if(existing && existing.account_id===input.accountId && existing.store_id===input.storeId &&
+       existing.delta_mga===input.deltaMga && existing.reason===input.reason.trim())
+      return json({status:"APPLIED",correctionId:existing.correction_id,deltaMga:existing.delta_mga,replayed:true});
+    return json({error:"FINANCIAL_ACCOUNT_OPENING_CORRECTION_CONFLICT"},409);
+  }
+  const saved=await env.DB.prepare("SELECT version,opening_balance_status FROM financial_accounts WHERE account_id=?1 AND store_id=?2")
+    .bind(input.accountId,input.storeId).first<{version:number;opening_balance_status:string}>();
+  if(!saved || saved.version!==Number(input.expectedVersion)+1 || saved.opening_balance_status!=="SET")
+    return json({error:"FINANCIAL_ACCOUNT_OPENING_CORRECTION_READBACK_FAILED"},409);
+  return json({status:"APPLIED",correctionId,deltaMga:delta,direction,amountMga:amount,version:saved.version});
 }
