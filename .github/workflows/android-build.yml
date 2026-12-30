@@ -12,6 +12,8 @@ on:
   pull_request:
     branches:
       - main
+      - feature/cash-flow-android-mutations
+      - feature/cash-flow-android-entry-forms
 
 permissions:
   contents: read
