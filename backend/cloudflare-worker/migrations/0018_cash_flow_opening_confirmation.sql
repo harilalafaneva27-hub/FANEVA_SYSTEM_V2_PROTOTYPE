@@ -17,7 +17,7 @@ FOR EACH ROW WHEN NOT (
   (OLD.opening_status='PENDING_GERANT_CONFIRMATION' AND NEW.opening_status IN ('CONFIRMED','PENDING_ADMIN_VALIDATION')) OR
   (OLD.opening_status='PENDING_ADMIN_VALIDATION' AND NEW.opening_status IN ('PENDING_CASH_ADJUSTMENT','REJECTED')) OR
   (OLD.opening_status='PENDING_CASH_ADJUSTMENT' AND NEW.opening_status='CONFIRMED') OR
-  (OLD.opening_status='REJECTED' AND NEW.opening_status='PENDING_GERANT_CONFIRMATION')
+  (OLD.opening_status='REJECTED' AND NEW.opening_status IN ('CONFIRMED','PENDING_ADMIN_VALIDATION'))
 )
 BEGIN SELECT RAISE(ABORT,'FINANCIAL_DAILY_OPENING_TRANSITION_INVALID'); END;
 
@@ -140,3 +140,11 @@ FOR EACH ROW WHEN NEW.transaction_type<>'CASH_ADJUSTMENT' AND EXISTS (
     AND NOT EXISTS (SELECT 1 FROM financial_daily_sessions child WHERE child.reopened_from_session_id=d.session_id)
 )
 BEGIN SELECT RAISE(ABORT,'FINANCIAL_DAILY_SESSION_CLOSED_OR_OPENING_UNCONFIRMED'); END;
+
+CREATE TRIGGER IF NOT EXISTS trg_financial_daily_opening_adjustment_admin_confirmation
+BEFORE UPDATE OF opening_status ON financial_daily_sessions
+FOR EACH ROW WHEN OLD.opening_status='PENDING_CASH_ADJUSTMENT' AND NEW.opening_status='CONFIRMED'
+ AND (NEW.opening_difference_mga<>0 OR NEW.opening_validated_by IS NULL OR NEW.opening_validated_at IS NULL
+   OR NOT EXISTS (SELECT 1 FROM auth_principals p WHERE p.principal_id=NEW.opening_validated_by
+     AND p.role='ADMIN' AND p.status='ACTIVE'))
+BEGIN SELECT RAISE(ABORT,'FINANCIAL_DAILY_OPENING_ADJUSTMENT_ADMIN_REQUIRED'); END;
