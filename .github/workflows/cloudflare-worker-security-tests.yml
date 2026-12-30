@@ -7,12 +7,14 @@ on:
     branches:
       - feature/owner-device-approval-audit-chain-20261125
       - feature/product-edit-delete
+      - feature/cash-flow-account-admin-management
       - safety/disposable-46154399479-encrypted-backup
       - safety/disposable-46154399479-runner-preflight
   pull_request:
     branches:
       - main
       - feature/product-edit-delete
+      - feature/cash-flow-account-admin-management
     paths:
       - "backend/cloudflare-worker/**"
       - ".github/workflows/cloudflare-worker-security-tests.yml"

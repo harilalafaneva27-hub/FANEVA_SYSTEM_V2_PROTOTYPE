@@ -420,6 +420,63 @@ export async function syncBootstrap(request: Request, env: SyncEnv): Promise<Res
   return json({protocolVersion:1,snapshot:{products,customers,stocks},cursor,storeIds:stores});
 }
 
+/** ADMIN-only account administration. Account type is immutable after creation. */
+export async function manageFinancialAccount(request: Request, env: SyncEnv): Promise<Response> {
+  const session = await getSession(request, env);
+  if (isResponse(session)) return session;
+  if (session.role !== "ADMIN") return json({ error: "ADMIN_REQUIRED" }, 403);
+  let input: unknown;
+  try { input = await request.json(); } catch { return json({ error: "REQUEST_INVALID" }, 400); }
+  if (!object(input) || Object.keys(input).some(k => !["action","accountId","storeId","accountType","accountName","expectedVersion"].includes(k)))
+    return json({ error: "FINANCIAL_ACCOUNT_REQUEST_INVALID" }, 400);
+  const action = input.action;
+  const accountId = input.accountId;
+  const storeId = input.storeId;
+  if (typeof storeId !== "string" || !STORE_IDS.has(storeId) || !session.storeIds.includes(storeId))
+    return json({ error: "STORE_ACCESS_DENIED" }, 403);
+  if (typeof accountId !== "string" || !UUID.test(accountId))
+    return json({ error: "FINANCIAL_ACCOUNT_ID_INVALID" }, 400);
+  const now = Math.floor(Date.now() / 1000);
+  if (action === "CREATE") {
+    const types = ["CASH","MVOLA","ORANGE_MONEY","AIRTEL_MONEY","BANK","OTHER"];
+    if (input.expectedVersion !== 0 || typeof input.accountType !== "string" || !types.includes(input.accountType) ||
+        !text(input.accountName,120) || input.accountName.trim().length > 120)
+      return json({ error: "FINANCIAL_ACCOUNT_PAYLOAD_INVALID" }, 400);
+    try {
+      await env.DB.prepare(`INSERT INTO financial_accounts
+        (account_id,store_id,account_type,account_name,status,created_by,created_at,updated_at,version)
+        VALUES(?1,?2,?3,?4,'ACTIVE',?5,?6,?6,1)`)
+        .bind(accountId,storeId,input.accountType,input.accountName.trim(),session.principalId,now).run();
+    } catch {
+      return json({ error: "FINANCIAL_ACCOUNT_CREATE_CONFLICT" }, 409);
+    }
+    return json({ status: "CREATED", accountId, storeId, version: 1 }, 201);
+  }
+  if (action !== "RENAME" && action !== "DEACTIVATE")
+    return json({ error: "FINANCIAL_ACCOUNT_ACTION_INVALID" }, 400);
+  if (!Number.isSafeInteger(input.expectedVersion) || Number(input.expectedVersion) < 1)
+    return json({ error: "FINANCIAL_ACCOUNT_VERSION_INVALID" }, 400);
+  if (action === "RENAME" && (!text(input.accountName,120) || input.accountName.trim().length > 120))
+    return json({ error: "FINANCIAL_ACCOUNT_NAME_INVALID" }, 400);
+  const existing = await env.DB.prepare(`SELECT status,version FROM financial_accounts
+    WHERE account_id=?1 AND store_id=?2`).bind(accountId,storeId)
+    .first<{status:string;version:number}>();
+  if (!existing) return json({ error: "FINANCIAL_ACCOUNT_NOT_FOUND" }, 404);
+  if (existing.version !== input.expectedVersion) return json({ error: "VERSION_CONFLICT" }, 409);
+  if (action === "DEACTIVATE" && existing.status === "INACTIVE")
+    return json({ error: "FINANCIAL_ACCOUNT_ALREADY_INACTIVE" }, 409);
+  const result = action === "RENAME"
+    ? await env.DB.prepare(`UPDATE financial_accounts SET account_name=?1,version=version+1,updated_at=?2
+        WHERE account_id=?3 AND store_id=?4 AND version=?5`)
+        .bind((input.accountName as string).trim(),now,accountId,storeId,input.expectedVersion).run()
+    : await env.DB.prepare(`UPDATE financial_accounts SET status='INACTIVE',version=version+1,updated_at=?1
+        WHERE account_id=?2 AND store_id=?3 AND version=?4 AND status='ACTIVE'`)
+        .bind(now,accountId,storeId,input.expectedVersion).run();
+  if ((result.meta.changes ?? 0) !== 1) return json({ error: "VERSION_CONFLICT" }, 409);
+  return json({ status: action === "RENAME" ? "UPDATED" : "DEACTIVATED",
+    accountId, storeId, version: Number(input.expectedVersion) + 1 });
+}
+
 /** Read-only financial account projection. Store scope always comes from the authenticated session. */
 export async function readFinancialAccounts(request: Request, env: SyncEnv): Promise<Response> {
   const session = await getSession(request, env);
