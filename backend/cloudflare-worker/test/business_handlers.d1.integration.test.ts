@@ -1291,6 +1291,52 @@ describe("D1-backed authoritative business handlers", () => {
     expect(await denied.json()).toEqual({ error: "STORE_ACCESS_DENIED" });
   });
 
+  it("records one authorized expense OUTFLOW atomically and preserves BANK payment methods", async () => {
+    const auth = await signedPrincipal("GERANT", ["A1"]);
+    const accountId = uuid();
+    await db.prepare(`INSERT INTO financial_accounts
+      (account_id,store_id,account_type,account_name,status,created_by,created_at,updated_at,version)
+      VALUES(?1,'A1','BANK','Expense bank','ACTIVE',?2,?3,?3,1)`)
+      .bind(accountId,auth.principalId,now).run();
+    const openingId = uuid();
+    await db.prepare(`INSERT INTO financial_transactions
+      (transaction_id,store_id,account_id,transaction_type,direction,amount_mga,payment_method,payment_category,
+       source_type,source_id,idempotency_key,description,status,occurred_at,created_by,created_at)
+      VALUES(?1,'A1',?2,'OPENING_BALANCE','INFLOW',20000,'BANK','BANK','OPENING_BALANCE',?3,?4,
+       'Opening','CONFIRMED',?5,?6,?5)`)
+      .bind(uuid(),accountId,openingId,uuid(),now,auth.principalId).run();
+    const body = { storeId:"A1", idempotencyKey:uuid(), accountId, category:"ELECTRICITE",
+      amountMga:2500, paymentMethod:"VIREMENT", description:"Facture électricité" };
+    const request = await signedWorkerRequest(auth.pair,auth.deviceId,auth.token,"/v1/finance/expenses",body);
+    const response = await worker.fetch(request,{ DB:db,FANEVA_ENVIRONMENT:"staging" });
+    const payload = await response.json() as Record<string,unknown>;
+    expect(response.status,JSON.stringify(payload)).toBe(201);
+    expect(payload).toMatchObject({status:"APPLIED"});
+    const expenseId = payload.expenseId as string;
+    const source = await db.prepare("SELECT category,amount_mga,payment_method,payment_category FROM financial_expenses WHERE expense_id=?1")
+      .bind(expenseId).first();
+    expect(source).toEqual({category:"ELECTRICITE",amount_mga:2500,payment_method:"VIREMENT",payment_category:"BANK"});
+    const ledger = await db.prepare("SELECT transaction_type,direction,amount_mga,payment_method,payment_category FROM financial_transactions WHERE source_type='EXPENSE' AND source_id=?1")
+      .bind(expenseId).all();
+    expect(ledger.results).toEqual([{transaction_type:"EXPENSE",direction:"OUTFLOW",amount_mga:2500,payment_method:"VIREMENT",payment_category:"BANK"}]);
+    expect(await db.prepare("SELECT balance_mga FROM financial_account_balances WHERE account_id=?1")
+      .bind(accountId).first()).toEqual({balance_mga:17500});
+
+    const replay = await signedWorkerRequest(auth.pair,auth.deviceId,auth.token,"/v1/finance/expenses",body);
+    const replayResponse = await worker.fetch(replay,{DB:db,FANEVA_ENVIRONMENT:"staging"});
+    expect(replayResponse.status).toBe(200);
+    expect(await replayResponse.json()).toMatchObject({status:"APPLIED",expenseId,replayed:true});
+    expect(await db.prepare("SELECT COUNT(*) AS n FROM financial_transactions WHERE source_type='EXPENSE' AND source_id=?1")
+      .bind(expenseId).first()).toEqual({n:1});
+
+    const vendor = await signedPrincipal("VENDEUR",["A1"]);
+    const deniedRequest = await signedWorkerRequest(vendor.pair,vendor.deviceId,vendor.token,"/v1/finance/expenses",
+      {...body,idempotencyKey:uuid()});
+    const denied = await worker.fetch(deniedRequest,{DB:db,FANEVA_ENVIRONMENT:"staging"});
+    expect(denied.status).toBe(403);
+    expect(await denied.json()).toEqual({error:"PERMISSION_DENIED"});
+  });
+
   it("atomically transfers between active same-store accounts and replays idempotently", async () => {
     const auth = await signedPrincipal("GERANT", ["A1"]);
     const sourceId = uuid();
