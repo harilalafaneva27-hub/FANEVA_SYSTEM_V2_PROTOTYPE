@@ -61,6 +61,9 @@ fun CashFlowReadScreen(
 ) {
     var snapshot by remember { mutableStateOf<FinanceReadSnapshot?>(null) }
     var dashboardReport by remember { mutableStateOf<FinanceDashboardReport?>(null) }
+    var reportFromDate by remember { mutableStateOf("") }
+    var reportToDate by remember { mutableStateOf("") }
+    var reportLoading by remember { mutableStateOf(false) }
     var dailySnapshot by remember { mutableStateOf<DailyClosingSnapshot?>(null) }
     var dailyActionMessage by remember { mutableStateOf<String?>(null) }
     var dailySaving by remember { mutableStateOf(false) }
@@ -184,6 +187,34 @@ fun CashFlowReadScreen(
                     Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
                         Text("Tableau de bord financier", style = MaterialTheme.typography.titleLarge)
                         Text("Période : ${report.fromDate} au ${report.toDate}", style = MaterialTheme.typography.bodySmall)
+                        Text("Période personnalisée (AAAA-MM-JJ)", style = MaterialTheme.typography.labelMedium)
+                        OutlinedTextField(
+                            value = reportFromDate, onValueChange = { reportFromDate = it },
+                            label = { Text("Date début") }, singleLine = true, modifier = Modifier.fillMaxWidth()
+                        )
+                        OutlinedTextField(
+                            value = reportToDate, onValueChange = { reportToDate = it },
+                            label = { Text("Date fin") }, singleLine = true, modifier = Modifier.fillMaxWidth()
+                        )
+                        OutlinedButton(
+                            enabled = !reportLoading && ((reportFromDate.isBlank() && reportToDate.isBlank()) ||
+                                (reportFromDate.isNotBlank() && reportToDate.isNotBlank())),
+                            onClick = {
+                                scope.launch {
+                                    reportLoading = true
+                                    exportMessage = null
+                                    try {
+                                        dashboardReport = repository.readDashboardReport(
+                                            setOf(storeId),
+                                            reportFromDate.trim().takeIf { it.isNotEmpty() },
+                                            reportToDate.trim().takeIf { it.isNotEmpty() }
+                                        )
+                                    } catch (failure: Exception) {
+                                        exportMessage = "Lecture rapport impossible : ${failure.message}"
+                                    } finally { reportLoading = false }
+                                }
+                            }
+                        ) { Text(if (reportLoading) "Chargement…" else "Charger la période") }
                         Text("Encaissements réels : ${money.format(report.receiptsMga)} MGA")
                         Text("Dépenses et paiements fournisseurs : ${money.format(report.operatingOutflowsMga)} MGA")
                         Text("Solde net des mouvements d'exploitation : ${money.format(report.receiptsMga - report.operatingOutflowsMga)} MGA")
@@ -200,6 +231,13 @@ fun CashFlowReadScreen(
                             Text("Dépenses par catégorie", style = MaterialTheme.typography.titleMedium)
                             report.expenseBreakdown.forEach { row ->
                                 Text("${row.category} : ${money.format(row.amountMga)} MGA (${row.operationCount})",
+                                    style = MaterialTheme.typography.bodySmall)
+                            }
+                        }
+                        if (report.paymentMethodBreakdown.isNotEmpty()) {
+                            Text("Détail des modes de paiement", style = MaterialTheme.typography.titleMedium)
+                            report.paymentMethodBreakdown.forEach { row ->
+                                Text("${row.transactionType} · ${row.direction} · ${row.paymentMethod} / ${row.paymentCategory} : ${money.format(row.amountMga)} MGA (${row.operationCount})",
                                     style = MaterialTheme.typography.bodySmall)
                             }
                         }
@@ -848,28 +886,3 @@ fun CashFlowReadScreen(
                                         refresh()
                                     } catch (failure: Exception) {
                                         dailyActionMessage = failure.message ?: "Approbation de réouverture impossible."
-                                    } finally { dailySaving = false }
-                                }
-                            }) { Text("Approuver la réouverture") }
-                            OutlinedTextField(rejectReason, { rejectReason = it },
-                                label = { Text("Motif de refus") }, modifier = Modifier.fillMaxWidth())
-                            OutlinedButton(enabled = !dailySaving && rejectReason.isNotBlank(), onClick = {
-                                scope.launch {
-                                    dailySaving = true
-                                    dailyActionMessage = null
-                                    try {
-                                        repository.decideDailyReopen(request.requestId, "REJECT", rejectReason)
-                                        dailyActionMessage = "Demande de réouverture refusée."
-                                        refresh()
-                                    } catch (failure: Exception) {
-                                        dailyActionMessage = failure.message ?: "Refus impossible."
-                                    } finally { dailySaving = false }
-                                }
-                            }) { Text("Refuser la réouverture") }
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
