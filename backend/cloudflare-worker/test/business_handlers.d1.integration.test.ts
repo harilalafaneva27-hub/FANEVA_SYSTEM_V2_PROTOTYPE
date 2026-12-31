@@ -2141,7 +2141,8 @@ describe("signed mutation readback authorization and disclosure", () => {
       VALUES(?1,'A1','CASH','Dashboard account','ACTIVE','PENDING_ADMIN',?2,?3,?3,1)`)
       .bind(accountId,admin.principalId,now).run();
     await seedInitialOpening(accountId,"A1","CASH",12500,admin.principalId);
-    const date=new Date((now+10800)*1000).toISOString().slice(0,10);
+    // Use an isolated future business date so shared D1 fixtures from other tests cannot affect period totals.
+    const date="2099-01-01";
     const request=await signedWorkerRequest(admin.pair,admin.deviceId,admin.token,
       "/v1/finance/dashboard-report",{storeIds:["A1"],fromDate:date,toDate:date});
     const response=await worker.fetch(request,{DB:db,FANEVA_ENVIRONMENT:"staging"});
