@@ -102,6 +102,10 @@ data class DailyClosingSnapshot(
 
 
 data class FinanceExpenseCategoryRow(val storeId: String, val category: String, val amountMga: Long, val operationCount: Int)
+data class FinancePaymentMethodRow(
+    val storeId: String, val transactionType: String, val direction: String,
+    val paymentMethod: String, val paymentCategory: String, val amountMga: Long, val operationCount: Int,
+)
 
 data class FinanceDashboardReport(
     val fromDate: String,
@@ -116,6 +120,7 @@ data class FinanceDashboardReport(
     val customerReceivablesMga: Long,
     val pendingDailyClosings: Int,
     val expenseBreakdown: List<FinanceExpenseCategoryRow>,
+    val paymentMethodBreakdown: List<FinancePaymentMethodRow> = emptyList(),
 )
 
 data class FinanceReadSnapshot(
@@ -170,12 +175,17 @@ class WorkerFinanceRepository(
 
 
 
-    suspend fun readDashboardReport(storeIds: Set<String>): FinanceDashboardReport {
+    suspend fun readDashboardReport(
+        storeIds: Set<String>, fromDate: String? = null, toDate: String? = null,
+    ): FinanceDashboardReport {
         require(storeIds.isNotEmpty() && storeIds.size <= 5 && storeIds.all { it.matches(Regex("A[1-5]")) }) {
             "FINANCIAL_REPORT_STORE_SCOPE_INVALID"
         }
-        val response = post("/v1/finance/dashboard-report", JSONObject().put("storeIds",
-            JSONArray().also { array -> storeIds.sorted().forEach(array::put) }))
+        val request = JSONObject().put("storeIds",
+            JSONArray().also { array -> storeIds.sorted().forEach(array::put) })
+        if (fromDate != null) request.put("fromDate", fromDate)
+        if (toDate != null) request.put("toDate", toDate)
+        val response = post("/v1/finance/dashboard-report", request)
         require(response.optInt("protocolVersion", -1) == 1 &&
             response.optString("timezone") == "Africa/Antananarivo") {
             "FINANCIAL_REPORT_PROTOCOL_INVALID"
@@ -234,8 +244,21 @@ class WorkerFinanceRepository(
             if (row.getString("status") != "APPROVED") pendingClosings = Math.addExact(pendingClosings, row.optInt("session_count", 0))
         }
         require(pendingClosings >= 0) { "FINANCIAL_REPORT_COUNT_INVALID" }
+        val methodRows = response.optJSONArray("paymentMethodBreakdown") ?: JSONArray()
+        val paymentMethods = (0 until methodRows.length()).map { index ->
+            val row = methodRows.getJSONObject(index)
+            val rowStore = row.getString("store_id")
+            require(rowStore in storeIds) { "FINANCIAL_REPORT_PAYMENT_STORE_MISMATCH" }
+            val method = row.getString("payment_method")
+            require(method in setOf("CASH","MVOLA","ORANGE_MONEY","AIRTEL_MONEY","CHEQUE","VIREMENT","BANK","OTHER")) {
+                "FINANCIAL_REPORT_PAYMENT_METHOD_INVALID"
+            }
+            FinancePaymentMethodRow(rowStore, row.getString("transaction_type"), row.getString("direction"),
+                method, row.getString("payment_category"), safeMga(row, "amount_mga"),
+                row.optInt("operation_count", 0).also { require(it >= 0) { "FINANCIAL_REPORT_COUNT_INVALID" } })
+        }
         return FinanceDashboardReport(fromDate, toDate, receipts, outflows, adjustmentIn, adjustmentOut,
-            transferIn, transferOut, supplierOutstanding, customerReceivables, pendingClosings, expenses)
+            transferIn, transferOut, supplierOutstanding, customerReceivables, pendingClosings, expenses, paymentMethods)
     }
 
     suspend fun createFinancialAccount(storeId: String, accountType: String, accountName: String, accountId: String = UUID.randomUUID().toString()): String {
