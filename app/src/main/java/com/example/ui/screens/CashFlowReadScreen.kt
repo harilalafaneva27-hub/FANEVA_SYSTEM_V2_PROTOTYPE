@@ -221,6 +221,13 @@ fun CashFlowReadScreen(
                         Text("Créances clients : ${money.format(report.customerReceivablesMga)} MGA")
                         Text("Dettes fournisseurs : ${money.format(report.supplierOutstandingMga)} MGA")
                         Text("Clôtures non approuvées : ${report.pendingDailyClosings}")
+                        if (report.accountBalances.isNotEmpty()) {
+                            Text("Soldes des comptes financiers", style = MaterialTheme.typography.titleMedium)
+                            report.accountBalances.forEach { row ->
+                                Text("${row.storeId} · ${row.accountType} · ${row.accountName} : ${money.format(row.balanceMga)} MGA · ${row.status}",
+                                    style = MaterialTheme.typography.bodySmall)
+                            }
+                        }
                         if (report.adjustmentsInMga != 0L || report.adjustmentsOutMga != 0L) {
                             Text("Ajustements caisse · Entrée : ${money.format(report.adjustmentsInMga)} MGA · Sortie : ${money.format(report.adjustmentsOutMga)} MGA")
                         }
@@ -878,11 +885,3 @@ fun CashFlowReadScreen(
                             var rejectReason by remember(request.requestId) { mutableStateOf("") }
                             Button(enabled = !dailySaving, onClick = {
                                 scope.launch {
-                                    dailySaving = true
-                                    dailyActionMessage = null
-                                    try {
-                                        repository.decideDailyReopen(request.requestId, "APPROVE")
-                                        dailyActionMessage = "Réouverture approuvée : nouveau dossier créé."
-                                        refresh()
-                                    } catch (failure: Exception) {
-                                        dailyActionMessage = failure.message ?: "Approbation de réouverture impossible."
