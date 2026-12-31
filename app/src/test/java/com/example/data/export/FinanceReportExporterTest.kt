@@ -13,7 +13,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [28])
+@Config(sdk = [35])
 class FinanceReportExporterTest {
     private val report = FinanceDashboardReport(
         fromDate = "2026-12-01",
