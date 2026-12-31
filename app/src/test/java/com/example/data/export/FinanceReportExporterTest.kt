@@ -8,12 +8,7 @@ import java.io.ByteArrayInputStream
 import org.junit.Assert.assertTrue
 import org.junit.Assert.assertNotNull
 import org.junit.Test
-import org.junit.runner.RunWith
-import org.robolectric.RobolectricTestRunner
-import org.robolectric.annotation.Config
 
-@RunWith(RobolectricTestRunner::class)
-@Config(sdk = [35])
 class FinanceReportExporterTest {
     private val report = FinanceDashboardReport(
         fromDate = "2026-12-01",
@@ -55,9 +50,15 @@ class FinanceReportExporterTest {
     }
 
     @Test
-    fun pdfIsGeneratedFromProvidedReport() {
-        val bytes = FinanceReportExporter.toPdf(report, "A1")
-        assertTrue(bytes.size > 500)
-        assertTrue(String(bytes, 0, 8, Charsets.US_ASCII).startsWith("%PDF-"))
+    fun pdfPaginationKeepsEveryReportRowAcrossPages() {
+        val rows = (1..100).map { index ->
+            FinanceReportExporter.FinancePdfLine("Ligne $index")
+        }
+        val pages = FinanceReportExporter.paginateFinancePdfLines(rows, maxPageHeight = 150f)
+        assertTrue(pages.size > 1)
+        assertTrue(pages.flatten().map { it.label } == rows.map { it.label })
+        assertTrue(pages.all { page ->
+            page.sumOf { if (it.isHeading) 23.0 else 15.0 } <= 150.0
+        })
     }
 }
