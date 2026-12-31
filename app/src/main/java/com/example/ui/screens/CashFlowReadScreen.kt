@@ -20,6 +20,9 @@ import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -30,6 +33,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
+import com.example.data.export.FinanceReportExporter
 import com.example.data.repository.FinanceReadSnapshot
 import com.example.data.repository.FinanceDashboardReport
 import com.example.data.repository.DailyClosingSnapshot
@@ -107,6 +111,31 @@ fun CashFlowReadScreen(
     var accountSaving by remember { mutableStateOf(false) }
     var accountMessage by remember { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
+    val context = LocalContext.current
+    var exportMessage by remember { mutableStateOf<String?>(null) }
+    val exportReport = dashboardReport
+    val pdfLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/pdf")) { uri ->
+        if (uri != null && exportReport != null) {
+            runCatching {
+                context.contentResolver.openOutputStream(uri)?.use {
+                    it.write(FinanceReportExporter.toPdf(exportReport, storeId))
+                } ?: error("EXPORT_DESTINATION_UNAVAILABLE")
+            }.onSuccess { exportMessage = "Rapport PDF enregistré." }
+                .onFailure { exportMessage = "Échec export PDF : ${it.message}" }
+        }
+    }
+    val xlsxLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument(
+        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+    )) { uri ->
+        if (uri != null && exportReport != null) {
+            runCatching {
+                context.contentResolver.openOutputStream(uri)?.use {
+                    it.write(FinanceReportExporter.toXlsx(exportReport, storeId))
+                } ?: error("EXPORT_DESTINATION_UNAVAILABLE")
+            }.onSuccess { exportMessage = "Rapport Excel enregistré." }
+                .onFailure { exportMessage = "Échec export Excel : ${it.message}" }
+        }
+    }
 
     fun refresh() {
         if (storeId !in allowedStoreIds || allowedStoreIds.isEmpty()) {
@@ -176,6 +205,17 @@ fun CashFlowReadScreen(
                         }
                         Text("Les ventes à crédit non encaissées et les transferts internes ne sont pas comptés comme recettes.",
                             style = MaterialTheme.typography.bodySmall)
+                        if (currentRole != "VENDEUR") {
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                OutlinedButton(onClick = { pdfLauncher.launch("CashFlow-$storeId-${report.fromDate}-${report.toDate}.pdf") }) {
+                                    Text("Exporter PDF")
+                                }
+                                OutlinedButton(onClick = { xlsxLauncher.launch("CashFlow-$storeId-${report.fromDate}-${report.toDate}.xlsx") }) {
+                                    Text("Exporter Excel")
+                                }
+                            }
+                            exportMessage?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
+                        }
                     }
                 }
             }
