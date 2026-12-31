@@ -598,7 +598,7 @@ export async function readFinancialDashboard(request: Request, env: SyncEnv): Pr
      new Set(stores).size!==stores.length)
     return json({error:"STORE_ACCESS_DENIED"},403);
   const validDate=(v:unknown):v is string => typeof v==="string" &&
-    /^\\d{4}-\\d{2}-\\d{2}$/.test(v) && !Number.isNaN(Date.parse(v+"T00:00:00Z")) &&
+    /^\d{4}-\d{2}-\d{2}$/.test(v) && !Number.isNaN(Date.parse(v+"T00:00:00Z")) &&
     new Date(Date.parse(v+"T00:00:00Z")).toISOString().slice(0,10)===v;
   const today=madagascarDay().date;
   const fromDate=input.fromDate===undefined ? today : input.fromDate;
