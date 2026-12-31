@@ -18,23 +18,14 @@ object FinanceReportExporter {
         val pageWidth = 595
         val pageHeight = 842
         val margin = 42f
-        val pageInfo = PdfDocument.PageInfo.Builder(pageWidth, pageHeight, 1).create()
-        val page = document.startPage(pageInfo)
-        val canvas = page.canvas
         val title = Paint(Paint.ANTI_ALIAS_FLAG).apply { textSize = 20f; isFakeBoldText = true }
-        val heading = Paint(Paint.ANTI_ALIAS_FLAG).apply { textSize = 12f; isFakeBoldText = true }
-        val body = Paint(Paint.ANTI_ALIAS_FLAG).apply { textSize = 10f }
-        val small = Paint(Paint.ANTI_ALIAS_FLAG).apply { textSize = 8f }
-        var y = 54f
-        canvas.drawText("FANEVA SYSTEM V2 - RAPPORT CASH FLOW", margin, y, title)
-        y += 25f
-        canvas.drawText("Magasin : $storeLabel", margin, y, body)
-        y += 16f
-        canvas.drawText("Période : ${report.fromDate} au ${report.toDate} (Africa/Antananarivo)", margin, y, body)
-        y += 28f
-        canvas.drawText("SYNTHÈSE FINANCIÈRE", margin, y, heading)
-        y += 19f
-        val rows = listOf(
+        val heading = Paint(Paint.ANTI_ALIAS_FLAG).apply { textSize = 11f; isFakeBoldText = true }
+        val body = Paint(Paint.ANTI_ALIAS_FLAG).apply { textSize = 9f }
+        val small = Paint(Paint.ANTI_ALIAS_FLAG).apply { textSize = 7.5f }
+
+        val lines = mutableListOf<FinancePdfLine>()
+        lines += FinancePdfLine("SYNTHÈSE FINANCIÈRE", isHeading = true)
+        val summaryRows = listOf(
             "Encaissements réels" to report.receiptsMga,
             "Dépenses et paiements fournisseurs" to report.operatingOutflowsMga,
             "Mouvements nets d'exploitation" to Math.subtractExact(report.receiptsMga, report.operatingOutflowsMga),
@@ -44,56 +35,83 @@ object FinanceReportExporter {
             "Transferts internes - Sorties" to report.transferOutMga,
             "Créances clients (solde courant)" to report.customerReceivablesMga,
             "Dettes fournisseurs (solde courant)" to report.supplierOutstandingMga,
-            "Clôtures non approuvées" to report.pendingDailyClosings.toLong(),
+            "Clôtures non approuvées" to report.pendingDailyClosings.toLong()
         )
-        rows.forEach { (label, amount) ->
-            canvas.drawText(label, margin, y, body)
-            canvas.drawText(if (label == "Clôtures non approuvées") amount.toString() else "${formatMga(amount)} MGA",
-                360f, y, body)
-            y += 17f
+        summaryRows.forEach { (label, amount) ->
+            lines += FinancePdfLine(label, if (label == "Clôtures non approuvées") amount.toString() else "${formatMga(amount)} MGA")
         }
-        y += 14f
-        canvas.drawText("DÉPENSES PAR CATÉGORIE", margin, y, heading)
-        y += 18f
+        lines += FinancePdfLine("DÉPENSES PAR CATÉGORIE", isHeading = true)
         if (report.expenseBreakdown.isEmpty()) {
-            canvas.drawText("Aucune dépense enregistrée sur cette période.", margin, y, body)
-        } else {
-            report.expenseBreakdown.forEach { row ->
-                if (y > pageHeight - 48f) return@forEach
-                canvas.drawText("${row.storeId} · ${row.category} · ${row.operationCount} opération(s)", margin, y, body)
-                canvas.drawText("${formatMga(row.amountMga)} MGA", 400f, y, body)
-                y += 16f
-            }
+            lines += FinancePdfLine("Aucune dépense enregistrée sur cette période.")
+        } else report.expenseBreakdown.forEach {
+            lines += FinancePdfLine("${it.storeId} · ${it.category} · ${it.operationCount} opération(s)", "${formatMga(it.amountMga)} MGA")
         }
         if (report.accountBalances.isNotEmpty()) {
-            y += 18f
-            canvas.drawText("SOLDES DES COMPTES FINANCIERS", margin, y, heading)
-            y += 17f
-            report.accountBalances.forEach { row ->
-                if (y > pageHeight - 48f) return@forEach
-                canvas.drawText("${row.storeId} · ${row.accountType} · ${row.accountName} · ${row.status}", margin, y, small)
-                canvas.drawText("${formatMga(row.balanceMga)} MGA", 420f, y, small)
-                y += 14f
+            lines += FinancePdfLine("SOLDES DES COMPTES FINANCIERS", isHeading = true)
+            report.accountBalances.forEach {
+                lines += FinancePdfLine("${it.storeId} · ${it.accountType} · ${it.accountName} · ${it.status}", "${formatMga(it.balanceMga)} MGA")
             }
         }
         if (report.paymentMethodBreakdown.isNotEmpty()) {
-            y += 18f
-            canvas.drawText("DÉTAIL DES MODES DE PAIEMENT", margin, y, heading)
-            y += 17f
-            report.paymentMethodBreakdown.forEach { row ->
-                if (y > pageHeight - 48f) return@forEach
-                canvas.drawText("${row.transactionType} · ${row.direction} · ${row.paymentMethod} / ${row.paymentCategory}", margin, y, small)
-                canvas.drawText("${formatMga(row.amountMga)} MGA", 420f, y, small)
-                y += 14f
+            lines += FinancePdfLine("DÉTAIL DES MODES DE PAIEMENT", isHeading = true)
+            report.paymentMethodBreakdown.forEach {
+                lines += FinancePdfLine("${it.transactionType} · ${it.direction} · ${it.paymentMethod} / ${it.paymentCategory}",
+                    "${formatMga(it.amountMga)} MGA")
             }
         }
-        y = pageHeight - 30f
-        canvas.drawText("Document généré depuis les données serveur. Ouverture initiale et transferts exclus des recettes.", margin, y, small)
-        document.finishPage(page)
+
+        // Paginate every report row; never silently drop rows at the bottom of a page.
+        val pages = paginateFinancePdfLines(lines, maxLinesPerPage = 43)
+        pages.forEachIndexed { pageIndex, pageLines ->
+            val info = PdfDocument.PageInfo.Builder(pageWidth, pageHeight, pageIndex + 1).create()
+            val page = document.startPage(info)
+            val canvas = page.canvas
+            var y = 48f
+            if (pageIndex == 0) {
+                canvas.drawText("FANEVA SYSTEM V2 - RAPPORT CASH FLOW", margin, y, title)
+                y += 23f
+                canvas.drawText("Magasin : $storeLabel", margin, y, body)
+                y += 14f
+                canvas.drawText("Période : ${report.fromDate} au ${report.toDate} (Africa/Antananarivo)", margin, y, body)
+                y += 25f
+            } else {
+                canvas.drawText("FANEVA SYSTEM V2 - RAPPORT CASH FLOW (suite)", margin, y, heading)
+                y += 25f
+            }
+            pageLines.forEach { line ->
+                if (line.isHeading) {
+                    y += 5f
+                    canvas.drawText(line.label, margin, y, heading)
+                    y += 18f
+                } else {
+                    canvas.drawText(line.label, margin, y, if (line.label.length > 68) small else body)
+                    if (line.value.isNotEmpty()) canvas.drawText(line.value, 410f, y, body)
+                    y += 15f
+                }
+            }
+            canvas.drawText("Page ${pageIndex + 1}/${pages.size} · Données serveur · Transferts exclus des recettes d'exploitation.",
+                margin, pageHeight - 24f, small)
+            document.finishPage(page)
+        }
         val output = ByteArrayOutputStream()
         document.writeTo(output)
         document.close()
         return output.toByteArray()
+    }
+
+    internal data class FinancePdfLine(
+        val label: String,
+        val value: String = "",
+        val isHeading: Boolean = false
+    )
+
+    internal fun paginateFinancePdfLines(
+        lines: List<FinancePdfLine>,
+        maxLinesPerPage: Int
+    ): List<List<FinancePdfLine>> {
+        require(maxLinesPerPage > 0) { "MAX_LINES_PER_PAGE_MUST_BE_POSITIVE" }
+        if (lines.isEmpty()) return listOf(emptyList())
+        return lines.chunked(maxLinesPerPage)
     }
 
     /** Minimal standards-compliant XLSX package using inline strings (no third-party dependency). */
