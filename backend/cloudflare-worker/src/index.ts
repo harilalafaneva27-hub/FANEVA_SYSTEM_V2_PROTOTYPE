@@ -185,6 +185,11 @@ export default {
       if (!authentication.ok) return authentication;
       return decideDailyFinancialClosing(request, env);
     }
+    if (request.method === "POST" && url.pathname === "/v1/finance/dashboard-report") {
+      const authentication = await verifySignedRequest(request.clone() as unknown as Request, env);
+      if (!authentication.ok) return authentication;
+      return readFinancialDashboard(request, env);
+    }
     if (request.method === "POST" && url.pathname === "/v1/finance/accounts") {
       const authentication = await verifySignedRequest(request.clone() as unknown as Request, env);
       if (!authentication.ok) return authentication;
