@@ -106,6 +106,10 @@ data class FinancePaymentMethodRow(
     val storeId: String, val transactionType: String, val direction: String,
     val paymentMethod: String, val paymentCategory: String, val amountMga: Long, val operationCount: Int,
 )
+data class FinanceAccountBalanceRow(
+    val storeId: String, val accountType: String, val accountName: String,
+    val status: String, val balanceMga: Long, val openingBalanceStatus: String, val openingBalanceMga: Long,
+)
 
 data class FinanceDashboardReport(
     val fromDate: String,
@@ -121,6 +125,7 @@ data class FinanceDashboardReport(
     val pendingDailyClosings: Int,
     val expenseBreakdown: List<FinanceExpenseCategoryRow>,
     val paymentMethodBreakdown: List<FinancePaymentMethodRow> = emptyList(),
+    val accountBalances: List<FinanceAccountBalanceRow> = emptyList(),
 )
 
 data class FinanceReadSnapshot(
@@ -244,6 +249,15 @@ class WorkerFinanceRepository(
             if (row.getString("status") != "APPROVED") pendingClosings = Math.addExact(pendingClosings, row.optInt("session_count", 0))
         }
         require(pendingClosings >= 0) { "FINANCIAL_REPORT_COUNT_INVALID" }
+        val accountRows = response.optJSONArray("accounts") ?: JSONArray()
+        val accountBalances = (0 until accountRows.length()).map { index ->
+            val row = accountRows.getJSONObject(index)
+            val rowStore = row.getString("store_id")
+            require(rowStore in storeIds) { "FINANCIAL_REPORT_ACCOUNT_STORE_MISMATCH" }
+            FinanceAccountBalanceRow(rowStore, row.getString("account_type"), row.getString("account_name"),
+                row.getString("status"), safeMga(row, "balance_mga"),
+                row.optString("opening_balance_status"), safeMga(row, "opening_balance_mga"))
+        }
         val methodRows = response.optJSONArray("paymentMethodBreakdown") ?: JSONArray()
         val paymentMethods = (0 until methodRows.length()).map { index ->
             val row = methodRows.getJSONObject(index)
@@ -258,7 +272,8 @@ class WorkerFinanceRepository(
                 row.optInt("operation_count", 0).also { require(it >= 0) { "FINANCIAL_REPORT_COUNT_INVALID" } })
         }
         return FinanceDashboardReport(fromDate, toDate, receipts, outflows, adjustmentIn, adjustmentOut,
-            transferIn, transferOut, supplierOutstanding, customerReceivables, pendingClosings, expenses, paymentMethods)
+            transferIn, transferOut, supplierOutstanding, customerReceivables, pendingClosings, expenses,
+            paymentMethods, accountBalances)
     }
 
     suspend fun createFinancialAccount(storeId: String, accountType: String, accountName: String, accountId: String = UUID.randomUUID().toString()): String {
@@ -721,25 +736,3 @@ class WorkerFinanceRepository(
                     lineTotalMga = safeMga(line, "line_total_mga"),
                 )
             }
-            PurchaseRow(
-                purchaseId = row.getString("purchase_id"),
-                purchaseNumber = row.getString("purchase_number"),
-                storeId = storeId,
-                supplierName = row.getString("supplier_name"),
-                totalMga = safeMga(row, "total_mga"),
-                paidMga = safeMga(row, "paid_mga"),
-                outstandingMga = safeMga(row, "outstanding_mga"),
-                lines = lines,
-            )
-        }
-    }
-
-    private fun safeMga(row: JSONObject, key: String, allowNegative: Boolean = false): Long {
-        val value = row.opt(key)
-        require(value is Number) { "FINANCE_AMOUNT_INVALID" }
-        val number = value.toDouble()
-        require(number.isFinite() && number >= (if (allowNegative) -9007199254740991.0 else 0.0) && number % 1.0 == 0.0 &&
-            number <= 9007199254740991.0) { "FINANCE_AMOUNT_INVALID" }
-        return number.toLong()
-    }
-}
