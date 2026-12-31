@@ -65,6 +65,17 @@ object FinanceReportExporter {
                 y += 16f
             }
         }
+        if (report.paymentMethodBreakdown.isNotEmpty()) {
+            y += 18f
+            canvas.drawText("DÉTAIL DES MODES DE PAIEMENT", margin, y, heading)
+            y += 17f
+            report.paymentMethodBreakdown.forEach { row ->
+                if (y > pageHeight - 48f) return@forEach
+                canvas.drawText("${row.transactionType} · ${row.direction} · ${row.paymentMethod} / ${row.paymentCategory}", margin, y, small)
+                canvas.drawText("${formatMga(row.amountMga)} MGA", 420f, y, small)
+                y += 14f
+            }
+        }
         y = pageHeight - 30f
         canvas.drawText("Document généré depuis les données serveur. Ouverture initiale et transferts exclus des recettes.", margin, y, small)
         document.finishPage(page)
@@ -94,6 +105,12 @@ object FinanceReportExporter {
         rows += listOf("", "", "")
         rows += listOf("Dépenses par catégorie", "Montant (MGA)", "Nombre d'opérations")
         report.expenseBreakdown.forEach { rows += listOf(it.storeId + " - " + it.category, it.amountMga.toString(), it.operationCount.toString()) }
+        rows += listOf("", "", "")
+        rows += listOf("Détail des modes de paiement", "Montant (MGA)", "Nombre d'opérations")
+        report.paymentMethodBreakdown.forEach {
+            rows += listOf("${it.transactionType} / ${it.direction} / ${it.paymentMethod} / ${it.paymentCategory}",
+                it.amountMga.toString(), it.operationCount.toString())
+        }
 
         val sheetRows = rows.mapIndexed { index, cells ->
             val cellsXml = cells.mapIndexed { col, value ->
