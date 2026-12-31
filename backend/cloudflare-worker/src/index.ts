@@ -1,6 +1,6 @@
 import { canonicalRequest, decodeBase64Url, sha256Hex, verifyP256Signature } from "./crypto";
 import { approveDevice, login, logout, ownerBootstrap, recoverAdminDevice, revokeDevice, validateSession } from "./auth";
-import { confirmDailyFinancialOpening, createFinancialExpense, createPurchase, createSupplier, createSupplierPayment, decideDailyFinancialClosing, decideDailyFinancialOpening, decideDailyFinancialReopen, manageFinancialAccount, correctFinancialAccountOpening, setFinancialAccountOpeningBalance, recordDailyCashAdjustment, recordDailyOpeningAdjustment, openDailyFinancialSessions, openScheduledDailyFinancialSessions, readFinancialAccounts, readPurchases, readSuppliers, requestDailyFinancialReopen, submitDailyFinancialClosing, transferFinancialAccount, syncBootstrap, syncMutationReadback, syncPull, syncPush } from "./sync";
+import { confirmDailyFinancialOpening, createFinancialExpense, createPurchase, createSupplier, createSupplierPayment, decideDailyFinancialClosing, decideDailyFinancialOpening, decideDailyFinancialReopen, manageFinancialAccount, correctFinancialAccountOpening, setFinancialAccountOpeningBalance, recordDailyCashAdjustment, recordDailyOpeningAdjustment, openDailyFinancialSessions, openScheduledDailyFinancialSessions, readFinancialAccounts, readFinancialDashboard, readPurchases, readSuppliers, requestDailyFinancialReopen, submitDailyFinancialClosing, transferFinancialAccount, syncBootstrap, syncMutationReadback, syncPull, syncPush } from "./sync";
 
 interface Env {
   DB: D1Database;
