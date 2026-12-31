@@ -61,7 +61,7 @@ object FinanceReportExporter {
         }
 
         // Paginate every report row; never silently drop rows at the bottom of a page.
-        val pages = paginateFinancePdfLines(lines, maxLinesPerPage = 43)
+        val pages = paginateFinancePdfLines(lines, maxPageHeight = 650f)
         pages.forEachIndexed { pageIndex, pageLines ->
             val info = PdfDocument.PageInfo.Builder(pageWidth, pageHeight, pageIndex + 1).create()
             val page = document.startPage(info)
@@ -107,11 +107,25 @@ object FinanceReportExporter {
 
     internal fun paginateFinancePdfLines(
         lines: List<FinancePdfLine>,
-        maxLinesPerPage: Int
+        maxPageHeight: Float
     ): List<List<FinancePdfLine>> {
-        require(maxLinesPerPage > 0) { "MAX_LINES_PER_PAGE_MUST_BE_POSITIVE" }
+        require(maxPageHeight > 0f) { "MAX_PAGE_HEIGHT_MUST_BE_POSITIVE" }
         if (lines.isEmpty()) return listOf(emptyList())
-        return lines.chunked(maxLinesPerPage)
+        val pages = mutableListOf<MutableList<FinancePdfLine>>()
+        var current = mutableListOf<FinancePdfLine>()
+        var usedHeight = 0f
+        lines.forEach { line ->
+            val lineHeight = if (line.isHeading) 23f else 15f
+            if (current.isNotEmpty() && usedHeight + lineHeight > maxPageHeight) {
+                pages += current
+                current = mutableListOf()
+                usedHeight = 0f
+            }
+            current += line
+            usedHeight += lineHeight
+        }
+        if (current.isNotEmpty()) pages += current
+        return pages
     }
 
     /** Minimal standards-compliant XLSX package using inline strings (no third-party dependency). */
