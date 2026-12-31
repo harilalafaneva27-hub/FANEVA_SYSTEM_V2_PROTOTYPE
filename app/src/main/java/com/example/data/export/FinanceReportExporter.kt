@@ -65,6 +65,17 @@ object FinanceReportExporter {
                 y += 16f
             }
         }
+        if (report.accountBalances.isNotEmpty()) {
+            y += 18f
+            canvas.drawText("SOLDES DES COMPTES FINANCIERS", margin, y, heading)
+            y += 17f
+            report.accountBalances.forEach { row ->
+                if (y > pageHeight - 48f) return@forEach
+                canvas.drawText("${row.storeId} · ${row.accountType} · ${row.accountName} · ${row.status}", margin, y, small)
+                canvas.drawText("${formatMga(row.balanceMga)} MGA", 420f, y, small)
+                y += 14f
+            }
+        }
         if (report.paymentMethodBreakdown.isNotEmpty()) {
             y += 18f
             canvas.drawText("DÉTAIL DES MODES DE PAIEMENT", margin, y, heading)
@@ -105,6 +116,11 @@ object FinanceReportExporter {
         rows += listOf("", "", "")
         rows += listOf("Dépenses par catégorie", "Montant (MGA)", "Nombre d'opérations")
         report.expenseBreakdown.forEach { rows += listOf(it.storeId + " - " + it.category, it.amountMga.toString(), it.operationCount.toString()) }
+        rows += listOf("", "", "")
+        rows += listOf("Soldes des comptes financiers", "Solde (MGA)", "Statut / magasin")
+        report.accountBalances.forEach {
+            rows += listOf("${it.storeId} - ${it.accountType} - ${it.accountName}", it.balanceMga.toString(), it.status)
+        }
         rows += listOf("", "", "")
         rows += listOf("Détail des modes de paiement", "Montant (MGA)", "Nombre d'opérations")
         report.paymentMethodBreakdown.forEach {
