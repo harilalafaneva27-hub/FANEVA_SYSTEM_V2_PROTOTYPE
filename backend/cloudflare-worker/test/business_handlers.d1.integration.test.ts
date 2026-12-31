@@ -2138,7 +2138,7 @@ describe("signed mutation readback authorization and disclosure", () => {
     const accountId=uuid();
     await db.prepare(`INSERT INTO financial_accounts
       (account_id,store_id,account_type,account_name,status,opening_balance_status,created_by,created_at,updated_at,version)
-      VALUES(?1,'A1','CASH','Dashboard account','ACTIVE','SET',?2,?3,?3,1)`)
+      VALUES(?1,'A1','CASH','Dashboard account','ACTIVE','PENDING_ADMIN',?2,?3,?3,1)`)
       .bind(accountId,admin.principalId,now).run();
     await seedInitialOpening(accountId,"A1","CASH",12500,admin.principalId);
     const date=new Date((now+10800)*1000).toISOString().slice(0,10);
