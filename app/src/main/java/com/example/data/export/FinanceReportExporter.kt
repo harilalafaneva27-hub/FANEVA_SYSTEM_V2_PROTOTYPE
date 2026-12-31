@@ -115,8 +115,12 @@ object FinanceReportExporter {
         val sheetRows = rows.mapIndexed { index, cells ->
             val cellsXml = cells.mapIndexed { col, value ->
                 val ref = columnName(col + 1) + (index + 1)
-                val safe = xml(value)
-                """<c r="$ref" t="inlineStr"><is><t xml:space="preserve">$safe</t></is></c>"""
+                if (col > 0 && value.matches(Regex("-?\\d+"))) {
+                    """<c r="$ref"><v>$value</v></c>"""
+                } else {
+                    val safe = xml(value)
+                    """<c r="$ref" t="inlineStr"><is><t xml:space="preserve">$safe</t></is></c>"""
+                }
             }.joinToString("")
             """<row r="${index + 1}">$cellsXml</row>"""
         }.joinToString("")
