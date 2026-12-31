@@ -2,6 +2,7 @@ package com.example.data.export
 
 import com.example.data.repository.FinanceDashboardReport
 import com.example.data.repository.FinanceExpenseCategoryRow
+import com.example.data.repository.FinancePaymentMethodRow
 import java.util.zip.ZipInputStream
 import java.io.ByteArrayInputStream
 import org.junit.Assert.assertTrue
@@ -26,7 +27,11 @@ class FinanceReportExporterTest {
         supplierOutstandingMga = 30000,
         customerReceivablesMga = 18000,
         pendingDailyClosings = 2,
-        expenseBreakdown = listOf(FinanceExpenseCategoryRow("A1", "LOYER", 25000, 1))
+        expenseBreakdown = listOf(FinanceExpenseCategoryRow("A1", "LOYER", 25000, 1)),
+        paymentMethodBreakdown = listOf(
+            FinancePaymentMethodRow("A1", "EXPENSE", "OUTFLOW", "CHEQUE", "BANK", 12000, 1),
+            FinancePaymentMethodRow("A1", "EXPENSE", "OUTFLOW", "VIREMENT", "BANK", 8000, 1)
+        )
     )
 
     @Test
@@ -44,7 +49,8 @@ class FinanceReportExporterTest {
         assertNotNull(entries["xl/workbook.xml"])
         val sheet = entries["xl/worksheets/sheet1.xml"] ?: error("WORKSHEET_MISSING")
         assertTrue(sheet.contains("125000"))
-        assertTrue(sheet.contains("CHEQUE").not())
+        assertTrue(sheet.contains("CHEQUE"))
+        assertTrue(sheet.contains("VIREMENT"))
         assertTrue(sheet.contains("LOYER"))
     }
 
