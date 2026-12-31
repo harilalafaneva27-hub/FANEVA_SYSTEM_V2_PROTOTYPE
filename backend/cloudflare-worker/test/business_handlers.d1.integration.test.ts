@@ -2,7 +2,7 @@ import { env } from "cloudflare:workers";
 import { beforeAll, describe, expect, it } from "vitest";
 import { applyBusinessSale } from "../src/business_transactions";
 import { applyBusinessDebtPayment, applyBusinessTransfer } from "../src/business_transfer_debt";
-import { manageFinancialAccount, openScheduledDailyFinancialSessions, readFinancialAccounts, transferFinancialAccount, syncBootstrap, syncPull, syncPush } from "../src/sync";
+import { manageFinancialAccount, openScheduledDailyFinancialSessions, readFinancialAccounts, readFinancialDashboard, transferFinancialAccount, syncBootstrap, syncPull, syncPush } from "../src/sync";
 import { canonicalRequest, sha256Hex } from "../src/crypto";
 import worker from "../src/index";
 import type { BusinessMutationInput, BusinessSession } from "../src/business_handlers";
@@ -2131,6 +2131,39 @@ describe("signed mutation readback authorization and disclosure", () => {
     const opened=await openRes.json() as {sessions:Array<Record<string,unknown>>};
     const daily=opened.sessions.find(x=>x.account_id===accountId);
     expect(daily).toMatchObject({opening_balance_mga:425,expected_balance_mga:425,opening_status:"PENDING_GERANT_CONFIRMATION"});
+  });
+
+  it("returns store-scoped Cash Flow dashboard totals without treating opening balances as receipts", async () => {
+    const admin=await signedPrincipal("ADMIN",["A1"]);
+    const accountId=uuid();
+    await db.prepare(`INSERT INTO financial_accounts
+      (account_id,store_id,account_type,account_name,status,opening_balance_status,created_by,created_at,updated_at,version)
+      VALUES(?1,'A1','CASH','Dashboard account','ACTIVE','PENDING_ADMIN',?2,?3,?3,1)`)
+      .bind(accountId,admin.principalId,now).run();
+    await seedInitialOpening(accountId,"A1","CASH",12500,admin.principalId);
+    // Use an isolated future business date so shared D1 fixtures from other tests cannot affect period totals.
+    const date="2099-01-01";
+    const request=await signedWorkerRequest(admin.pair,admin.deviceId,admin.token,
+      "/v1/finance/dashboard-report",{storeIds:["A1"],fromDate:date,toDate:date});
+    const response=await worker.fetch(request,{DB:db,FANEVA_ENVIRONMENT:"staging"});
+    expect(response.status).toBe(200);
+    const body=await response.json() as {accounts:Array<Record<string,unknown>>;
+      cashFlow:Array<Record<string,unknown>>;storeIds:string[];definitions:Record<string,string>};
+    expect(body.storeIds).toEqual(["A1"]);
+    expect(body.accounts.find(x=>x.account_id===accountId)).toMatchObject({balance_mga:12500});
+    expect(body.cashFlow.find(x=>x.store_id==="A1")??{
+      receipts_mga:0,operating_outflows_mga:0,adjustments_in_mga:0,adjustments_out_mga:0
+    }).toMatchObject({receipts_mga:0,operating_outflows_mga:0,adjustments_in_mga:0,adjustments_out_mga:0});
+    expect(body.definitions.cashReceipts).toContain("unpaid credit sales excluded");
+  });
+
+  it("denies a GERANT dashboard request outside the authorized store scope", async () => {
+    const manager=await signedPrincipal("GERANT",["A1"]);
+    const request=await signedWorkerRequest(manager.pair,manager.deviceId,manager.token,
+      "/v1/finance/dashboard-report",{storeIds:["A2"]});
+    const response=await worker.fetch(request,{DB:db,FANEVA_ENVIRONMENT:"staging"});
+    expect(response.status).toBe(403);
+    expect(await response.json()).toMatchObject({error:"STORE_ACCESS_DENIED"});
   });
 
 });

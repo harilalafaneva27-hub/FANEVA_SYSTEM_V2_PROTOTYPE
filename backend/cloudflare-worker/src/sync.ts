@@ -582,6 +582,91 @@ export async function transferFinancialAccount(request: Request, env: SyncEnv): 
 }
 
 /** Read-only financial account projection. Store scope always comes from the authenticated session. */
+
+/** Store-scoped Cash Flow dashboard and period report. Transfers/opening balances are separate from operating cash flow. */
+export async function readFinancialDashboard(request: Request, env: SyncEnv): Promise<Response> {
+  const session=await getSession(request,env);
+  if(isResponse(session)) return session;
+  if(session.role==="VENDEUR") return json({error:"PERMISSION_DENIED"},403);
+  let input:unknown;
+  try { input=await request.json(); } catch { return json({error:"REQUEST_INVALID"},400); }
+  if(!object(input) || Object.keys(input).some(k=>!["storeIds","fromDate","toDate"].includes(k)))
+    return json({error:"FINANCIAL_REPORT_QUERY_INVALID"},400);
+  const stores=input.storeIds===undefined ? session.storeIds : input.storeIds;
+  if(!Array.isArray(stores) || stores.length<1 || stores.length>5 ||
+     stores.some(x=>typeof x!=="string" || !STORE_IDS.has(x) || !session.storeIds.includes(x)) ||
+     new Set(stores).size!==stores.length)
+    return json({error:"STORE_ACCESS_DENIED"},403);
+  const validDate=(v:unknown):v is string => typeof v==="string" &&
+    /^\d{4}-\d{2}-\d{2}$/.test(v) && !Number.isNaN(Date.parse(v+"T00:00:00Z")) &&
+    new Date(Date.parse(v+"T00:00:00Z")).toISOString().slice(0,10)===v;
+  const today=madagascarDay().date;
+  const fromDate=input.fromDate===undefined ? today : input.fromDate;
+  const toDate=input.toDate===undefined ? today : input.toDate;
+  if(!validDate(fromDate) || !validDate(toDate) || fromDate>toDate)
+    return json({error:"FINANCIAL_REPORT_DATE_RANGE_INVALID"},400);
+  const dayCount=(Date.parse(toDate+"T00:00:00Z")-Date.parse(fromDate+"T00:00:00Z"))/86400000+1;
+  if(dayCount>366) return json({error:"FINANCIAL_REPORT_RANGE_TOO_LARGE"},400);
+  const start=Math.floor(Date.parse(fromDate+"T00:00:00Z")/1000)-10800;
+  const end=Math.floor(Date.parse(toDate+"T00:00:00Z")/1000)+86400-10800;
+  const slots=stores.map(()=>"?").join(",");
+  const storeArgs=stores as string[];
+  const accounts=await env.DB.prepare(`SELECT b.account_id,b.store_id,b.account_type,b.account_name,b.status,
+      b.balance_mga,a.opening_balance_status,a.opening_balance_mga
+    FROM financial_account_balances b JOIN financial_accounts a
+      ON a.account_id=b.account_id AND a.store_id=b.store_id
+    WHERE b.store_id IN (${slots}) ORDER BY b.store_id,b.account_type,b.account_name`)
+    .bind(...storeArgs).all();
+  const cashFlow=await env.DB.prepare(`SELECT store_id,
+      COALESCE(SUM(CASE WHEN transaction_type IN ('SALE_RECEIPT','DEBT_PAYMENT')
+        AND direction='INFLOW' THEN amount_mga ELSE 0 END),0) AS receipts_mga,
+      COALESCE(SUM(CASE WHEN transaction_type IN ('EXPENSE','SUPPLIER_PAYMENT')
+        AND direction='OUTFLOW' THEN amount_mga ELSE 0 END),0) AS operating_outflows_mga,
+      COALESCE(SUM(CASE WHEN transaction_type='CASH_ADJUSTMENT' AND direction='INFLOW'
+        THEN amount_mga ELSE 0 END),0) AS adjustments_in_mga,
+      COALESCE(SUM(CASE WHEN transaction_type='CASH_ADJUSTMENT' AND direction='OUTFLOW'
+        THEN amount_mga ELSE 0 END),0) AS adjustments_out_mga,
+      COALESCE(SUM(CASE WHEN transaction_type='TRANSFER_IN' THEN amount_mga ELSE 0 END),0) AS transfer_in_mga,
+      COALESCE(SUM(CASE WHEN transaction_type='TRANSFER_OUT' THEN amount_mga ELSE 0 END),0) AS transfer_out_mga
+    FROM financial_transactions WHERE store_id IN (${slots}) AND status='CONFIRMED'
+      AND occurred_at>=? AND occurred_at<? GROUP BY store_id ORDER BY store_id`)
+    .bind(...storeArgs,start,end).all();
+  const expenses=await env.DB.prepare(`SELECT store_id,category,COALESCE(SUM(amount_mga),0) AS amount_mga,
+      COUNT(*) AS operation_count FROM financial_expenses
+    WHERE store_id IN (${slots}) AND occurred_at>=? AND occurred_at<?
+    GROUP BY store_id,category ORDER BY store_id,category`)
+    .bind(...storeArgs,start,end).all();
+  const suppliers=await env.DB.prepare(`SELECT p.store_id,
+      COALESCE(SUM(p.total_mga),0) AS purchased_mga,
+      COALESCE(SUM((SELECT COALESCE(SUM(sp.amount_mga),0) FROM business_supplier_payments sp
+        WHERE sp.purchase_id=p.purchase_id)),0) AS paid_mga
+    FROM business_purchases p WHERE p.store_id IN (${slots}) AND p.status='RECEIVED'
+    GROUP BY p.store_id ORDER BY p.store_id`)
+    .bind(...storeArgs).all();
+  const customers=await env.DB.prepare(`SELECT store_id,COALESCE(SUM(delta_mga),0) AS receivable_mga
+    FROM business_customer_ledger WHERE store_id IN (${slots}) GROUP BY store_id ORDER BY store_id`)
+    .bind(...storeArgs).all();
+  const closings=await env.DB.prepare(`SELECT store_id,status,COUNT(*) AS session_count
+    FROM financial_daily_sessions WHERE store_id IN (${slots}) AND business_date BETWEEN ? AND ?
+    GROUP BY store_id,status ORDER BY store_id,status`)
+    .bind(...storeArgs,fromDate,toDate).all();
+  const trend=await env.DB.prepare(`SELECT store_id,date(occurred_at,'unixepoch','+3 hours') AS business_date,
+      COALESCE(SUM(CASE WHEN transaction_type IN ('SALE_RECEIPT','DEBT_PAYMENT')
+        AND direction='INFLOW' THEN amount_mga ELSE 0 END),0) AS receipts_mga,
+      COALESCE(SUM(CASE WHEN transaction_type IN ('EXPENSE','SUPPLIER_PAYMENT')
+        AND direction='OUTFLOW' THEN amount_mga ELSE 0 END),0) AS outflows_mga
+    FROM financial_transactions WHERE store_id IN (${slots}) AND status='CONFIRMED'
+      AND occurred_at>=? AND occurred_at<? GROUP BY store_id,business_date ORDER BY business_date,store_id`)
+    .bind(...storeArgs,start,end).all();
+  return json({protocolVersion:1,timezone:MADAGASCAR_TZ,storeIds:stores,period:{fromDate,toDate},
+    accounts:accounts.results??[],cashFlow:cashFlow.results??[],expenseBreakdown:expenses.results??[],
+    supplierBalances:(suppliers.results??[]).map((x:any)=>({...x,outstanding_mga:Number(x.purchased_mga)-Number(x.paid_mga)})),
+    customerReceivables:customers.results??[],dailyClosings:closings.results??[],dailyTrend:trend.results??[],
+    definitions:{cashReceipts:"SALE_RECEIPT + DEBT_PAYMENT; unpaid credit sales excluded",
+      operatingOutflows:"EXPENSE + SUPPLIER_PAYMENT",transfers:"reported separately; excluded from receipts and operating outflows",
+      openingBalances:"excluded from period receipts"}});
+}
+
 export async function readFinancialAccounts(request: Request, env: SyncEnv): Promise<Response> {
   const session = await getSession(request, env);
   if (isResponse(session)) return session;

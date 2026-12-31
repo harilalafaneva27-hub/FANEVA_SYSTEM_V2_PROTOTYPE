@@ -18,6 +18,7 @@ on:
       - feature/cash-flow-daily-closing
       - feature/cash-flow-account-opening-balance
       - feature/cash-flow-account-admin-ui
+      - feature/cash-flow-dashboard-reports
 
 permissions:
   contents: read
