@@ -885,3 +885,36 @@ fun CashFlowReadScreen(
                             var rejectReason by remember(request.requestId) { mutableStateOf("") }
                             Button(enabled = !dailySaving, onClick = {
                                 scope.launch {
+                                    dailySaving = true
+                                    dailyActionMessage = null
+                                    try {
+                                        repository.decideDailyReopen(request.requestId, "APPROVE")
+                                        dailyActionMessage = "Réouverture approuvée : nouveau dossier créé."
+                                        refresh()
+                                    } catch (failure: Exception) {
+                                        dailyActionMessage = failure.message ?: "Approbation de réouverture impossible."
+                                    } finally { dailySaving = false }
+                                }
+                            }) { Text("Approuver la réouverture") }
+                            OutlinedTextField(rejectReason, { rejectReason = it },
+                                label = { Text("Motif de refus") }, modifier = Modifier.fillMaxWidth())
+                            OutlinedButton(enabled = !dailySaving && rejectReason.isNotBlank(), onClick = {
+                                scope.launch {
+                                    dailySaving = true
+                                    dailyActionMessage = null
+                                    try {
+                                        repository.decideDailyReopen(request.requestId, "REJECT", rejectReason)
+                                        dailyActionMessage = "Demande de réouverture refusée."
+                                        refresh()
+                                    } catch (failure: Exception) {
+                                        dailyActionMessage = failure.message ?: "Refus impossible."
+                                    } finally { dailySaving = false }
+                                }
+                            }) { Text("Refuser la réouverture") }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
