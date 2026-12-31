@@ -31,6 +31,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import com.example.data.repository.FinanceReadSnapshot
+import com.example.data.repository.FinanceDashboardReport
 import com.example.data.repository.DailyClosingSnapshot
 import com.example.data.repository.LocalPurchaseLineInput
 import com.example.data.repository.WorkerFinanceRepository
@@ -55,6 +56,7 @@ fun CashFlowReadScreen(
     currentRole: String = "GERANT",
 ) {
     var snapshot by remember { mutableStateOf<FinanceReadSnapshot?>(null) }
+    var dashboardReport by remember { mutableStateOf<FinanceDashboardReport?>(null) }
     var dailySnapshot by remember { mutableStateOf<DailyClosingSnapshot?>(null) }
     var dailyActionMessage by remember { mutableStateOf<String?>(null) }
     var dailySaving by remember { mutableStateOf(false) }
@@ -117,10 +119,12 @@ fun CashFlowReadScreen(
             error = null
             try {
                 snapshot = repository.readSnapshot(storeId, allowedStoreIds)
+                dashboardReport = repository.readDashboardReport(setOf(storeId))
                 dailySnapshot = repository.openDailyClosings(storeId)
                 localProducts = repository.loadActiveLocalProducts()
             } catch (failure: Exception) {
                 snapshot = null
+                dashboardReport = null
                 error = failure.message ?: "Lecture Cash Flow impossible."
             } finally {
                 loading = false
@@ -145,6 +149,37 @@ fun CashFlowReadScreen(
             }
         }
         if (loading) item { CircularProgressIndicator() }
+        dashboardReport?.let { report ->
+            item {
+                Card(Modifier.fillMaxWidth()) {
+                    Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
+                        Text("Tableau de bord financier", style = MaterialTheme.typography.titleLarge)
+                        Text("Période : ${report.fromDate} au ${report.toDate}", style = MaterialTheme.typography.bodySmall)
+                        Text("Encaissements réels : ${money.format(report.receiptsMga)} MGA")
+                        Text("Dépenses et paiements fournisseurs : ${money.format(report.operatingOutflowsMga)} MGA")
+                        Text("Solde net des mouvements d'exploitation : ${money.format(report.receiptsMga - report.operatingOutflowsMga)} MGA")
+                        Text("Créances clients : ${money.format(report.customerReceivablesMga)} MGA")
+                        Text("Dettes fournisseurs : ${money.format(report.supplierOutstandingMga)} MGA")
+                        Text("Clôtures non approuvées : ${report.pendingDailyClosings}")
+                        if (report.adjustmentsInMga != 0L || report.adjustmentsOutMga != 0L) {
+                            Text("Ajustements caisse · Entrée : ${money.format(report.adjustmentsInMga)} MGA · Sortie : ${money.format(report.adjustmentsOutMga)} MGA")
+                        }
+                        if (report.transferInMga != 0L || report.transferOutMga != 0L) {
+                            Text("Transferts internes · Entrée : ${money.format(report.transferInMga)} MGA · Sortie : ${money.format(report.transferOutMga)} MGA")
+                        }
+                        if (report.expenseBreakdown.isNotEmpty()) {
+                            Text("Dépenses par catégorie", style = MaterialTheme.typography.titleMedium)
+                            report.expenseBreakdown.forEach { row ->
+                                Text("${row.category} : ${money.format(row.amountMga)} MGA (${row.operationCount})",
+                                    style = MaterialTheme.typography.bodySmall)
+                            }
+                        }
+                        Text("Les ventes à crédit non encaissées et les transferts internes ne sont pas comptés comme recettes.",
+                            style = MaterialTheme.typography.bodySmall)
+                    }
+                }
+            }
+        }
         item {
             Card(Modifier.fillMaxWidth()) {
                 Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
