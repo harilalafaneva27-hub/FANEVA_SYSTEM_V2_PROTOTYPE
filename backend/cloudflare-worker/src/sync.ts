@@ -2,6 +2,7 @@ import { applyBusinessSale } from "./business_transactions";
 import { applyBusinessTransfer, applyBusinessDebtPayment } from "./business_transfer_debt";
 import { parseBusinessMutationEnvelope, type BusinessMutationInput } from "./business_handlers";
 import { sha256Hex } from "./crypto";
+import { prepareSecurityAuditEvent } from "./audit";
 
 interface SyncEnv { DB: D1Database; FANEVA_ENVIRONMENT: string }
 interface SessionContext { principalId: string; deviceId: string; role: "ADMIN" | "GERANT" | "VENDEUR"; storeIds: string[] }
@@ -485,6 +486,126 @@ export async function manageFinancialAccount(request: Request, env: SyncEnv): Pr
   if ((result.meta.changes ?? 0) !== 1) return json({ error: "VERSION_CONFLICT" }, 409);
   return json({ status: action === "RENAME" ? "UPDATED" : "DEACTIVATED",
     accountId, storeId, version: Number(input.expectedVersion) + 1 });
+}
+
+/** ADMIN-only atomic deletion of two accounts and their sole internal transfer pair. */
+export async function deleteFinancialAccountTransferPair(request: Request, env: SyncEnv): Promise<Response> {
+  const session = await getSession(request, env);
+  if (isResponse(session)) return session;
+  if (session.role !== "ADMIN") return json({ error: "ADMIN_REQUIRED" }, 403);
+  let input: unknown;
+  try { input = await request.json(); } catch { return json({ error: "REQUEST_INVALID" }, 400); }
+  const allowed = ["storeId","transferId","sourceAccountId","destinationAccountId",
+    "expectedSourceVersion","expectedDestinationVersion","reason","confirmation"];
+  if (!object(input) || Object.keys(input).some(k => !allowed.includes(k)) ||
+      typeof input.storeId !== "string" || !STORE_IDS.has(input.storeId) ||
+      typeof input.transferId !== "string" || !UUID.test(input.transferId) ||
+      typeof input.sourceAccountId !== "string" || !UUID.test(input.sourceAccountId) ||
+      typeof input.destinationAccountId !== "string" || !UUID.test(input.destinationAccountId) ||
+      input.sourceAccountId === input.destinationAccountId ||
+      !Number.isSafeInteger(input.expectedSourceVersion) || Number(input.expectedSourceVersion) < 1 ||
+      !Number.isSafeInteger(input.expectedDestinationVersion) || Number(input.expectedDestinationVersion) < 1 ||
+      !text(input.reason, 500) || input.reason.trim().length < 5 ||
+      input.confirmation !== "DELETE_TRANSFER_PAIR_AND_ACCOUNTS") {
+    return json({ error: "FINANCIAL_ACCOUNT_PAIR_DELETE_PAYLOAD_INVALID" }, 400);
+  }
+  const storeId = input.storeId;
+  const sourceId = input.sourceAccountId;
+  const destinationId = input.destinationAccountId;
+  const transferId = input.transferId;
+  if (!session.storeIds.includes(storeId)) return json({ error: "STORE_ACCESS_DENIED" }, 403);
+
+  const accounts = await env.DB.prepare(`SELECT account_id,store_id,version
+    FROM financial_accounts WHERE store_id=?1 AND account_id IN (?2,?3)`)
+    .bind(storeId, sourceId, destinationId).all<{account_id:string;store_id:string;version:number}>();
+  const rows = accounts.results ?? [];
+  const source = rows.find(row => row.account_id === sourceId);
+  const destination = rows.find(row => row.account_id === destinationId);
+  if (rows.length !== 2 || !source || !destination)
+    return json({ error: "FINANCIAL_ACCOUNT_NOT_FOUND" }, 404);
+  if (source.version !== input.expectedSourceVersion || destination.version !== input.expectedDestinationVersion)
+    return json({ error: "VERSION_CONFLICT" }, 409);
+
+  const transfer = await env.DB.prepare(`SELECT transaction_id,transaction_type,account_id,store_id,
+      amount_mga,status,idempotency_key
+    FROM financial_transactions
+    WHERE source_type='ACCOUNT_TRANSFER' AND source_id=?1
+    ORDER BY transaction_type`)
+    .bind(transferId).all<{transaction_id:string;transaction_type:string;account_id:string;store_id:string;
+      amount_mga:number;status:string;idempotency_key:string}>();
+  const pair = transfer.results ?? [];
+  const outgoing = pair.find(row => row.transaction_type === "TRANSFER_OUT");
+  const incoming = pair.find(row => row.transaction_type === "TRANSFER_IN");
+  if (pair.length !== 2 || !outgoing || !incoming ||
+      outgoing.account_id !== sourceId || incoming.account_id !== destinationId ||
+      outgoing.store_id !== storeId || incoming.store_id !== storeId ||
+      outgoing.amount_mga !== incoming.amount_mga || outgoing.amount_mga < 1 ||
+      outgoing.status !== "CONFIRMED" || incoming.status !== "CONFIRMED" ||
+      outgoing.idempotency_key !== transferId + ":OUT" ||
+      incoming.idempotency_key !== transferId + ":IN") {
+    return json({ error: "FINANCIAL_TRANSFER_PAIR_NOT_EXACT" }, 409);
+  }
+
+  const dependency = await env.DB.prepare(`SELECT
+    EXISTS(SELECT 1 FROM financial_transactions
+      WHERE account_id IN (?1,?2) AND NOT (source_type='ACCOUNT_TRANSFER' AND source_id=?3)) AS other_transactions,
+    EXISTS(SELECT 1 FROM financial_daily_sessions WHERE account_id IN (?1,?2)) AS daily_sessions,
+    EXISTS(SELECT 1 FROM financial_expenses WHERE account_id IN (?1,?2)) AS expenses,
+    EXISTS(SELECT 1 FROM business_supplier_payments WHERE account_id IN (?1,?2)) AS supplier_payments,
+    EXISTS(SELECT 1 FROM financial_cash_adjustments WHERE account_id IN (?1,?2)) AS cash_adjustments,
+    EXISTS(SELECT 1 FROM financial_account_openings WHERE account_id IN (?1,?2)) AS openings,
+    EXISTS(SELECT 1 FROM financial_account_opening_corrections WHERE account_id IN (?1,?2)) AS opening_corrections`)
+    .bind(sourceId, destinationId, transferId)
+    .first<{other_transactions:number;daily_sessions:number;expenses:number;supplier_payments:number;
+      cash_adjustments:number;openings:number;opening_corrections:number}>();
+  if (!dependency || Object.values(dependency).some(value => Number(value) !== 0))
+    return json({ error: "FINANCIAL_ACCOUNT_HAS_PROTECTED_HISTORY" }, 409);
+
+  const now = Math.floor(Date.now() / 1000);
+  let auditStatement: D1PreparedStatement;
+  try {
+    auditStatement = await prepareSecurityAuditEvent(env, {
+      eventId: id("evt_"),
+      eventType: "FINANCIAL_ACCOUNT_PAIR_DELETED",
+      occurredAt: now,
+      actorPrincipalId: session.principalId,
+      actorDeviceId: session.deviceId,
+      outcome: "SUCCESS",
+      metadata: {
+        storeId, transferId, sourceAccountId: sourceId, destinationAccountId: destinationId,
+        amountMga: outgoing.amount_mga, reason: input.reason.trim(),
+      },
+    });
+  } catch (error) {
+    console.error("FINANCIAL_ACCOUNT_PAIR_DELETE_AUDIT_PREPARE_FAILED",
+      error instanceof Error ? error.message : String(error));
+    return json({ error: "SECURITY_AUDIT_UNAVAILABLE" }, 503);
+  }
+
+  try {
+    const results = await env.DB.batch([
+      env.DB.prepare(`DELETE FROM financial_transactions
+        WHERE transaction_id IN (?1,?2) AND store_id=?3
+          AND source_type='ACCOUNT_TRANSFER' AND source_id=?4`)
+        .bind(outgoing.transaction_id, incoming.transaction_id, storeId, transferId),
+      env.DB.prepare(`DELETE FROM financial_accounts
+        WHERE account_id=?1 AND store_id=?2 AND version=?3`)
+        .bind(sourceId, storeId, input.expectedSourceVersion),
+      env.DB.prepare(`DELETE FROM financial_accounts
+        WHERE account_id=?1 AND store_id=?2 AND version=?3`)
+        .bind(destinationId, storeId, input.expectedDestinationVersion),
+      auditStatement,
+    ]);
+    const changes = results.map(result => result.meta.changes ?? 0);
+    if (changes[0] !== 2 || changes[1] !== 1 || changes[2] !== 1 || changes[3] !== 1)
+      return json({ error: "FINANCIAL_ACCOUNT_PAIR_DELETE_CONFLICT" }, 409);
+  } catch (error) {
+    console.error("FINANCIAL_ACCOUNT_PAIR_DELETE_BATCH_FAILED",
+      error instanceof Error ? error.message : String(error));
+    return json({ error: "FINANCIAL_ACCOUNT_PAIR_DELETE_CONFLICT" }, 409);
+  }
+  return json({ status: "DELETED", storeId, transferId, deletedAccountIds: [sourceId, destinationId],
+    auditRecorded: true });
 }
 
 /** Atomic same-store transfer between two financial accounts. */
