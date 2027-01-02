@@ -634,8 +634,12 @@ export async function deleteFinancialAccountTransferPair(request: Request, env: 
       auditStatement,
     ]);
     const changes = results.map(result => result.meta.changes ?? 0);
-    if (changes[0] !== 2 || changes[1] !== 2 || changes[2] !== 1)
+    if (changes[0] !== 2 || changes[1] !== 2 || changes[2] !== 1) {
+      console.error("FINANCIAL_ACCOUNT_PAIR_DELETE_BATCH_CHANGE_MISMATCH",
+        JSON.stringify({ accountClaimChanges: changes[0], transferDeleteChanges: changes[1],
+          auditInsertChanges: changes[2] }));
       return json({ error: "FINANCIAL_ACCOUNT_PAIR_DELETE_CONFLICT" }, 409);
+    }
   } catch (error) {
     console.error("FINANCIAL_ACCOUNT_PAIR_DELETE_BATCH_FAILED",
       error instanceof Error ? error.message : String(error));
