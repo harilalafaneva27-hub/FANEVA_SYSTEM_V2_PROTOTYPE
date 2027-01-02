@@ -100,6 +100,34 @@ data class DailyClosingSnapshot(
     val blockedAccounts: List<String>,
 )
 
+
+data class FinanceExpenseCategoryRow(val storeId: String, val category: String, val amountMga: Long, val operationCount: Int)
+data class FinancePaymentMethodRow(
+    val storeId: String, val transactionType: String, val direction: String,
+    val paymentMethod: String, val paymentCategory: String, val amountMga: Long, val operationCount: Int,
+)
+data class FinanceAccountBalanceRow(
+    val storeId: String, val accountType: String, val accountName: String,
+    val status: String, val balanceMga: Long, val openingBalanceStatus: String, val openingBalanceMga: Long,
+)
+
+data class FinanceDashboardReport(
+    val fromDate: String,
+    val toDate: String,
+    val receiptsMga: Long,
+    val operatingOutflowsMga: Long,
+    val adjustmentsInMga: Long,
+    val adjustmentsOutMga: Long,
+    val transferInMga: Long,
+    val transferOutMga: Long,
+    val supplierOutstandingMga: Long,
+    val customerReceivablesMga: Long,
+    val pendingDailyClosings: Int,
+    val expenseBreakdown: List<FinanceExpenseCategoryRow>,
+    val paymentMethodBreakdown: List<FinancePaymentMethodRow> = emptyList(),
+    val accountBalances: List<FinanceAccountBalanceRow> = emptyList(),
+)
+
 data class FinanceReadSnapshot(
     val accounts: List<FinancialAccountRow>,
     val suppliers: List<SupplierBalanceRow>,
@@ -150,6 +178,103 @@ class WorkerFinanceRepository(
     }
 
 
+
+
+    suspend fun readDashboardReport(
+        storeIds: Set<String>, fromDate: String? = null, toDate: String? = null,
+    ): FinanceDashboardReport {
+        require(storeIds.isNotEmpty() && storeIds.size <= 5 && storeIds.all { it.matches(Regex("A[1-5]")) }) {
+            "FINANCIAL_REPORT_STORE_SCOPE_INVALID"
+        }
+        val request = JSONObject().put("storeIds",
+            JSONArray().also { array -> storeIds.sorted().forEach(array::put) })
+        if (fromDate != null) request.put("fromDate", fromDate)
+        if (toDate != null) request.put("toDate", toDate)
+        val response = post("/v1/finance/dashboard-report", request)
+        require(response.optInt("protocolVersion", -1) == 1 &&
+            response.optString("timezone") == "Africa/Antananarivo") {
+            "FINANCIAL_REPORT_PROTOCOL_INVALID"
+        }
+        val returnedStores = response.optJSONArray("storeIds") ?: error("FINANCIAL_REPORT_STORE_SCOPE_MISSING")
+        require((0 until returnedStores.length()).map { returnedStores.getString(it) }.toSet() == storeIds) {
+            "FINANCIAL_REPORT_STORE_SCOPE_MISMATCH"
+        }
+        val period = response.optJSONObject("period") ?: error("FINANCIAL_REPORT_PERIOD_MISSING")
+        val fromDate = period.getString("fromDate")
+        val toDate = period.getString("toDate")
+        val cashFlow = response.optJSONArray("cashFlow") ?: JSONArray()
+        var receipts = 0L
+        var outflows = 0L
+        var adjustmentIn = 0L
+        var adjustmentOut = 0L
+        var transferIn = 0L
+        var transferOut = 0L
+        for (index in 0 until cashFlow.length()) {
+            val row = cashFlow.getJSONObject(index)
+            require(row.getString("store_id") in storeIds) { "FINANCIAL_REPORT_ROW_STORE_MISMATCH" }
+            receipts = Math.addExact(receipts, safeMga(row, "receipts_mga"))
+            outflows = Math.addExact(outflows, safeMga(row, "operating_outflows_mga"))
+            adjustmentIn = Math.addExact(adjustmentIn, safeMga(row, "adjustments_in_mga"))
+            adjustmentOut = Math.addExact(adjustmentOut, safeMga(row, "adjustments_out_mga"))
+            transferIn = Math.addExact(transferIn, safeMga(row, "transfer_in_mga"))
+            transferOut = Math.addExact(transferOut, safeMga(row, "transfer_out_mga"))
+        }
+        val expenseRows = response.optJSONArray("expenseBreakdown") ?: JSONArray()
+        val expenses = (0 until expenseRows.length()).map { index ->
+            val row = expenseRows.getJSONObject(index)
+            val rowStore = row.getString("store_id")
+            require(rowStore in storeIds) { "FINANCIAL_REPORT_EXPENSE_STORE_MISMATCH" }
+            FinanceExpenseCategoryRow(rowStore, row.getString("category"), safeMga(row, "amount_mga"),
+                row.optInt("operation_count", 0).also { require(it >= 0) { "FINANCIAL_REPORT_COUNT_INVALID" } })
+        }
+        val supplierRows = response.optJSONArray("supplierBalances") ?: JSONArray()
+        var supplierOutstanding = 0L
+        for (index in 0 until supplierRows.length()) {
+            val row = supplierRows.getJSONObject(index)
+            require(row.getString("store_id") in storeIds) { "FINANCIAL_REPORT_SUPPLIER_STORE_MISMATCH" }
+            supplierOutstanding = Math.addExact(supplierOutstanding, safeMga(row, "outstanding_mga"))
+        }
+        val customerRows = response.optJSONArray("customerReceivables") ?: JSONArray()
+        var customerReceivables = 0L
+        for (index in 0 until customerRows.length()) {
+            val row = customerRows.getJSONObject(index)
+            require(row.getString("store_id") in storeIds) { "FINANCIAL_REPORT_CUSTOMER_STORE_MISMATCH" }
+            customerReceivables = Math.addExact(customerReceivables, safeMga(row, "receivable_mga", allowNegative = true))
+        }
+        val closingRows = response.optJSONArray("dailyClosings") ?: JSONArray()
+        var pendingClosings = 0
+        for (index in 0 until closingRows.length()) {
+            val row = closingRows.getJSONObject(index)
+            require(row.getString("store_id") in storeIds) { "FINANCIAL_REPORT_CLOSING_STORE_MISMATCH" }
+            if (row.getString("status") != "APPROVED") pendingClosings = Math.addExact(pendingClosings, row.optInt("session_count", 0))
+        }
+        require(pendingClosings >= 0) { "FINANCIAL_REPORT_COUNT_INVALID" }
+        val accountRows = response.optJSONArray("accounts") ?: JSONArray()
+        val accountBalances = (0 until accountRows.length()).map { index ->
+            val row = accountRows.getJSONObject(index)
+            val rowStore = row.getString("store_id")
+            require(rowStore in storeIds) { "FINANCIAL_REPORT_ACCOUNT_STORE_MISMATCH" }
+            FinanceAccountBalanceRow(rowStore, row.getString("account_type"), row.getString("account_name"),
+                row.getString("status"), safeMga(row, "balance_mga"),
+                row.optString("opening_balance_status"), safeMga(row, "opening_balance_mga"))
+        }
+        val methodRows = response.optJSONArray("paymentMethodBreakdown") ?: JSONArray()
+        val paymentMethods = (0 until methodRows.length()).map { index ->
+            val row = methodRows.getJSONObject(index)
+            val rowStore = row.getString("store_id")
+            require(rowStore in storeIds) { "FINANCIAL_REPORT_PAYMENT_STORE_MISMATCH" }
+            val method = row.getString("payment_method")
+            require(method in setOf("CASH","MVOLA","ORANGE_MONEY","AIRTEL_MONEY","CHEQUE","VIREMENT","BANK","OTHER")) {
+                "FINANCIAL_REPORT_PAYMENT_METHOD_INVALID"
+            }
+            FinancePaymentMethodRow(rowStore, row.getString("transaction_type"), row.getString("direction"),
+                method, row.getString("payment_category"), safeMga(row, "amount_mga"),
+                row.optInt("operation_count", 0).also { require(it >= 0) { "FINANCIAL_REPORT_COUNT_INVALID" } })
+        }
+        return FinanceDashboardReport(fromDate, toDate, receipts, outflows, adjustmentIn, adjustmentOut,
+            transferIn, transferOut, supplierOutstanding, customerReceivables, pendingClosings, expenses,
+            paymentMethods, accountBalances)
+    }
 
     suspend fun createFinancialAccount(storeId: String, accountType: String, accountName: String, accountId: String = UUID.randomUUID().toString()): String {
         require(storeId.matches(Regex("A[1-5]"))) { "FINANCIAL_ACCOUNT_STORE_INVALID" }

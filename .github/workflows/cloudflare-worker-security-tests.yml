@@ -17,6 +17,8 @@ on:
       - feature/cash-flow-account-admin-management
       - feature/cash-flow-android-read-integration
       - feature/cash-flow-account-admin-ui
+      - feature/cash-flow-dashboard-reports
+      - feature/cash-flow-pdf-excel-export
     paths:
       - "backend/cloudflare-worker/**"
       - ".github/workflows/cloudflare-worker-security-tests.yml"

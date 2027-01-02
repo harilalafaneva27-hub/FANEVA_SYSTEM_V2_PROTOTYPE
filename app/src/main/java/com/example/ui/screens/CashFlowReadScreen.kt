@@ -20,6 +20,9 @@ import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -30,7 +33,9 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
+import com.example.data.export.FinanceReportExporter
 import com.example.data.repository.FinanceReadSnapshot
+import com.example.data.repository.FinanceDashboardReport
 import com.example.data.repository.DailyClosingSnapshot
 import com.example.data.repository.LocalPurchaseLineInput
 import com.example.data.repository.WorkerFinanceRepository
@@ -55,6 +60,10 @@ fun CashFlowReadScreen(
     currentRole: String = "GERANT",
 ) {
     var snapshot by remember { mutableStateOf<FinanceReadSnapshot?>(null) }
+    var dashboardReport by remember { mutableStateOf<FinanceDashboardReport?>(null) }
+    var reportFromDate by remember { mutableStateOf("") }
+    var reportToDate by remember { mutableStateOf("") }
+    var reportLoading by remember { mutableStateOf(false) }
     var dailySnapshot by remember { mutableStateOf<DailyClosingSnapshot?>(null) }
     var dailyActionMessage by remember { mutableStateOf<String?>(null) }
     var dailySaving by remember { mutableStateOf(false) }
@@ -105,6 +114,31 @@ fun CashFlowReadScreen(
     var accountSaving by remember { mutableStateOf(false) }
     var accountMessage by remember { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
+    val context = LocalContext.current
+    var exportMessage by remember { mutableStateOf<String?>(null) }
+    val exportReport = dashboardReport
+    val pdfLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/pdf")) { uri ->
+        if (uri != null && exportReport != null) {
+            runCatching {
+                context.contentResolver.openOutputStream(uri)?.use {
+                    it.write(FinanceReportExporter.toPdf(exportReport, storeId))
+                } ?: error("EXPORT_DESTINATION_UNAVAILABLE")
+            }.onSuccess { exportMessage = "Rapport PDF enregistré." }
+                .onFailure { exportMessage = "Échec export PDF : ${it.message}" }
+        }
+    }
+    val xlsxLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument(
+        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+    )) { uri ->
+        if (uri != null && exportReport != null) {
+            runCatching {
+                context.contentResolver.openOutputStream(uri)?.use {
+                    it.write(FinanceReportExporter.toXlsx(exportReport, storeId))
+                } ?: error("EXPORT_DESTINATION_UNAVAILABLE")
+            }.onSuccess { exportMessage = "Rapport Excel enregistré." }
+                .onFailure { exportMessage = "Échec export Excel : ${it.message}" }
+        }
+    }
 
     fun refresh() {
         if (storeId !in allowedStoreIds || allowedStoreIds.isEmpty()) {
@@ -117,10 +151,12 @@ fun CashFlowReadScreen(
             error = null
             try {
                 snapshot = repository.readSnapshot(storeId, allowedStoreIds)
+                dashboardReport = repository.readDashboardReport(setOf(storeId))
                 dailySnapshot = repository.openDailyClosings(storeId)
                 localProducts = repository.loadActiveLocalProducts()
             } catch (failure: Exception) {
                 snapshot = null
+                dashboardReport = null
                 error = failure.message ?: "Lecture Cash Flow impossible."
             } finally {
                 loading = false
@@ -145,6 +181,90 @@ fun CashFlowReadScreen(
             }
         }
         if (loading) item { CircularProgressIndicator() }
+        dashboardReport?.let { report ->
+            item {
+                Card(Modifier.fillMaxWidth()) {
+                    Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
+                        Text("Tableau de bord financier", style = MaterialTheme.typography.titleLarge)
+                        Text("Période : ${report.fromDate} au ${report.toDate}", style = MaterialTheme.typography.bodySmall)
+                        Text("Période personnalisée (AAAA-MM-JJ)", style = MaterialTheme.typography.labelMedium)
+                        OutlinedTextField(
+                            value = reportFromDate, onValueChange = { reportFromDate = it },
+                            label = { Text("Date début") }, singleLine = true, modifier = Modifier.fillMaxWidth()
+                        )
+                        OutlinedTextField(
+                            value = reportToDate, onValueChange = { reportToDate = it },
+                            label = { Text("Date fin") }, singleLine = true, modifier = Modifier.fillMaxWidth()
+                        )
+                        OutlinedButton(
+                            enabled = !reportLoading && ((reportFromDate.isBlank() && reportToDate.isBlank()) ||
+                                (reportFromDate.isNotBlank() && reportToDate.isNotBlank())),
+                            onClick = {
+                                scope.launch {
+                                    reportLoading = true
+                                    exportMessage = null
+                                    try {
+                                        dashboardReport = repository.readDashboardReport(
+                                            setOf(storeId),
+                                            reportFromDate.trim().takeIf { it.isNotEmpty() },
+                                            reportToDate.trim().takeIf { it.isNotEmpty() }
+                                        )
+                                    } catch (failure: Exception) {
+                                        exportMessage = "Lecture rapport impossible : ${failure.message}"
+                                    } finally { reportLoading = false }
+                                }
+                            }
+                        ) { Text(if (reportLoading) "Chargement…" else "Charger la période") }
+                        Text("Encaissements réels : ${money.format(report.receiptsMga)} MGA")
+                        Text("Dépenses et paiements fournisseurs : ${money.format(report.operatingOutflowsMga)} MGA")
+                        Text("Solde net des mouvements d'exploitation : ${money.format(report.receiptsMga - report.operatingOutflowsMga)} MGA")
+                        Text("Créances clients : ${money.format(report.customerReceivablesMga)} MGA")
+                        Text("Dettes fournisseurs : ${money.format(report.supplierOutstandingMga)} MGA")
+                        Text("Clôtures non approuvées : ${report.pendingDailyClosings}")
+                        if (report.accountBalances.isNotEmpty()) {
+                            Text("Soldes des comptes financiers", style = MaterialTheme.typography.titleMedium)
+                            report.accountBalances.forEach { row ->
+                                Text("${row.storeId} · ${row.accountType} · ${row.accountName} : ${money.format(row.balanceMga)} MGA · ${row.status}",
+                                    style = MaterialTheme.typography.bodySmall)
+                            }
+                        }
+                        if (report.adjustmentsInMga != 0L || report.adjustmentsOutMga != 0L) {
+                            Text("Ajustements caisse · Entrée : ${money.format(report.adjustmentsInMga)} MGA · Sortie : ${money.format(report.adjustmentsOutMga)} MGA")
+                        }
+                        if (report.transferInMga != 0L || report.transferOutMga != 0L) {
+                            Text("Transferts internes · Entrée : ${money.format(report.transferInMga)} MGA · Sortie : ${money.format(report.transferOutMga)} MGA")
+                        }
+                        if (report.expenseBreakdown.isNotEmpty()) {
+                            Text("Dépenses par catégorie", style = MaterialTheme.typography.titleMedium)
+                            report.expenseBreakdown.forEach { row ->
+                                Text("${row.category} : ${money.format(row.amountMga)} MGA (${row.operationCount})",
+                                    style = MaterialTheme.typography.bodySmall)
+                            }
+                        }
+                        if (report.paymentMethodBreakdown.isNotEmpty()) {
+                            Text("Détail des modes de paiement", style = MaterialTheme.typography.titleMedium)
+                            report.paymentMethodBreakdown.forEach { row ->
+                                Text("${row.transactionType} · ${row.direction} · ${row.paymentMethod} / ${row.paymentCategory} : ${money.format(row.amountMga)} MGA (${row.operationCount})",
+                                    style = MaterialTheme.typography.bodySmall)
+                            }
+                        }
+                        Text("Les ventes à crédit non encaissées et les transferts internes ne sont pas comptés comme recettes.",
+                            style = MaterialTheme.typography.bodySmall)
+                        if (currentRole != "VENDEUR") {
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                OutlinedButton(onClick = { pdfLauncher.launch("CashFlow-$storeId-${report.fromDate}-${report.toDate}.pdf") }) {
+                                    Text("Exporter PDF")
+                                }
+                                OutlinedButton(onClick = { xlsxLauncher.launch("CashFlow-$storeId-${report.fromDate}-${report.toDate}.xlsx") }) {
+                                    Text("Exporter Excel")
+                                }
+                            }
+                            exportMessage?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
+                        }
+                    }
+                }
+            }
+        }
         item {
             Card(Modifier.fillMaxWidth()) {
                 Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {

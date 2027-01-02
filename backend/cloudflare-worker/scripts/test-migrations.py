@@ -27,6 +27,7 @@ EXPECTED_MIGRATIONS = [
     "0017_cash_flow_signed_adjustments.sql",
     "0018_cash_flow_opening_confirmation.sql",
     "0019_cash_flow_account_opening_balance.sql",
+    "0020_cash_flow_account_pair_logical_deletion.sql",
 ]
 assert [migration.name for migration in MIGRATIONS] == EXPECTED_MIGRATIONS, (
     "Unexpected D1 migration set"
@@ -87,6 +88,12 @@ assert "idx_financial_transactions_store_time" in indexes
 assert "idx_financial_transactions_account_time" in indexes
 assert "idx_financial_daily_primary_account_day" in indexes
 assert "idx_financial_daily_reopen_pending" in indexes
+assert "idx_financial_accounts_deleted" in indexes
+
+financial_account_columns = {
+    row[1] for row in db.execute("PRAGMA table_info(financial_accounts)")
+}
+assert {"deleted_at", "deletion_reason"} <= financial_account_columns
 
 db.execute(
     """INSERT INTO device_registry
