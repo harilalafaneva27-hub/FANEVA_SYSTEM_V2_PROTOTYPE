@@ -601,7 +601,8 @@ export async function deleteFinancialAccountTransferPair(request: Request, env: 
           deletion_reason=?2,updated_at=?1,version=version+1
         WHERE store_id=?3 AND account_id IN (?4,?5) AND status='ACTIVE' AND deleted_at IS NULL
           AND (SELECT COUNT(*) FROM financial_accounts
-            WHERE store_id=?3 AND ((account_id=?4 AND version=?6) OR (account_id=?5 AND version=?7)))=2
+            WHERE store_id=?3 AND status='ACTIVE' AND deleted_at IS NULL
+              AND ((account_id=?4 AND version=?6) OR (account_id=?5 AND version=?7)))=2
           AND (SELECT COUNT(*) FROM financial_transactions
             WHERE source_type='ACCOUNT_TRANSFER' AND source_id=?8 AND store_id=?3
               AND transaction_id IN (?9,?10) AND status='CONFIRMED')=2
