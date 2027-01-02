@@ -1506,6 +1506,72 @@ describe("D1-backed authoritative business handlers", () => {
     expect(await reusedKeyResponse.json()).toMatchObject({ error:"IDEMPOTENCY_KEY_REUSED" });
   });
 
+  it("rolls back account state and audit when transfer-ledger deletion fails", async () => {
+    const auth = await signedPrincipal("ADMIN", ["A1"]);
+    const sourceId = uuid();
+    const destinationId = uuid();
+    const transferId = uuid();
+    const triggerName = "test_block_transfer_delete_" + uuid().replace(/-/g, "");
+    await db.prepare(`INSERT INTO financial_accounts
+      (account_id,store_id,account_type,account_name,status,opening_balance_status,created_by,created_at,updated_at,version)
+      VALUES(?1,'A1','BANK','Rollback source','ACTIVE','PENDING_ADMIN',?2,?3,?3,1),
+            (?4,'A1','CASH','Rollback destination','ACTIVE','SET',?2,?3,?3,1)`)
+      .bind(sourceId, auth.principalId, now, destinationId).run();
+    await seedInitialOpening(sourceId, "A1", "BANK", 10000, auth.principalId);
+
+    const transferRequest = await signedWorkerRequest(auth.pair, auth.deviceId, auth.token,
+      "/v1/finance/transfers", {
+        storeId:"A1", idempotencyKey:transferId, sourceAccountId:sourceId,
+        destinationAccountId:destinationId, amountMga:2500, description:"Rollback proof transfer"
+      });
+    const transferResponse = await worker.fetch(transferRequest, { DB:db, FANEVA_ENVIRONMENT:"staging" });
+    expect(transferResponse.status).toBe(201);
+
+    const versions = await db.prepare("SELECT account_id,version FROM financial_accounts WHERE account_id IN (?1,?2)")
+      .bind(sourceId,destinationId).all<{account_id:string;version:number}>();
+    const sourceVersion = versions.results.find(row => row.account_id === sourceId)?.version;
+    const destinationVersion = versions.results.find(row => row.account_id === destinationId)?.version;
+    expect(sourceVersion).toBeDefined();
+    expect(destinationVersion).toBeDefined();
+    const beforeAudit = await db.prepare(`SELECT COUNT(*) AS n FROM security_audit_events
+      WHERE event_type='FINANCIAL_ACCOUNT_PAIR_LOGICALLY_DELETED' AND metadata_json LIKE ?1`)
+      .bind("%" + transferId + "%").first<{n:number}>();
+
+    await db.prepare(`CREATE TRIGGER ${triggerName}
+      BEFORE DELETE ON financial_transactions
+      WHEN OLD.source_type='ACCOUNT_TRANSFER' AND OLD.source_id='${transferId}'
+      BEGIN SELECT RAISE(ABORT, 'forced transfer deletion failure'); END`).run();
+    try {
+      const deleteRequest = await signedWorkerRequest(auth.pair, auth.deviceId, auth.token,
+        "/v1/finance/accounts/delete-transfer-pair", {
+          storeId:"A1", transferId, sourceAccountId:sourceId, destinationAccountId:destinationId,
+          expectedSourceVersion:sourceVersion, expectedDestinationVersion:destinationVersion,
+          reason:"Integration rollback verification",
+          confirmation:"DELETE_TRANSFER_PAIR_AND_ACCOUNTS"
+        });
+      const deleteResponse = await worker.fetch(deleteRequest, { DB:db, FANEVA_ENVIRONMENT:"staging" });
+      expect(deleteResponse.status).toBe(409);
+
+      const accountStates = await db.prepare(`SELECT account_id,status,deleted_at FROM financial_accounts
+        WHERE account_id IN (?1,?2) ORDER BY account_id`)
+        .bind(sourceId,destinationId).all<{account_id:string;status:string;deleted_at:number|null}>();
+      expect(accountStates.results).toHaveLength(2);
+      expect(accountStates.results.every(row => row.status === "ACTIVE" && row.deleted_at === null)).toBe(true);
+
+      const transferRows = await db.prepare(`SELECT COUNT(*) AS n FROM financial_transactions
+        WHERE source_type='ACCOUNT_TRANSFER' AND source_id=?1`)
+        .bind(transferId).first<{n:number}>();
+      expect(transferRows?.n).toBe(2);
+
+      const afterAudit = await db.prepare(`SELECT COUNT(*) AS n FROM security_audit_events
+        WHERE event_type='FINANCIAL_ACCOUNT_PAIR_LOGICALLY_DELETED' AND metadata_json LIKE ?1`)
+        .bind("%" + transferId + "%").first<{n:number}>();
+      expect(afterAudit?.n).toBe(beforeAudit?.n ?? 0);
+    } finally {
+      await db.prepare(`DROP TRIGGER IF EXISTS ${triggerName}`).run();
+    }
+  });
+
   it("rejects insufficient balance, cross-store accounts, same account and VENDEUR", async () => {
     const auth = await signedPrincipal("ADMIN", ["A1","A2"]);
     const sourceId = uuid();
