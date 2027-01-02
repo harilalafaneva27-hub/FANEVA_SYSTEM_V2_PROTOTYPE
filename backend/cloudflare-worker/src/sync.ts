@@ -552,7 +552,7 @@ export async function deleteFinancialAccountTransferPair(request: Request, env: 
   // this account pair's transfer rows may be removed; all other dependencies block.
   const dependency = await env.DB.prepare(`SELECT
     EXISTS(SELECT 1 FROM financial_transactions
-      WHERE account_id IN (?1,?2) AND NOT (source_type='ACCOUNT_TRANSFER' AND source_id=?3)) AS other_transactions,
+      WHERE account_id IN (?1,?2) AND source_type NOT IN ('ACCOUNT_TRANSFER','OPENING_BALANCE')) AS other_transactions,
     EXISTS(SELECT 1 FROM financial_daily_sessions WHERE account_id IN (?1,?2)) AS daily_sessions,
     EXISTS(SELECT 1 FROM financial_expenses WHERE account_id IN (?1,?2)) AS expenses,
     EXISTS(SELECT 1 FROM business_supplier_payments WHERE account_id IN (?1,?2)) AS supplier_payments,
@@ -584,8 +584,8 @@ export async function deleteFinancialAccountTransferPair(request: Request, env: 
     (event_id,event_type,occurred_at,actor_principal_id,actor_device_id,target_device_id,
      request_id,outcome,metadata_json,previous_hash,event_hash)
     SELECT ?1,'FINANCIAL_ACCOUNT_PAIR_LOGICALLY_DELETED',?2,?3,?4,NULL,NULL,'SUCCESS',?5,?6,?7
-    WHERE NOT EXISTS (SELECT 1 FROM financial_accounts WHERE account_id IN (?8,?9)
-      AND (status='ACTIVE' OR deleted_at IS NOT NULL))
+    WHERE (SELECT COUNT(*) FROM financial_accounts WHERE account_id IN (?8,?9)
+        AND status='INACTIVE' AND deleted_at=?2)=2
       AND NOT EXISTS (SELECT 1 FROM financial_transactions
         WHERE source_type='ACCOUNT_TRANSFER' AND source_id=?10)`)
     .bind(eventId, now, session.principalId, session.deviceId, metadataJson,
