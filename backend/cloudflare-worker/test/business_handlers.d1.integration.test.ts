@@ -1506,7 +1506,7 @@ describe("D1-backed authoritative business handlers", () => {
     expect(await reusedKeyResponse.json()).toMatchObject({ error:"IDEMPOTENCY_KEY_REUSED" });
   });
 
-  it("rolls back account state and audit when transfer-ledger deletion fails", async () => {
+  it("rolls back account state and audit when transfer-ledger deletion is silently ignored", async () => {
     const auth = await signedPrincipal("ADMIN", ["A1"]);
     const sourceId = uuid();
     const destinationId = uuid();
@@ -1540,7 +1540,7 @@ describe("D1-backed authoritative business handlers", () => {
     await db.prepare(`CREATE TRIGGER ${triggerName}
       BEFORE DELETE ON financial_transactions
       WHEN OLD.source_type='ACCOUNT_TRANSFER' AND OLD.source_id='${transferId}'
-      BEGIN SELECT RAISE(ABORT, 'forced transfer deletion failure'); END`).run();
+      BEGIN SELECT RAISE(IGNORE); END`).run();
     try {
       const deleteRequest = await signedWorkerRequest(auth.pair, auth.deviceId, auth.token,
         "/v1/finance/accounts/delete-transfer-pair", {
