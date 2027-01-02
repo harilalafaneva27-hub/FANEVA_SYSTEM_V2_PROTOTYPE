@@ -581,16 +581,23 @@ export async function deleteFinancialAccountTransferPair(request: Request, env: 
     session.principalId, session.deviceId, null, null, "SUCCESS", metadataJson, auditHead.last_event_hash,
   ]);
   const eventHash = await sha256Hex(new TextEncoder().encode(auditCanonical));
+  // The audit INSERT is the final batch guard. If the account claim or the
+  // exact two-row DELETE did not complete, deliberately insert NULL into the
+  // NOT NULL event_id column. D1 then aborts the whole batch, rolling back
+  // account state and any partial ledger deletion instead of committing a
+  // changes=0/partial-success state.
   const auditStatement = env.DB.prepare(`INSERT INTO security_audit_events
     (event_id,event_type,occurred_at,actor_principal_id,actor_device_id,target_device_id,
      request_id,outcome,metadata_json,previous_hash,event_hash)
-    SELECT ?1,'FINANCIAL_ACCOUNT_PAIR_LOGICALLY_DELETED',?2,?3,?4,NULL,NULL,'SUCCESS',?5,?6,?7
-    WHERE (SELECT COUNT(*) FROM financial_accounts WHERE account_id IN (?8,?9)
-        AND status='INACTIVE' AND deleted_at=?2)=2
+    SELECT CASE WHEN
+      (SELECT COUNT(*) FROM financial_accounts WHERE account_id IN (?8,?9)
+        AND store_id=?11 AND status='INACTIVE' AND deleted_at=?2)=2
       AND NOT EXISTS (SELECT 1 FROM financial_transactions
-        WHERE source_type='ACCOUNT_TRANSFER' AND source_id=?10)`)
+        WHERE source_type='ACCOUNT_TRANSFER' AND source_id=?10)
+      THEN ?1 ELSE NULL END,
+      'FINANCIAL_ACCOUNT_PAIR_LOGICALLY_DELETED',?2,?3,?4,NULL,NULL,'SUCCESS',?5,?6,?7`)
     .bind(eventId, now, session.principalId, session.deviceId, metadataJson,
-      auditHead.last_event_hash, eventHash, sourceId, destinationId, transferId);
+      auditHead.last_event_hash, eventHash, sourceId, destinationId, transferId, storeId);
 
   try {
     const results = await env.DB.batch([
