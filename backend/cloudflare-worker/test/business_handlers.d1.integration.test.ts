@@ -1506,6 +1506,253 @@ describe("D1-backed authoritative business handlers", () => {
     expect(await reusedKeyResponse.json()).toMatchObject({ error:"IDEMPOTENCY_KEY_REUSED" });
   });
 
+  it("logically deletes an eligible transfer pair and preserves opening history", async () => {
+    const auth = await signedPrincipal("ADMIN", ["A1"]);
+    const sourceId = uuid();
+    const destinationId = uuid();
+    const transferId = uuid();
+    await db.prepare(`INSERT INTO financial_accounts
+      (account_id,store_id,account_type,account_name,status,opening_balance_status,created_by,created_at,updated_at,version)
+      VALUES(?1,'A1','BANK','Delete source','ACTIVE','PENDING_ADMIN',?2,?3,?3,1),
+            (?4,'A1','CASH','Delete destination','ACTIVE','SET',?2,?3,?3,1)`)
+      .bind(sourceId, auth.principalId, now, destinationId).run();
+    await seedInitialOpening(sourceId, "A1", "BANK", 10000, auth.principalId);
+
+    const transferRequest = await signedWorkerRequest(auth.pair, auth.deviceId, auth.token,
+      "/v1/finance/transfers", {
+        storeId:"A1", idempotencyKey:transferId, sourceAccountId:sourceId,
+        destinationAccountId:destinationId, amountMga:2500, description:"Eligible deletion proof"
+      });
+    const transferResponse = await worker.fetch(transferRequest, { DB:db, FANEVA_ENVIRONMENT:"staging" });
+    expect(transferResponse.status).toBe(201);
+
+    const versions = await db.prepare("SELECT account_id,version FROM financial_accounts WHERE account_id IN (?1,?2)")
+      .bind(sourceId,destinationId).all<{account_id:string;version:number}>();
+    const sourceVersion = versions.results.find(row => row.account_id === sourceId)?.version;
+    const destinationVersion = versions.results.find(row => row.account_id === destinationId)?.version;
+    expect(sourceVersion).toBeDefined();
+    expect(destinationVersion).toBeDefined();
+    const beforeAudit = await db.prepare(`SELECT COUNT(*) AS n FROM security_audit_events
+      WHERE event_type='FINANCIAL_ACCOUNT_PAIR_LOGICALLY_DELETED' AND metadata_json LIKE ?1`)
+      .bind("%" + transferId + "%").first<{n:number}>();
+
+    const deleteRequest = await signedWorkerRequest(auth.pair, auth.deviceId, auth.token,
+      "/v1/finance/accounts/delete-transfer-pair", {
+        storeId:"A1", transferId, sourceAccountId:sourceId, destinationAccountId:destinationId,
+        expectedSourceVersion:sourceVersion, expectedDestinationVersion:destinationVersion,
+        reason:"Eligible transfer pair cleanup",
+        confirmation:"DELETE_TRANSFER_PAIR_AND_ACCOUNTS"
+      });
+    const deleteResponse = await worker.fetch(deleteRequest, { DB:db, FANEVA_ENVIRONMENT:"staging" });
+    const deletePayload = await deleteResponse.json();
+    expect(deleteResponse.status, JSON.stringify(deletePayload)).toBe(200);
+    expect(deletePayload).toMatchObject({
+      status:"LOGICALLY_DELETED", storeId:"A1", transferId,
+      inactiveAccountIds:[sourceId,destinationId], transferRowsDeleted:2,
+      openingAndAccountingHistoryPreserved:true, auditRecorded:true
+    });
+
+    const accountStates = await db.prepare(`SELECT account_id,status,deleted_at,deletion_reason
+      FROM financial_accounts WHERE account_id IN (?1,?2)`)
+      .bind(sourceId,destinationId).all<{account_id:string;status:string;deleted_at:number|null;deletion_reason:string|null}>();
+    expect(accountStates.results).toHaveLength(2);
+    expect(accountStates.results.every(row => row.status === "INACTIVE" &&
+      row.deleted_at !== null && row.deletion_reason === "Eligible transfer pair cleanup")).toBe(true);
+
+    const transferRows = await db.prepare(`SELECT COUNT(*) AS n FROM financial_transactions
+      WHERE source_type='ACCOUNT_TRANSFER' AND source_id=?1`)
+      .bind(transferId).first<{n:number}>();
+    expect(transferRows?.n).toBe(0);
+    const openingRows = await db.prepare(`SELECT COUNT(*) AS n FROM financial_transactions
+      WHERE account_id=?1 AND source_type='OPENING_BALANCE'`)
+      .bind(sourceId).first<{n:number}>();
+    expect(openingRows?.n).toBe(1);
+
+    const audit = await db.prepare(`SELECT COUNT(*) AS n FROM security_audit_events
+      WHERE event_type='FINANCIAL_ACCOUNT_PAIR_LOGICALLY_DELETED' AND metadata_json LIKE ?1`)
+      .bind("%" + transferId + "%").first<{n:number}>();
+    expect(audit?.n).toBe((beforeAudit?.n ?? 0) + 1);
+  });
+
+  it("rejects GERANT and VENDEUR from deleting an ADMIN-only transfer pair", async () => {
+    const admin = await signedPrincipal("ADMIN", ["A1"]);
+    const sourceId = uuid();
+    const destinationId = uuid();
+    const transferId = uuid();
+    await db.prepare(`INSERT INTO financial_accounts
+      (account_id,store_id,account_type,account_name,status,opening_balance_status,created_by,created_at,updated_at,version)
+      VALUES(?1,'A1','BANK','Role guard source','ACTIVE','PENDING_ADMIN',?2,?3,?3,1),
+            (?4,'A1','CASH','Role guard destination','ACTIVE','SET',?2,?3,?3,1)`)
+      .bind(sourceId, admin.principalId, now, destinationId).run();
+    await seedInitialOpening(sourceId, "A1", "BANK", 10000, admin.principalId);
+    const transfer = await signedWorkerRequest(admin.pair, admin.deviceId, admin.token,
+      "/v1/finance/transfers", {
+        storeId:"A1", idempotencyKey:transferId, sourceAccountId:sourceId,
+        destinationAccountId:destinationId, amountMga:1000
+      });
+    const transferResponse = await worker.fetch(transfer, { DB:db, FANEVA_ENVIRONMENT:"staging" });
+    expect(transferResponse.status).toBe(201);
+    const versions = await db.prepare("SELECT account_id,version FROM financial_accounts WHERE account_id IN (?1,?2)")
+      .bind(sourceId,destinationId).all<{account_id:string;version:number}>();
+    const sourceVersion = versions.results.find(row => row.account_id === sourceId)!.version;
+    const destinationVersion = versions.results.find(row => row.account_id === destinationId)!.version;
+    for (const role of ["GERANT", "VENDEUR"] as const) {
+      const actor = await signedPrincipal(role, ["A1"]);
+      const request = await signedWorkerRequest(actor.pair, actor.deviceId, actor.token,
+        "/v1/finance/accounts/delete-transfer-pair", {
+          storeId:"A1", transferId, sourceAccountId:sourceId, destinationAccountId:destinationId,
+          expectedSourceVersion:sourceVersion, expectedDestinationVersion:destinationVersion,
+          reason:"Role authorization test", confirmation:"DELETE_TRANSFER_PAIR_AND_ACCOUNTS"
+        });
+      const response = await worker.fetch(request, { DB:db, FANEVA_ENVIRONMENT:"staging" });
+      expect(response.status, role).toBe(403);
+      expect(await response.json()).toMatchObject({ error:"ADMIN_REQUIRED" });
+    }
+    const remaining = await db.prepare("SELECT COUNT(*) AS n FROM financial_transactions WHERE source_type='ACCOUNT_TRANSFER' AND source_id=?1")
+      .bind(transferId).first<{n:number}>();
+    expect(remaining?.n).toBe(2);
+  });
+
+  it("rejects stale account versions and preserves the transfer pair", async () => {
+    const auth = await signedPrincipal("ADMIN", ["A1"]);
+    const sourceId = uuid();
+    const destinationId = uuid();
+    const transferId = uuid();
+    await db.prepare(`INSERT INTO financial_accounts
+      (account_id,store_id,account_type,account_name,status,opening_balance_status,created_by,created_at,updated_at,version)
+      VALUES(?1,'A1','BANK','Version source','ACTIVE','PENDING_ADMIN',?2,?3,?3,1),
+            (?4,'A1','CASH','Version destination','ACTIVE','SET',?2,?3,?3,1)`)
+      .bind(sourceId, auth.principalId, now, destinationId).run();
+    await seedInitialOpening(sourceId, "A1", "BANK", 10000, auth.principalId);
+    const transfer = await signedWorkerRequest(auth.pair, auth.deviceId, auth.token,
+      "/v1/finance/transfers", {
+        storeId:"A1", idempotencyKey:transferId, sourceAccountId:sourceId,
+        destinationAccountId:destinationId, amountMga:1000
+      });
+    expect((await worker.fetch(transfer, { DB:db, FANEVA_ENVIRONMENT:"staging" })).status).toBe(201);
+    const versions = await db.prepare("SELECT account_id,version FROM financial_accounts WHERE account_id IN (?1,?2)")
+      .bind(sourceId,destinationId).all<{account_id:string;version:number}>();
+    const sourceVersion = versions.results.find(row => row.account_id === sourceId)!.version;
+    const destinationVersion = versions.results.find(row => row.account_id === destinationId)!.version;
+    const request = await signedWorkerRequest(auth.pair, auth.deviceId, auth.token,
+      "/v1/finance/accounts/delete-transfer-pair", {
+        storeId:"A1", transferId, sourceAccountId:sourceId, destinationAccountId:destinationId,
+        expectedSourceVersion:sourceVersion + 1, expectedDestinationVersion:destinationVersion,
+        reason:"Stale version test", confirmation:"DELETE_TRANSFER_PAIR_AND_ACCOUNTS"
+      });
+    const response = await worker.fetch(request, { DB:db, FANEVA_ENVIRONMENT:"staging" });
+    expect(response.status).toBe(409);
+    expect(await response.json()).toMatchObject({ error:"VERSION_CONFLICT" });
+    const accounts = await db.prepare("SELECT status,deleted_at FROM financial_accounts WHERE account_id IN (?1,?2)")
+      .bind(sourceId,destinationId).all<{status:string;deleted_at:number|null}>();
+    expect(accounts.results.every(row => row.status === "ACTIVE" && row.deleted_at === null)).toBe(true);
+  });
+
+  it("blocks logical deletion when either account has any daily-session history", async () => {
+    const auth = await signedPrincipal("ADMIN", ["A1"]);
+    const sourceId = uuid();
+    const destinationId = uuid();
+    const transferId = uuid();
+    await db.prepare(`INSERT INTO financial_accounts
+      (account_id,store_id,account_type,account_name,status,opening_balance_status,created_by,created_at,updated_at,version)
+      VALUES(?1,'A1','BANK','Daily-session source','ACTIVE','PENDING_ADMIN',?2,?3,?3,1),
+            (?4,'A1','CASH','Daily-session destination','ACTIVE','SET',?2,?3,?3,1)`)
+      .bind(sourceId, auth.principalId, now, destinationId).run();
+    await seedInitialOpening(sourceId, "A1", "BANK", 10000, auth.principalId);
+    const transfer = await signedWorkerRequest(auth.pair, auth.deviceId, auth.token,
+      "/v1/finance/transfers", {
+        storeId:"A1", idempotencyKey:transferId, sourceAccountId:sourceId,
+        destinationAccountId:destinationId, amountMga:1000
+      });
+    expect((await worker.fetch(transfer, { DB:db, FANEVA_ENVIRONMENT:"staging" })).status).toBe(201);
+    await db.prepare(`INSERT INTO financial_daily_sessions
+      (session_id,store_id,account_id,business_date,timezone,status,opening_balance_mga,expected_balance_mga,created_at,updated_at)
+      VALUES(?1,'A1',?2,date(?3,'unixepoch','+3 hours'),'Africa/Antananarivo','OPEN',10000,10000,?3,?3)`)
+      .bind(uuid(), sourceId, now).run();
+    const versions = await db.prepare("SELECT account_id,version FROM financial_accounts WHERE account_id IN (?1,?2)")
+      .bind(sourceId,destinationId).all<{account_id:string;version:number}>();
+    const sourceVersion = versions.results.find(row => row.account_id === sourceId)!.version;
+    const destinationVersion = versions.results.find(row => row.account_id === destinationId)!.version;
+    const request = await signedWorkerRequest(auth.pair, auth.deviceId, auth.token,
+      "/v1/finance/accounts/delete-transfer-pair", {
+        storeId:"A1", transferId, sourceAccountId:sourceId, destinationAccountId:destinationId,
+        expectedSourceVersion:sourceVersion, expectedDestinationVersion:destinationVersion,
+        reason:"Daily session dependency test", confirmation:"DELETE_TRANSFER_PAIR_AND_ACCOUNTS"
+      });
+    const response = await worker.fetch(request, { DB:db, FANEVA_ENVIRONMENT:"staging" });
+    expect(response.status).toBe(409);
+    expect(await response.json()).toMatchObject({ error:"FINANCIAL_ACCOUNT_HAS_PROTECTED_HISTORY" });
+    const remaining = await db.prepare("SELECT COUNT(*) AS n FROM financial_transactions WHERE source_type='ACCOUNT_TRANSFER' AND source_id=?1")
+      .bind(transferId).first<{n:number}>();
+    expect(remaining?.n).toBe(2);
+  });
+
+  it("rolls back account state and audit when transfer-ledger deletion is silently ignored", async () => {
+    const auth = await signedPrincipal("ADMIN", ["A1"]);
+    const sourceId = uuid();
+    const destinationId = uuid();
+    const transferId = uuid();
+    const triggerName = "test_block_transfer_delete_" + uuid().replace(/-/g, "");
+    await db.prepare(`INSERT INTO financial_accounts
+      (account_id,store_id,account_type,account_name,status,opening_balance_status,created_by,created_at,updated_at,version)
+      VALUES(?1,'A1','BANK','Rollback source','ACTIVE','PENDING_ADMIN',?2,?3,?3,1),
+            (?4,'A1','CASH','Rollback destination','ACTIVE','SET',?2,?3,?3,1)`)
+      .bind(sourceId, auth.principalId, now, destinationId).run();
+    await seedInitialOpening(sourceId, "A1", "BANK", 10000, auth.principalId);
+
+    const transferRequest = await signedWorkerRequest(auth.pair, auth.deviceId, auth.token,
+      "/v1/finance/transfers", {
+        storeId:"A1", idempotencyKey:transferId, sourceAccountId:sourceId,
+        destinationAccountId:destinationId, amountMga:2500, description:"Rollback proof transfer"
+      });
+    const transferResponse = await worker.fetch(transferRequest, { DB:db, FANEVA_ENVIRONMENT:"staging" });
+    expect(transferResponse.status).toBe(201);
+
+    const versions = await db.prepare("SELECT account_id,version FROM financial_accounts WHERE account_id IN (?1,?2)")
+      .bind(sourceId,destinationId).all<{account_id:string;version:number}>();
+    const sourceVersion = versions.results.find(row => row.account_id === sourceId)?.version;
+    const destinationVersion = versions.results.find(row => row.account_id === destinationId)?.version;
+    expect(sourceVersion).toBeDefined();
+    expect(destinationVersion).toBeDefined();
+    const beforeAudit = await db.prepare(`SELECT COUNT(*) AS n FROM security_audit_events
+      WHERE event_type='FINANCIAL_ACCOUNT_PAIR_LOGICALLY_DELETED' AND metadata_json LIKE ?1`)
+      .bind("%" + transferId + "%").first<{n:number}>();
+
+    await db.prepare(`CREATE TRIGGER ${triggerName}
+      BEFORE DELETE ON financial_transactions
+      WHEN OLD.source_type='ACCOUNT_TRANSFER' AND OLD.source_id='${transferId}'
+      BEGIN SELECT RAISE(IGNORE); END`).run();
+    try {
+      const deleteRequest = await signedWorkerRequest(auth.pair, auth.deviceId, auth.token,
+        "/v1/finance/accounts/delete-transfer-pair", {
+          storeId:"A1", transferId, sourceAccountId:sourceId, destinationAccountId:destinationId,
+          expectedSourceVersion:sourceVersion, expectedDestinationVersion:destinationVersion,
+          reason:"Integration rollback verification",
+          confirmation:"DELETE_TRANSFER_PAIR_AND_ACCOUNTS"
+        });
+      const deleteResponse = await worker.fetch(deleteRequest, { DB:db, FANEVA_ENVIRONMENT:"staging" });
+      expect(deleteResponse.status).toBe(409);
+
+      const accountStates = await db.prepare(`SELECT account_id,status,deleted_at FROM financial_accounts
+        WHERE account_id IN (?1,?2) ORDER BY account_id`)
+        .bind(sourceId,destinationId).all<{account_id:string;status:string;deleted_at:number|null}>();
+      expect(accountStates.results).toHaveLength(2);
+      expect(accountStates.results.every(row => row.status === "ACTIVE" && row.deleted_at === null)).toBe(true);
+
+      const transferRows = await db.prepare(`SELECT COUNT(*) AS n FROM financial_transactions
+        WHERE source_type='ACCOUNT_TRANSFER' AND source_id=?1`)
+        .bind(transferId).first<{n:number}>();
+      expect(transferRows?.n).toBe(2);
+
+      const afterAudit = await db.prepare(`SELECT COUNT(*) AS n FROM security_audit_events
+        WHERE event_type='FINANCIAL_ACCOUNT_PAIR_LOGICALLY_DELETED' AND metadata_json LIKE ?1`)
+        .bind("%" + transferId + "%").first<{n:number}>();
+      expect(afterAudit?.n).toBe(beforeAudit?.n ?? 0);
+    } finally {
+      await db.prepare(`DROP TRIGGER IF EXISTS ${triggerName}`).run();
+    }
+  });
+
   it("rejects insufficient balance, cross-store accounts, same account and VENDEUR", async () => {
     const auth = await signedPrincipal("ADMIN", ["A1","A2"]);
     const sourceId = uuid();
