@@ -1544,8 +1544,9 @@ describe("D1-backed authoritative business handlers", () => {
         confirmation:"DELETE_TRANSFER_PAIR_AND_ACCOUNTS"
       });
     const deleteResponse = await worker.fetch(deleteRequest, { DB:db, FANEVA_ENVIRONMENT:"staging" });
-    expect(deleteResponse.status).toBe(200);
-    expect(await deleteResponse.json()).toMatchObject({
+    const deletePayload = await deleteResponse.json();
+    expect(deleteResponse.status, JSON.stringify(deletePayload)).toBe(200);
+    expect(deletePayload).toMatchObject({
       status:"LOGICALLY_DELETED", storeId:"A1", transferId,
       inactiveAccountIds:[sourceId,destinationId], transferRowsDeleted:2,
       openingAndAccountingHistoryPreserved:true, auditRecorded:true
