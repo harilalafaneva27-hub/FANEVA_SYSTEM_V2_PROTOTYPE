@@ -1506,6 +1506,73 @@ describe("D1-backed authoritative business handlers", () => {
     expect(await reusedKeyResponse.json()).toMatchObject({ error:"IDEMPOTENCY_KEY_REUSED" });
   });
 
+  it("logically deletes an eligible transfer pair and preserves opening history", async () => {
+    const auth = await signedPrincipal("ADMIN", ["A1"]);
+    const sourceId = uuid();
+    const destinationId = uuid();
+    const transferId = uuid();
+    await db.prepare(`INSERT INTO financial_accounts
+      (account_id,store_id,account_type,account_name,status,opening_balance_status,created_by,created_at,updated_at,version)
+      VALUES(?1,'A1','BANK','Delete source','ACTIVE','PENDING_ADMIN',?2,?3,?3,1),
+            (?4,'A1','CASH','Delete destination','ACTIVE','SET',?2,?3,?3,1)`)
+      .bind(sourceId, auth.principalId, now, destinationId).run();
+    await seedInitialOpening(sourceId, "A1", "BANK", 10000, auth.principalId);
+
+    const transferRequest = await signedWorkerRequest(auth.pair, auth.deviceId, auth.token,
+      "/v1/finance/transfers", {
+        storeId:"A1", idempotencyKey:transferId, sourceAccountId:sourceId,
+        destinationAccountId:destinationId, amountMga:2500, description:"Eligible deletion proof"
+      });
+    const transferResponse = await worker.fetch(transferRequest, { DB:db, FANEVA_ENVIRONMENT:"staging" });
+    expect(transferResponse.status).toBe(201);
+
+    const versions = await db.prepare("SELECT account_id,version FROM financial_accounts WHERE account_id IN (?1,?2)")
+      .bind(sourceId,destinationId).all<{account_id:string;version:number}>();
+    const sourceVersion = versions.results.find(row => row.account_id === sourceId)?.version;
+    const destinationVersion = versions.results.find(row => row.account_id === destinationId)?.version;
+    expect(sourceVersion).toBeDefined();
+    expect(destinationVersion).toBeDefined();
+    const beforeAudit = await db.prepare(`SELECT COUNT(*) AS n FROM security_audit_events
+      WHERE event_type='FINANCIAL_ACCOUNT_PAIR_LOGICALLY_DELETED' AND metadata_json LIKE ?1`)
+      .bind("%" + transferId + "%").first<{n:number}>();
+
+    const deleteRequest = await signedWorkerRequest(auth.pair, auth.deviceId, auth.token,
+      "/v1/finance/accounts/delete-transfer-pair", {
+        storeId:"A1", transferId, sourceAccountId:sourceId, destinationAccountId:destinationId,
+        expectedSourceVersion:sourceVersion, expectedDestinationVersion:destinationVersion,
+        reason:"Eligible transfer pair cleanup",
+        confirmation:"DELETE_TRANSFER_PAIR_AND_ACCOUNTS"
+      });
+    const deleteResponse = await worker.fetch(deleteRequest, { DB:db, FANEVA_ENVIRONMENT:"staging" });
+    expect(deleteResponse.status).toBe(200);
+    expect(await deleteResponse.json()).toMatchObject({
+      status:"LOGICALLY_DELETED", storeId:"A1", transferId,
+      inactiveAccountIds:[sourceId,destinationId], transferRowsDeleted:2,
+      openingAndAccountingHistoryPreserved:true, auditRecorded:true
+    });
+
+    const accountStates = await db.prepare(`SELECT account_id,status,deleted_at,deletion_reason
+      FROM financial_accounts WHERE account_id IN (?1,?2)`)
+      .bind(sourceId,destinationId).all<{account_id:string;status:string;deleted_at:number|null;deletion_reason:string|null}>();
+    expect(accountStates.results).toHaveLength(2);
+    expect(accountStates.results.every(row => row.status === "INACTIVE" &&
+      row.deleted_at !== null && row.deletion_reason === "Eligible transfer pair cleanup")).toBe(true);
+
+    const transferRows = await db.prepare(`SELECT COUNT(*) AS n FROM financial_transactions
+      WHERE source_type='ACCOUNT_TRANSFER' AND source_id=?1`)
+      .bind(transferId).first<{n:number}>();
+    expect(transferRows?.n).toBe(0);
+    const openingRows = await db.prepare(`SELECT COUNT(*) AS n FROM financial_transactions
+      WHERE account_id=?1 AND source_type='OPENING_BALANCE'`)
+      .bind(sourceId).first<{n:number}>();
+    expect(openingRows?.n).toBe(1);
+
+    const audit = await db.prepare(`SELECT COUNT(*) AS n FROM security_audit_events
+      WHERE event_type='FINANCIAL_ACCOUNT_PAIR_LOGICALLY_DELETED' AND metadata_json LIKE ?1`)
+      .bind("%" + transferId + "%").first<{n:number}>();
+    expect(audit?.n).toBe((beforeAudit?.n ?? 0) + 1);
+  });
+
   it("rolls back account state and audit when transfer-ledger deletion is silently ignored", async () => {
     const auth = await signedPrincipal("ADMIN", ["A1"]);
     const sourceId = uuid();
