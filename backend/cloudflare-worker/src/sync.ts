@@ -2,7 +2,6 @@ import { applyBusinessSale } from "./business_transactions";
 import { applyBusinessTransfer, applyBusinessDebtPayment } from "./business_transfer_debt";
 import { parseBusinessMutationEnvelope, type BusinessMutationInput } from "./business_handlers";
 import { sha256Hex } from "./crypto";
-import { prepareSecurityAuditEvent } from "./audit";
 
 interface SyncEnv { DB: D1Database; FANEVA_ENVIRONMENT: string }
 interface SessionContext { principalId: string; deviceId: string; role: "ADMIN" | "GERANT" | "VENDEUR"; storeIds: string[] }
@@ -562,42 +561,47 @@ export async function deleteFinancialAccountTransferPair(request: Request, env: 
     return json({ error: "FINANCIAL_ACCOUNT_HAS_PROTECTED_HISTORY" }, 409);
 
   const now = Math.floor(Date.now() / 1000);
-  let auditStatement: D1PreparedStatement;
-  try {
-    auditStatement = await prepareSecurityAuditEvent(env, {
-      eventId: id("evt_"),
-      eventType: "FINANCIAL_ACCOUNT_PAIR_DELETED",
-      occurredAt: now,
-      actorPrincipalId: session.principalId,
-      actorDeviceId: session.deviceId,
-      outcome: "SUCCESS",
-      metadata: {
-        storeId, transferId, sourceAccountId: sourceId, destinationAccountId: destinationId,
-        amountMga: outgoing.amount_mga, reason: input.reason.trim(),
-      },
-    });
-  } catch (error) {
-    console.error("FINANCIAL_ACCOUNT_PAIR_DELETE_AUDIT_PREPARE_FAILED",
-      error instanceof Error ? error.message : String(error));
+  const eventId = id("evt_");
+  const metadata = {
+    storeId, transferId, sourceAccountId: sourceId, destinationAccountId: destinationId,
+    amountMga: outgoing.amount_mga, reason: input.reason.trim(),
+  };
+  const metadataJson = canonical(metadata);
+  const auditHead = await env.DB.prepare(
+    "SELECT last_event_hash FROM security_audit_head WHERE singleton_id=1",
+  ).first<{last_event_hash:string}>();
+  if (!auditHead || !/^[a-f0-9]{64}$/.test(auditHead.last_event_hash))
     return json({ error: "SECURITY_AUDIT_UNAVAILABLE" }, 503);
-  }
+  const auditCanonical = JSON.stringify([
+    "FANEVA-SECURITY-AUDIT", 1, eventId, "FINANCIAL_ACCOUNT_PAIR_DELETED", now,
+    session.principalId, session.deviceId, null, null, "SUCCESS", metadataJson, auditHead.last_event_hash,
+  ]);
+  const eventHash = await sha256Hex(new TextEncoder().encode(auditCanonical));
+  const auditStatement = env.DB.prepare(`INSERT INTO security_audit_events
+    (event_id,event_type,occurred_at,actor_principal_id,actor_device_id,target_device_id,
+     request_id,outcome,metadata_json,previous_hash,event_hash)
+    SELECT ?1,'FINANCIAL_ACCOUNT_PAIR_DELETED',?2,?3,?4,NULL,NULL,'SUCCESS',?5,?6,?7
+    WHERE NOT EXISTS (SELECT 1 FROM financial_accounts WHERE account_id IN (?8,?9))
+      AND NOT EXISTS (SELECT 1 FROM financial_transactions
+        WHERE source_type='ACCOUNT_TRANSFER' AND source_id=?10)`)
+    .bind(eventId, now, session.principalId, session.deviceId, metadataJson,
+      auditHead.last_event_hash, eventHash, sourceId, destinationId, transferId);
 
   try {
     const results = await env.DB.batch([
       env.DB.prepare(`DELETE FROM financial_transactions
-        WHERE transaction_id IN (?1,?2) AND store_id=?3
-          AND source_type='ACCOUNT_TRANSFER' AND source_id=?4`)
-        .bind(outgoing.transaction_id, incoming.transaction_id, storeId, transferId),
+        WHERE source_type='ACCOUNT_TRANSFER' AND source_id=?1 AND store_id=?2
+          AND transaction_id IN (?3,?4)`)
+        .bind(transferId, storeId, outgoing.transaction_id, incoming.transaction_id),
       env.DB.prepare(`DELETE FROM financial_accounts
-        WHERE account_id=?1 AND store_id=?2 AND version=?3`)
-        .bind(sourceId, storeId, input.expectedSourceVersion),
-      env.DB.prepare(`DELETE FROM financial_accounts
-        WHERE account_id=?1 AND store_id=?2 AND version=?3`)
-        .bind(destinationId, storeId, input.expectedDestinationVersion),
+        WHERE store_id=?1 AND account_id IN (?2,?3)
+          AND (SELECT COUNT(*) FROM financial_accounts
+            WHERE store_id=?1 AND ((account_id=?2 AND version=?4) OR (account_id=?3 AND version=?5)))=2`)
+        .bind(storeId, sourceId, destinationId, input.expectedSourceVersion, input.expectedDestinationVersion),
       auditStatement,
     ]);
     const changes = results.map(result => result.meta.changes ?? 0);
-    if (changes[0] !== 2 || changes[1] !== 1 || changes[2] !== 1 || changes[3] !== 1)
+    if (changes[0] !== 2 || changes[1] !== 2 || changes[2] !== 1)
       return json({ error: "FINANCIAL_ACCOUNT_PAIR_DELETE_CONFLICT" }, 409);
   } catch (error) {
     console.error("FINANCIAL_ACCOUNT_PAIR_DELETE_BATCH_FAILED",
