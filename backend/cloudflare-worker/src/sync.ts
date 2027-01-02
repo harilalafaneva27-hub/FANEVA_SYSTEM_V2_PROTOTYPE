@@ -514,14 +514,17 @@ export async function deleteFinancialAccountTransferPair(request: Request, env: 
   const transferId = input.transferId;
   if (!session.storeIds.includes(storeId)) return json({ error: "STORE_ACCESS_DENIED" }, 403);
 
-  const accounts = await env.DB.prepare(`SELECT account_id,store_id,version
+  const accounts = await env.DB.prepare(`SELECT account_id,store_id,status,version,deleted_at
     FROM financial_accounts WHERE store_id=?1 AND account_id IN (?2,?3)`)
-    .bind(storeId, sourceId, destinationId).all<{account_id:string;store_id:string;version:number}>();
+    .bind(storeId, sourceId, destinationId).all<{account_id:string;store_id:string;status:string;version:number;deleted_at:number|null}>();
   const rows = accounts.results ?? [];
   const source = rows.find(row => row.account_id === sourceId);
   const destination = rows.find(row => row.account_id === destinationId);
   if (rows.length !== 2 || !source || !destination)
     return json({ error: "FINANCIAL_ACCOUNT_NOT_FOUND" }, 404);
+  if (source.status !== "ACTIVE" || destination.status !== "ACTIVE" ||
+      source.deleted_at !== null || destination.deleted_at !== null)
+    return json({ error: "FINANCIAL_ACCOUNT_ALREADY_DELETED_OR_INACTIVE" }, 409);
   if (source.version !== input.expectedSourceVersion || destination.version !== input.expectedDestinationVersion)
     return json({ error: "VERSION_CONFLICT" }, 409);
 
@@ -545,18 +548,17 @@ export async function deleteFinancialAccountTransferPair(request: Request, env: 
     return json({ error: "FINANCIAL_TRANSFER_PAIR_NOT_EXACT" }, 409);
   }
 
+  // Keep immutable opening balances/corrections and their ledger rows. Only
+  // this account pair's transfer rows may be removed; all other dependencies block.
   const dependency = await env.DB.prepare(`SELECT
     EXISTS(SELECT 1 FROM financial_transactions
       WHERE account_id IN (?1,?2) AND NOT (source_type='ACCOUNT_TRANSFER' AND source_id=?3)) AS other_transactions,
     EXISTS(SELECT 1 FROM financial_daily_sessions WHERE account_id IN (?1,?2)) AS daily_sessions,
     EXISTS(SELECT 1 FROM financial_expenses WHERE account_id IN (?1,?2)) AS expenses,
     EXISTS(SELECT 1 FROM business_supplier_payments WHERE account_id IN (?1,?2)) AS supplier_payments,
-    EXISTS(SELECT 1 FROM financial_cash_adjustments WHERE account_id IN (?1,?2)) AS cash_adjustments,
-    EXISTS(SELECT 1 FROM financial_account_openings WHERE account_id IN (?1,?2)) AS openings,
-    EXISTS(SELECT 1 FROM financial_account_opening_corrections WHERE account_id IN (?1,?2)) AS opening_corrections`)
+    EXISTS(SELECT 1 FROM financial_cash_adjustments WHERE account_id IN (?1,?2)) AS cash_adjustments`)
     .bind(sourceId, destinationId, transferId)
-    .first<{other_transactions:number;daily_sessions:number;expenses:number;supplier_payments:number;
-      cash_adjustments:number;openings:number;opening_corrections:number}>();
+    .first<{other_transactions:number;daily_sessions:number;expenses:number;supplier_payments:number;cash_adjustments:number}>();
   if (!dependency || Object.values(dependency).some(value => Number(value) !== 0))
     return json({ error: "FINANCIAL_ACCOUNT_HAS_PROTECTED_HISTORY" }, 409);
 
@@ -565,6 +567,7 @@ export async function deleteFinancialAccountTransferPair(request: Request, env: 
   const metadata = {
     storeId, transferId, sourceAccountId: sourceId, destinationAccountId: destinationId,
     amountMga: outgoing.amount_mga, reason: input.reason.trim(),
+    deletionMode: "LOGICAL_ACCOUNTS_PHYSICAL_TRANSFER_PAIR",
   };
   const metadataJson = canonical(metadata);
   const auditHead = await env.DB.prepare(
@@ -573,15 +576,16 @@ export async function deleteFinancialAccountTransferPair(request: Request, env: 
   if (!auditHead || !/^[a-f0-9]{64}$/.test(auditHead.last_event_hash))
     return json({ error: "SECURITY_AUDIT_UNAVAILABLE" }, 503);
   const auditCanonical = JSON.stringify([
-    "FANEVA-SECURITY-AUDIT", 1, eventId, "FINANCIAL_ACCOUNT_PAIR_DELETED", now,
+    "FANEVA-SECURITY-AUDIT", 1, eventId, "FINANCIAL_ACCOUNT_PAIR_LOGICALLY_DELETED", now,
     session.principalId, session.deviceId, null, null, "SUCCESS", metadataJson, auditHead.last_event_hash,
   ]);
   const eventHash = await sha256Hex(new TextEncoder().encode(auditCanonical));
   const auditStatement = env.DB.prepare(`INSERT INTO security_audit_events
     (event_id,event_type,occurred_at,actor_principal_id,actor_device_id,target_device_id,
      request_id,outcome,metadata_json,previous_hash,event_hash)
-    SELECT ?1,'FINANCIAL_ACCOUNT_PAIR_DELETED',?2,?3,?4,NULL,NULL,'SUCCESS',?5,?6,?7
-    WHERE NOT EXISTS (SELECT 1 FROM financial_accounts WHERE account_id IN (?8,?9))
+    SELECT ?1,'FINANCIAL_ACCOUNT_PAIR_LOGICALLY_DELETED',?2,?3,?4,NULL,NULL,'SUCCESS',?5,?6,?7
+    WHERE NOT EXISTS (SELECT 1 FROM financial_accounts WHERE account_id IN (?8,?9)
+      AND (status='ACTIVE' OR deleted_at IS NOT NULL))
       AND NOT EXISTS (SELECT 1 FROM financial_transactions
         WHERE source_type='ACCOUNT_TRANSFER' AND source_id=?10)`)
     .bind(eventId, now, session.principalId, session.deviceId, metadataJson,
@@ -593,11 +597,13 @@ export async function deleteFinancialAccountTransferPair(request: Request, env: 
         WHERE source_type='ACCOUNT_TRANSFER' AND source_id=?1 AND store_id=?2
           AND transaction_id IN (?3,?4)`)
         .bind(transferId, storeId, outgoing.transaction_id, incoming.transaction_id),
-      env.DB.prepare(`DELETE FROM financial_accounts
-        WHERE store_id=?1 AND account_id IN (?2,?3)
+      env.DB.prepare(`UPDATE financial_accounts SET status='INACTIVE',deleted_at=?1,
+          deletion_reason=?2,updated_at=?1,version=version+1
+        WHERE store_id=?3 AND account_id IN (?4,?5) AND status='ACTIVE' AND deleted_at IS NULL
           AND (SELECT COUNT(*) FROM financial_accounts
-            WHERE store_id=?1 AND ((account_id=?2 AND version=?4) OR (account_id=?3 AND version=?5)))=2`)
-        .bind(storeId, sourceId, destinationId, input.expectedSourceVersion, input.expectedDestinationVersion),
+            WHERE store_id=?3 AND ((account_id=?4 AND version=?6) OR (account_id=?5 AND version=?7)))=2`)
+        .bind(now, input.reason.trim(), storeId, sourceId, destinationId,
+          input.expectedSourceVersion, input.expectedDestinationVersion),
       auditStatement,
     ]);
     const changes = results.map(result => result.meta.changes ?? 0);
@@ -608,8 +614,9 @@ export async function deleteFinancialAccountTransferPair(request: Request, env: 
       error instanceof Error ? error.message : String(error));
     return json({ error: "FINANCIAL_ACCOUNT_PAIR_DELETE_CONFLICT" }, 409);
   }
-  return json({ status: "DELETED", storeId, transferId, deletedAccountIds: [sourceId, destinationId],
-    auditRecorded: true });
+  return json({ status: "LOGICALLY_DELETED", storeId, transferId,
+    inactiveAccountIds: [sourceId, destinationId], transferRowsDeleted: 2,
+    openingAndAccountingHistoryPreserved: true, auditRecorded: true });
 }
 
 /** Atomic same-store transfer between two financial accounts. */
