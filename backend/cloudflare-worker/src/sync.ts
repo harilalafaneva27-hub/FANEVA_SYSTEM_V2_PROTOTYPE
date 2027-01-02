@@ -552,7 +552,8 @@ export async function deleteFinancialAccountTransferPair(request: Request, env: 
   // this account pair's transfer rows may be removed; all other dependencies block.
   const dependency = await env.DB.prepare(`SELECT
     EXISTS(SELECT 1 FROM financial_transactions
-      WHERE account_id IN (?1,?2) AND source_type NOT IN ('ACCOUNT_TRANSFER','OPENING_BALANCE')) AS other_transactions,
+      WHERE account_id IN (?1,?2) AND source_type<>'OPENING_BALANCE'
+        AND NOT (source_type='ACCOUNT_TRANSFER' AND source_id=?3)) AS other_transactions,
     EXISTS(SELECT 1 FROM financial_daily_sessions WHERE account_id IN (?1,?2)) AS daily_sessions,
     EXISTS(SELECT 1 FROM financial_expenses WHERE account_id IN (?1,?2)) AS expenses,
     EXISTS(SELECT 1 FROM business_supplier_payments WHERE account_id IN (?1,?2)) AS supplier_payments,
