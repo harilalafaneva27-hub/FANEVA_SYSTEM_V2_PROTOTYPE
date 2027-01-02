@@ -594,17 +594,35 @@ export async function deleteFinancialAccountTransferPair(request: Request, env: 
 
   try {
     const results = await env.DB.batch([
-      env.DB.prepare(`DELETE FROM financial_transactions
-        WHERE source_type='ACCOUNT_TRANSFER' AND source_id=?1 AND store_id=?2
-          AND transaction_id IN (?3,?4)`)
-        .bind(transferId, storeId, outgoing.transaction_id, incoming.transaction_id),
+      // First claim both accounts with a guarded state transition. Recheck the
+      // exact transfer pair and every protected dependency inside the batch;
+      // subsequent DELETE is gated on this transition having succeeded.
       env.DB.prepare(`UPDATE financial_accounts SET status='INACTIVE',deleted_at=?1,
           deletion_reason=?2,updated_at=?1,version=version+1
         WHERE store_id=?3 AND account_id IN (?4,?5) AND status='ACTIVE' AND deleted_at IS NULL
           AND (SELECT COUNT(*) FROM financial_accounts
-            WHERE store_id=?3 AND ((account_id=?4 AND version=?6) OR (account_id=?5 AND version=?7)))=2`)
+            WHERE store_id=?3 AND ((account_id=?4 AND version=?6) OR (account_id=?5 AND version=?7)))=2
+          AND (SELECT COUNT(*) FROM financial_transactions
+            WHERE source_type='ACCOUNT_TRANSFER' AND source_id=?8 AND store_id=?3
+              AND transaction_id IN (?9,?10) AND status='CONFIRMED')=2
+          AND NOT EXISTS (SELECT 1 FROM financial_transactions
+            WHERE account_id IN (?4,?5) AND source_type<>'OPENING_BALANCE'
+              AND NOT (source_type='ACCOUNT_TRANSFER' AND source_id=?8))
+          AND NOT EXISTS (SELECT 1 FROM financial_daily_sessions WHERE account_id IN (?4,?5))
+          AND NOT EXISTS (SELECT 1 FROM financial_expenses WHERE account_id IN (?4,?5))
+          AND NOT EXISTS (SELECT 1 FROM business_supplier_payments WHERE account_id IN (?4,?5))
+          AND NOT EXISTS (SELECT 1 FROM financial_cash_adjustments WHERE account_id IN (?4,?5))`)
         .bind(now, input.reason.trim(), storeId, sourceId, destinationId,
-          input.expectedSourceVersion, input.expectedDestinationVersion),
+          input.expectedSourceVersion, input.expectedDestinationVersion,
+          transferId, outgoing.transaction_id, incoming.transaction_id),
+      env.DB.prepare(`DELETE FROM financial_transactions
+        WHERE source_type='ACCOUNT_TRANSFER' AND source_id=?1 AND store_id=?2
+          AND transaction_id IN (?3,?4)
+          AND (SELECT COUNT(*) FROM financial_accounts
+            WHERE account_id IN (?5,?6) AND store_id=?2
+              AND status='INACTIVE' AND deleted_at=?7)=2`)
+        .bind(transferId, storeId, outgoing.transaction_id, incoming.transaction_id,
+          sourceId, destinationId, now),
       auditStatement,
     ]);
     const changes = results.map(result => result.meta.changes ?? 0);
